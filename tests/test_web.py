@@ -331,9 +331,17 @@ def test_custom_files(client, tmp_path):
     for kind in CUSTOM_TYPES:
         r = client.get(f"/api/custom/example/{kind}")
         assert r.status_code == 200 and r.content.startswith(b"PK"), kind
-        t = client.post("/api/tablefile", files={"file": (f"{kind}.xlsx", r.content)}).json()
-        assert len(t["columns"]) >= 2 and t["rows"], kind
+        rows = client.post("/api/tablefile", files={"file": (f"{kind}.xlsx", r.content)}).json()["rows"]
+        assert len(rows) > 5 and len(rows[0]) >= 2, kind
+        # TEXTOM 예시파일 구조: 엣지리스트·N-gram 만 word1·word2·weight 머리글이 있다
+        assert (rows[0] == ["word1", "word2", "weight"]) == (kind in ("ngramnet", "wordtree", "matrix", "network", "ego")), kind
     assert client.get("/api/custom/example/nope").status_code == 404
+    # 첫 화면 견본 = 예시파일 행, 엣지리스트는 서버가 좌표·군집을 계산한다
+    sample = client.get("/api/custom/sample/network").json()["rows"]
+    assert sample[0] == ["word1", "word2", "weight"]
+    g = client.post("/api/custom/network", json={"rows": sample[1:]}).json()
+    assert g["data_list"][0]["name"] == sample[1][0] and len(g["edge_list"]) == len(sample) - 1
+    assert client.get("/api/custom/sample/wordcloud").json()["rows"][0][1] > 0  # 머리글 없음
 
 
 def test_jobs_list_and_analysis_routes(client, tmp_path):

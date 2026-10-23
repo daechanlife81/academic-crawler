@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -20,7 +21,7 @@ from ..export import write_tables
 from ..local import dictionary
 from ..local.edit import apply_edits, suggest
 from ..local.pipeline import (ALL_KINDS, CUSTOM_TYPES, analyze_tables, columns_of, custom_example, network_tables,
-                              read_any, read_table)
+                              read_rows, read_table)
 from ..local.refine import clean_text, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
@@ -114,7 +115,8 @@ def submit(title: str, fn, *args, kind: str = "", ds: str = "") -> dict:
 
 @app.get("/api/jobs")
 def jobs_list(kind: str = ""):
-    rows = [{k: v for k, v in j.items() if k not in ("file", "result")} for j in JOBS.values() if not kind or j["kind"] == kind]
+    # created 는 초 단위라 같은 초에 만든 작업은 나중에 만든 것이 앞에 오도록 최신 순으로 훑은 뒤 안정 정렬한다
+    rows = [{k: v for k, v in j.items() if k not in ("file", "result")} for j in reversed(JOBS.values()) if not kind or j["kind"] == kind]
     return sorted(rows, key=lambda j: j["created"], reverse=True)[:50]
 
 
@@ -905,21 +907,42 @@ def senti_word(ds_id: str, v: int, req: SentiWord):
 
 @app.post("/api/tablefile")
 async def tablefile(file: UploadFile = File(...)):
-    """시각화 파일 → {columns, rows} (첫 시트, 첫 행 머리글)."""
+    """시각화 파일 → {rows} (첫 시트, 머리글 구분 없이 모든 행. 엣지리스트의 머리글 행은 화면이 건너뛴다)."""
     ext = Path(file.filename or "").suffix.lower()
     if ext not in (".xlsx", ".xls", ".csv"):
         raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
     path = OUT / "uploads" / f"viz_{uuid.uuid4().hex[:12]}{ext}"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(await file.read())
-    return table_json(read_any(path), limit=100_000)
+    return {"rows": read_rows(path)}
+
+
+@app.get("/api/custom/sample/{kind}")
+def custom_sample(kind: str):
+    """커스터마이징 첫 화면의 견본 데이터 = 예시파일의 행 (TEXTOM 은 파일을 비우면 예시 데이터로 그린다)."""
+    if kind not in CUSTOM_TYPES:
+        raise HTTPException(404, "알 수 없는 시각화")
+    df, header = custom_example(kind)
+    return {"rows": ([list(df.columns)] if header else []) + json.loads(df.to_json(orient="values", force_ascii=False))}
+
+
+class CustomNet(BaseModel):
+    rows: list[list[Any]] = Field(..., max_length=100_000)
+
+
+@app.post("/api/custom/network")
+def custom_network(req: CustomNet):
+    """에고네트워크 · 매트릭스 · 네트워크: 엣지리스트 → 노드 좌표 · 군집 (머리글 행은 화면이 빼고 보낸다)."""
+    from ..local import network
+    return network.edge_graph(req.rows)
 
 
 @app.get("/api/custom/example/{kind}")
 def custom_example_file(kind: str):
     if kind not in CUSTOM_TYPES:
         raise HTTPException(404, "알 수 없는 시각화")
-    return _xlsx_response(custom_example(kind), f"예시파일_{kind}.xlsx")
+    df, header = custom_example(kind)
+    return _xlsx_response(df, f"예시파일_{kind}.xlsx", header=header)
 
 
 @app.post("/api/wordfile")
