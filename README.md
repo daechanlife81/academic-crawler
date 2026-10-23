@@ -45,6 +45,12 @@ TEXTOM과 같은 흐름·메뉴로 만들었다. 왼쪽 메뉴 순서대로 쓴�
      - 최단경로: 네트워크와 생키로 본다.
      - CONCOR: 2·4·8·16 군집.
      - 클러스터링: Louvain·Leiden·Girvan-Newman·Clauset-Newman-Moore.
+   - 토픽 분석: TEXTOM과 같은 기본값을 쓴다 (alpha 0.5 · beta 0.01 · iterations 50 · 토픽 10 · 단어 30).
+     - 최적 토픽 성능: 토픽 수 범위별 Perplexity·Coherence(UMass).
+     - LDA 토픽모델링: 결과는 토픽 단어 · 토픽 문서 · 토픽 지도(LDAVis 자리. 토픽 간 Jensen-Shannon 거리를 MDS로 펼침).
+   - QAP 가설검정: 같은 단어로 만든 1-Mode 매트릭스 xlsx 2~3개를 올린다.
+     - 상관분석: 피어슨·자카드·유클리디안, Permutation.
+     - 회귀분석: MRQAP. 첫 파일이 종속 매트릭스다.
    - 시각화 설정을 바꿀 수 있고, PNG·xlsx로 내려받는다.
 7. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
 
@@ -111,6 +117,12 @@ acrawl local analyze data/tokens.jsonl --kind series --unit M --words 디지털,
 # 네트워크 분석 (단어를 안 주면 빈도 상위 --top 30)
 acrawl local network data/tokens.jsonl --kind attr,centrality,concor,cluster --blocks 4 --method leiden -o out/net.xlsx
 acrawl local network data/tokens.jsonl --kind ego,shortest --ego 디지털 --source 스마트폰 --target 건강 -o out/net2.xlsx
+
+# 토픽 분석 · QAP
+acrawl local topic data/tokens.jsonl --k 8 -o out/topic.xlsx          # LDA (--alpha --beta --iterations --words --random)
+acrawl local topic data/tokens.jsonl --perf 2-15 -o out/perf.xlsx     # 최적 토픽 성능
+acrawl local qap corr out/m_2025.xlsx out/m_2026.xlsx --kind pearson --permutations 3000 -o out/qap.xlsx
+acrawl local qap reg out/y.xlsx out/x1.xlsx out/x2.xlsx -o out/mrqap.xlsx   # 첫 파일 = 종속
 ```
 
 데이터 전처리 옵션 (TEXTOM과 같은 항목):

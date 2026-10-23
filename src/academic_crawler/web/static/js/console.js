@@ -1,6 +1,6 @@
 // 데이터 분석 콘솔 (TEXTOM /analyze_/{sv_no}/{menu} 와 같은 구성)
 // 상단 대분류 탭 → 하위 탭 → 왼쪽(분석 알고리즘·단어표) / 오른쪽(시각화 결과·시각화 설정)
-import { $, $$, api, esc, fmt, toast, withBusy, downloadUrl, downloadCsv, openModal, dsName, sourceLabel } from "./util.js";
+import { $, $$, api, esc, fmt, toast, withBusy, waitJob, downloadUrl, downloadCsv, openModal, dsName, sourceLabel } from "./util.js";
 import { go } from "./app.js";
 import { dataPanel, pager } from "./datasets.js";
 import * as C from "./charts.js";
@@ -49,8 +49,27 @@ MENUS.network = {
       desc: "네트워크 내의 소규모 그룹을 파악하기 위한 군집 분석 방식입니다. 각 노드가 다른 노드들과 맺는 관계의 패턴을 계산하여 유사한 관계패턴을 갖는 노드들이 동일한 군집으로 분류됩니다." },
   },
 };
+MENUS.topic = {
+  name: "토픽 분석",
+  subs: {
+    perf: { name: "최적 토픽 성능", title: "최적 토픽 성능",
+      desc: "최적의 토픽 개수를 판단하기 위한 Perplexity와 Coherence 점수를 계산합니다.<br>※ Perplexity (복잡도) : 모델의 정확도 판단 지표로, 점수가 낮을수록 정확도가 높습니다.<br>※ Coherence (응집도, UMass) : 토픽의 의미론적 일관성 판단 지표로, 점수가 높을수록 일관성이 높습니다." },
+    lda: { name: "LDA 토픽모델링", title: "LDA 토픽모델링",
+      desc: "토픽 분석으로 유사한 의미를 가진 키워드들을 주제(Topic)로 묶어 전체 데이터의 잠재적인 의미 구조를 파악합니다." },
+  },
+};
+MENUS.qap = {
+  name: "QAP 가설검정",
+  subs: {
+    corr: { name: "상관분석", title: "QAP 상관분석",
+      desc: "동일한 단어로 구성된 2개 이상의 매트릭스에 대한 상관계수를 바탕으로 네트워크간의 상관성을 분석합니다.<br>※ 피어슨 상관계수 : 두 변수 간의 선형적인 관계를 나타내는 지표로, -1에서 1 사이의 값을 가집니다.<br>※ 자카드 계수 : 두 집합 간의 공통된 연결의 비율로, 0에서 1 사이의 값을 가집니다.<br>※ 유클리디안 거리 : 두 매트릭스 간의 거리로, 0에 가까울수록 비슷합니다." },
+    reg: { name: "회귀분석", title: "QAP 회귀분석",
+      desc: "종속 매트릭스를 하나 이상의 독립 매트릭스로 설명하는 회귀분석(MRQAP)입니다. 종속 매트릭스의 행·열을 무작위로 섞은 결과와 비교해 회귀계수의 유의확률(p-value)을 구합니다." },
+  },
+};
 const VIZ_NAME = { wordcloud: "워드클라우드", bubble: "버블차트", bar: "막대그래프", ngramnet: "N-gram 네트워크", network: "네트워크" };
 
+const ORDER = ["word", "topic", "matrix", "network", "qap", "senti"];  // TEXTOM 콘솔 메뉴 순서
 let ctx = null;
 const charts = new Set();
 const resize = new ResizeObserver((es) => es.forEach((e) => echarts.getInstanceByDom(e.target)?.resize()));
@@ -69,7 +88,7 @@ export async function render(main, params) {
       <label>정제 버전 <select id="ver-sel">${meta.versions.map((x) => `<option value="${x.v}" ${x.v === ctx.v ? "selected" : ""}>${x.v} (${x.count.toLocaleString()}건)</option>`).join("")}</select></label>
       <button class="btn sm" data-preview="raw">원문</button><button class="btn sm" data-preview="tok">정제</button>
       <a class="btn sm ghost" href="#/cleans?ds=${ctx.ds}&v=${ctx.v}">정제리스트</a></div>
-    <nav class="console-menu">${Object.entries(MENUS).map(([k, m]) => `<a href="#/analyze?ds=${ctx.ds}&v=${ctx.v}&m=${k}" class="${k === menu ? "on" : ""}">${m.name}</a>`).join("")}</nav>
+    <nav class="console-menu">${ORDER.filter((k) => MENUS[k]).map((k) => [k, MENUS[k]]).map(([k, m]) => `<a href="#/analyze?ds=${ctx.ds}&v=${ctx.v}&m=${k}" class="${k === menu ? "on" : ""}">${m.name}</a>`).join("")}</nav>
     <nav class="box-tabs console-sub">${Object.entries(MENUS[menu].subs).map(([k, s]) => `<a href="#/analyze?ds=${ctx.ds}&v=${ctx.v}&m=${menu}&s=${k}" class="${k === sub ? "on" : ""}">${s.name}</a>`).join("")}</nav>
     <div class="console-body"><section class="panel left" id="left"></section><section class="panel right" id="right"></section></div>`;
   $("#ver-sel", main).onchange = (e) => go("analyze", { ds: ctx.ds, v: e.target.value, m: menu, s: sub });
@@ -546,3 +565,160 @@ function centralityNet(el, g, t) {
   $("select", el).onchange = (e) => draw(e.target.value);
   draw("betweenness");
 }
+
+/* ── 토픽 분석 ── */
+const TOPIC_PARAMS = [["alpha", "Alpha", 0.01, 5, 0.01, 0.5], ["beta", "Beta", 0.001, 1, 0.001, 0.01], ["iterations", "Iterations", 10, 500, 10, 50],
+  ["k", "토픽 수", 2, 50, 1, 10], ["n_words", "토픽 단어 수", 5, 50, 1, 30]];
+
+async function runJob(url, body, statusEl, files) {
+  const init = files ? { method: "POST", body: files } : { json: body };
+  const { job_id } = await api(url, init);
+  statusEl.className = "status running";
+  try {
+    return await waitJob(job_id, (m) => (statusEl.textContent = m));
+  } catch (e) {
+    statusEl.className = "status err"; statusEl.textContent = e.message; throw e;
+  } finally {
+    if (statusEl.className !== "status err") { statusEl.className = "status"; statusEl.textContent = ""; }
+  }
+}
+
+function topicForm(left, perf) {
+  left.insertAdjacentHTML("beforeend", `<form class="form-table compact" id="t-form">
+    <div class="row"><div class="th">파라미터 선택</div><div class="td"><label class="chk"><input type="radio" name="custom" value="0" checked> 기본값</label><label class="chk"><input type="radio" name="custom" value="1"> 사용자설정</label></div></div>
+    ${TOPIC_PARAMS.filter(([k]) => !(perf && (k === "k" || k === "n_words"))).map(([k, label, min, max, step, val]) => `<div class="row"><div class="th">${label}</div><div class="td slider">
+      <input type="number" name="${k}" min="${min}" max="${max}" step="${step}" value="${val}" disabled><input type="range" data-for="${k}" min="${min}" max="${max}" step="${step}" value="${val}" disabled aria-label="${label}"></div></div>`).join("")}
+    ${perf ? `<div class="row"><div class="th">토픽 수 범위</div><div class="td inline"><input type="number" name="k_min" min="2" max="50" value="2"> ~ <input type="number" name="k_max" min="2" max="50" value="10"></div></div>` : ""}
+    <div class="row"><div class="th">랜덤 값</div><div class="td"><label class="chk"><input type="radio" name="random" value="1"> 사용</label><label class="chk"><input type="radio" name="random" value="0" checked> 사용안함</label>
+      <p class="note">사용안함이면 같은 데이터·파라미터에서 늘 같은 결과가 나옵니다.</p></div></div>
+  </form><div class="actions"><span class="status" id="t-status"></span></div><button class="btn violet round block" id="apply">적용</button>`);
+  const f = $("#t-form", left);
+  f.addEventListener("input", (e) => {
+    if (e.target.dataset.for) f[e.target.dataset.for].value = e.target.value;
+    else if ($(`[data-for="${e.target.name}"]`, f)) $(`[data-for="${e.target.name}"]`, f).value = e.target.value;
+  });
+  f.addEventListener("change", (e) => {
+    if (e.target.name !== "custom") return;
+    const on = e.target.value === "1";
+    TOPIC_PARAMS.forEach(([k, , , , , val]) => { if (!f[k]) return; f[k].disabled = $(`[data-for="${k}"]`, f).disabled = !on; if (!on) { f[k].value = val; $(`[data-for="${k}"]`, f).value = val; } });
+  });
+  return () => {
+    const d = new FormData(f), o = { random: d.get("random") === "1" };
+    TOPIC_PARAMS.forEach(([k]) => f[k] && (o[k] = +f[k].value));
+    if (perf) { o.k_min = +d.get("k_min"); o.k_max = +d.get("k_max"); }
+    return o;
+  };
+}
+
+MENUS.topic.subs.perf.render = async (def, left, right) => {
+  const read = topicForm(left, true);
+  right.innerHTML = `<div class="viz-head"><h3>최적 토픽 결과</h3><div class="tools"><button class="btn sm gray" id="t-dl" disabled>⤓ 다운로드</button></div></div>
+    <div class="seg wide" id="t-tabs"><button data-t="table">성능 계산 결과</button><button data-t="chart" class="on">시각화 결과</button></div>
+    <div id="t-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>토픽 성능 분석 기준을 선택하고 [적용]을 누르세요.</p></div></div>`;
+  let job = null, tab = "chart";
+  const draw = () => {
+    if (!job) return;
+    const t = job.result.topic_perf, rows = t.rows.map((r) => ({ topics: r[0], perplexity: r[1], coherence: r[2] }));
+    const body = $("#t-body", right);
+    if (tab === "table") return (body.innerHTML = plainTable({ ...t, columns: ["토픽 수", "Perplexity", "Coherence (UMass)"] }));
+    body.innerHTML = `<div class="chart" id="t-chart"></div><p class="note">Perplexity가 낮아지다 완만해지는 지점과 Coherence가 높은 토픽 수를 함께 보고 고릅니다.</p>`;
+    const c = echarts.init($("#t-chart", body)); charts.add(c); c.setOption(C.topicPerf(rows));
+  };
+  $$("#t-tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("#t-tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+  $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+    const o = read();
+    if (o.k_min > o.k_max) return toast("토픽 수 범위를 확인하세요", true);
+    job = await runJob(`/api/datasets/${ctx.ds}/versions/${ctx.v}/topic`, { mode: "perf", ...o }, $("#t-status", left));
+    $("#t-dl", right).disabled = false;
+    draw();
+  });
+  $("#t-dl", right).onclick = () => job && downloadUrl(`/api/jobs/${job.id}/download`);
+};
+
+MENUS.topic.subs.lda.render = async (def, left, right) => {
+  const read = topicForm(left, false);
+  right.innerHTML = `<div class="viz-head"><h3>LDA 토픽모델링 결과</h3><div class="tools"><button class="btn sm gray" id="t-dl" disabled>⤓ 다운로드</button></div></div>
+    <div class="seg wide" id="t-tabs"><button data-t="words" class="on">토픽 단어</button><button data-t="docs">토픽 문서</button><button data-t="map">LDAVis (토픽 지도)</button></div>
+    <div id="t-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>파라미터를 확인하고 [적용]을 누르세요.</p></div></div>`;
+  let job = null, tab = "words";
+  const draw = () => {
+    if (!job) return;
+    const r = job.result, body = $("#t-body", right);
+    const tw = r.topic_words.rows, k = Math.max(...tw.map((x) => x[0]));
+    if (tab === "words") {
+      const n = Math.max(...tw.map((x) => x[1]));
+      const cell = (t, rank) => tw.find((x) => x[0] === t && x[1] === rank);
+      body.innerHTML = plainTable(r.topic_info) + `<div class="table-wrap matrix-wrap"><table class="word-table topic-table"><thead><tr><th>순위</th>${Array.from({ length: k }, (_, t) => `<th>토픽 ${t + 1}</th>`).join("")}</tr></thead>
+        <tbody>${Array.from({ length: n }, (_, i) => `<tr><td class="num">${i + 1}</td>${Array.from({ length: k }, (_, t) => { const c = cell(t + 1, i + 1); return `<td>${c ? `<span class="w">${esc(c[2])}</span> <small>${c[3].toFixed(3)}</small>` : ""}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>`;
+    } else if (tab === "docs") {
+      const t = r.topic_docs;
+      body.innerHTML = `<p class="note">문서마다 비중이 가장 큰 토픽입니다. ${t.total > t.rows.length ? `앞 ${t.rows.length}건만 표시 · 전체는 다운로드` : ""}</p>` +
+        plainTable({ columns: ["번호", "토픽", "비중", "제목", "정제"], rows: t.rows });
+    } else {
+      const rows = r.topic_map.rows.map((x) => ({ topic: x[0], x: x[1], y: x[2], share: x[3], docs: x[4], top_words: x[5] }));
+      body.innerHTML = `<div class="ldavis"><div class="chart" id="t-map"></div><div><h4 id="t-sel">토픽을 누르면 단어가 보입니다</h4><div class="chart" id="t-bar"></div></div></div>
+        <p class="note">원의 크기 = 토픽 비중, 거리 = 토픽-단어 분포의 차이(Jensen-Shannon, MDS). 가까운 토픽일수록 비슷한 주제입니다.</p>`;
+      const map = echarts.init($("#t-map", body)), bar = echarts.init($("#t-bar", body));
+      charts.add(map); charts.add(bar);
+      map.setOption(C.topicMap(rows));
+      const show = (t) => {
+        $("#t-sel", body).textContent = `토픽 ${t} 상위 단어`;
+        bar.setOption(C.bar(tw.filter((x) => x[0] === t).slice(0, 20).map((x) => ({ name: x[2], value: x[3] })), { labels: false, valueAxis: false }), true);
+      };
+      map.on("click", (p) => show(p.data.topic));
+      show(1);
+    }
+  };
+  $$("#t-tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("#t-tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+  $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+    job = await runJob(`/api/datasets/${ctx.ds}/versions/${ctx.v}/topic`, { mode: "lda", ...read() }, $("#t-status", left));
+    $("#t-dl", right).disabled = false;
+    draw();
+  });
+  $("#t-dl", right).onclick = () => job && downloadUrl(`/api/jobs/${job.id}/download`);
+};
+
+/* ── QAP 가설검정 ── */
+function qapPanel(mode) {
+  return async (def, left, right) => {
+    const reg = mode === "reg";
+    left.insertAdjacentHTML("beforeend", `<form class="form-table compact" id="q-form">
+      ${[1, 2, 3].map((i) => `<div class="row"><div class="th">${reg ? (i === 1 ? "종속 매트릭스" : `독립 매트릭스 ${i - 1}`) : `매트릭스 ${i}`}${i > 2 ? " <small>선택</small>" : ""}</div>
+        <div class="td"><input type="file" name="m${i}" accept=".xlsx,.xls,.csv" aria-label="매트릭스 ${i}"></div></div>`).join("")}
+      ${reg ? "" : `<div class="row"><div class="th">파라미터 선택</div><div class="td">
+        <label class="chk"><input type="radio" name="kind" value="pearson" checked> 피어슨 상관계수</label><label class="chk"><input type="radio" name="kind" value="jaccard"> 자카드 계수</label>
+        <label class="chk"><input type="radio" name="kind" value="euclidean"> 유클리디안 거리</label><p class="note">상관성을 측정하기 위한 유사성(상이성) 지표를 선택하세요.</p></div></div>`}
+      <div class="row"><div class="th">Permutation</div><div class="td inline"><input type="number" name="permutations" value="3000" min="100" max="20000" step="100"></div></div>
+    </form>
+    <p class="note">${reg ? "종속·독립" : "상관관계를 검증할"} 1-Mode 매트릭스 파일을 2개 이상 올려 주세요. ※ 모든 매트릭스는 동일한 단어로 구성되어야 합니다.<br>
+      [매트릭스] 1-Mode 결과의 [다운로드] xlsx를 그대로 쓸 수 있습니다 (예: 기간별·채널별 데이터로 각각 만든 매트릭스).</p>
+    <div class="actions"><span class="status" id="q-status"></span></div><button class="btn violet round block" id="apply">적용</button>`);
+    const tabs = reg ? [["qap_params", "QAP Parameters"], ["qap_coef", "QAP Regression Coefficients"]] : [["qap_corr", "QAP Correlations"], ["qap_pvalue", "QAP P-Values"]];
+    right.innerHTML = `<div class="viz-head"><h3>${esc(def.title)} 결과</h3><div class="tools"><button class="btn sm gray" id="q-dl" disabled>⤓ 다운로드</button></div></div>
+      <div class="seg wide" id="q-tabs">${tabs.map(([k, n], i) => `<button data-t="${k}" class="${i ? "" : "on"}">${n}</button>`).join("")}</div>
+      <div id="q-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>매트릭스 파일을 올리고 [적용]을 누르세요.</p></div></div>`;
+    let job = null, tab = tabs[0][0];
+    const draw = () => {
+      if (!job) return;
+      const t = job.result[tab];
+      const head = { matrix: "매트릭스", variable: "변수", coef: "회귀계수", std_coef: "표준화 계수", p_value: "유의확률(p)" };
+      $("#q-body", right).innerHTML = plainTable({ ...t, columns: t.columns.map((c) => head[c] || c) }) +
+        (tab === "qap_pvalue" || tab === "qap_coef" ? `<p class="note">p < 0.05 이면 우연히 나올 확률이 5% 미만이라는 뜻입니다 (Permutation 분포 기준).</p>` : "");
+    };
+    $$("#q-tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("#q-tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+    $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+      const f = $("#q-form", left), fd = new FormData();
+      const files = [f.m1, f.m2, f.m3].map((i) => i.files[0]).filter(Boolean);
+      if (files.length < 2) return toast("매트릭스 파일을 2개 이상 올려 주세요", true);
+      files.forEach((x) => fd.append("files", x));
+      fd.append("permutations", f.permutations.value);
+      if (!reg) fd.append("kind", new FormData(f).get("kind"));
+      job = await runJob(`/api/qap/${mode}`, null, $("#q-status", left), fd);
+      $("#q-dl", right).disabled = false;
+      draw();
+    });
+    $("#q-dl", right).onclick = () => job && downloadUrl(`/api/jobs/${job.id}/download`);
+  };
+}
+MENUS.qap.subs.corr.render = qapPanel("corr");
+MENUS.qap.subs.reg.render = qapPanel("reg");

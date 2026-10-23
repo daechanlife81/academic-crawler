@@ -182,3 +182,26 @@ def test_network_route(client, tmp_path):
     assert r["paths"]["rows"][0][1] == "가격 → 사과 → 농장"
     assert client.get(f"/api/datasets/{ds}/versions/1/network?kinds=shortest").status_code == 400
     assert client.get(f"/api/datasets/{ds}/versions/1/network/download?kinds=attr").content.startswith(b"PK")
+
+
+def test_topic_and_qap_jobs(client, tmp_path):
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    job = wait(client, client.post(f"/api/datasets/{ds}/versions/1/topic", json={"k": 2, "n_words": 3}).json()["job_id"])
+    assert job["state"] == "done", job
+    assert {"topic_words", "topic_docs", "topic_map", "topic_info"} <= set(job["result"])
+    perf = wait(client, client.post(f"/api/datasets/{ds}/versions/1/topic", json={"mode": "perf", "k_min": 2, "k_max": 3}).json()["job_id"])
+    assert perf["result"]["topic_perf"]["total"] == 2
+
+    w = ["a", "b", "c", "d"]
+    m = pd.DataFrame([[0, 3, 1, 0], [3, 0, 2, 1], [1, 2, 0, 4], [0, 1, 4, 0]], index=pd.Index(w, name="word"), columns=w)
+    m.to_excel(tmp_path / "m1.xlsx")
+    (m * 2).to_excel(tmp_path / "m2.xlsx")
+    files = [("files", ("m1.xlsx", (tmp_path / "m1.xlsx").read_bytes())), ("files", ("m2.xlsx", (tmp_path / "m2.xlsx").read_bytes()))]
+    job = wait(client, client.post("/api/qap/corr", files=files, data={"permutations": "200"}).json()["job_id"])
+    assert job["state"] == "done", job
+    assert job["result"]["qap_corr"]["rows"][0][2] == 1.0
+    reg = wait(client, client.post("/api/qap/reg", files=files, data={"permutations": "200"}).json()["job_id"])
+    assert reg["result"]["qap_coef"]["rows"][1][0] == "m2"
+    assert client.post("/api/qap/corr", files=files[:1]).status_code == 400

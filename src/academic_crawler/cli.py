@@ -311,6 +311,50 @@ def local_network(tokens: Path, kind: str = typer.Option("attr,centrality", help
     typer.echo(f"저장: {write_tables(tables, out)}")
 
 
+@local.command("topic")
+def local_topic(tokens: Path, k: int = typer.Option(10, help="토픽 수"), alpha: float = 0.5, beta: float = 0.01,
+                iterations: int = 50, words: int = typer.Option(30, "--words", help="토픽 단어 수"),
+                random: bool = typer.Option(False, help="실행마다 다른 랜덤 값 (기본은 고정)"),
+                perf: str = typer.Option(None, help="최적 토픽 성능: 토픽 수 범위 예) 2-15"),
+                out: Path = typer.Option(Path("out/topic.xlsx"), "-o")):
+    """토픽 분석: LDA 토픽모델링 (토픽 단어·토픽 문서·토픽 지도) 또는 --perf 로 최적 토픽 성능."""
+    from .local import topic
+    docs = _read_jsonl(tokens)
+    try:
+        if perf:
+            lo, _, hi = perf.partition("-")
+            tables = topic.performance(docs, int(lo), int(hi or lo), alpha, beta, iterations, 10, random,
+                                       lambda m: typer.echo(m, err=True))
+            _print(tables["topic_perf"], 50)
+        else:
+            tables = topic.lda(docs, k, alpha, beta, iterations, words, random)
+            _print(tables["topic_info"])
+            _print(tables["topic_map"][["topic", "share", "docs", "top_words"]], k)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    typer.echo(f"저장: {write_tables(tables, out)}")
+
+
+@local.command("qap")
+def local_qap(mode: str = typer.Argument(..., help="corr | reg (reg 는 첫 파일이 종속 매트릭스)"),
+              files: list[Path] = typer.Argument(..., help="1-Mode 매트릭스 xlsx·csv 2개 이상 (같은 단어)"),
+              kind: str = typer.Option("pearson", help="corr 파라미터: pearson|jaccard|euclidean"),
+              permutations: int = typer.Option(3000, help="순열 횟수"),
+              out: Path = typer.Option(Path("out/qap.xlsx"), "-o")):
+    """QAP 가설검정: 매트릭스 간 상관분석 / 회귀분석 (MRQAP)."""
+    from .local import qap
+    if mode not in ("corr", "reg"):
+        raise typer.BadParameter("corr 또는 reg")
+    try:
+        mats = {f.stem: qap.read_matrix(f) for f in files}
+        tables = qap.qap_corr(mats, kind, permutations) if mode == "corr" else qap.qap_reg(files[0].stem, mats, permutations)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    for t in tables.values():
+        typer.echo(t.to_string())
+    typer.echo(f"저장: {write_tables(tables, out)}")
+
+
 @local.command("run")
 def local_run(keyword: str = KEYWORD, source: str = SOURCE, limit: int = 100, start: str = None, end: str = None,
               full_text: bool = False, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,
