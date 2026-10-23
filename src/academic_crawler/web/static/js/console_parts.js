@@ -274,9 +274,9 @@ export function resultPanel(right, { title, tabs, empty, headTools = "" }) {
 }
 
 // 결과 탭 안의 표 + 다운로드 버튼. cell(v, j) 로 칸 표시를 바꾼다 (기본: 소수 3자리)
-export function tableView(t, { name, head = {}, cls = "", cell = num } = {}) {
+export function tableView(t, { name, head = {}, cls = "", cell = num, dl = true } = {}) {
   const cols = t.columns.map((c) => head[c] ?? c);
-  const html = `<div class="tab_tools"><button class="btn light_grey sm" data-tdl><i class="fas fa-download"></i> 다운로드</button></div>
+  const html = `${dl ? `<div class="tab_tools"><button class="btn light_grey sm" data-tdl><i class="fas fa-download"></i> 다운로드</button></div>` : ""}
     <div class="r_scroll"><table class="tbl01 r_tbl ${cls}"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
       <tbody>${t.rows.map((r) => `<tr>${r.map((v, j) => `<td>${cell(v, j)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${cols.length}" class="no_list">결과가 없습니다.</td></tr>`}</tbody></table></div>`;
   return { html, bind: (el) => { const b = $("[data-tdl]", el); if (b) b.onclick = () => xlsx(fileName(name), [{ name, columns: cols, rows: t.rows }]); } };

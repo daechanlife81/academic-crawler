@@ -170,9 +170,10 @@ def test_tables_extra_kinds_and_wordfile(client, tmp_path):
     src = textom_xlsx(tmp_path / "t.xlsx")
     up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
     ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
-    q = "kinds=similarity,matrix2,edgelist&words=사과,농장,가격&rows=사과&cols=농장,가격&coef=jaccard"
+    q = "kinds=similarity,matrix2,edgelist,similarity2&words=사과,농장,가격&rows=사과&cols=농장,가격&coef=jaccard"
     t = client.get(f"/api/datasets/{ds}/versions/1/tables?{q}").json()
     assert t["matrix2"]["rows"] == [["사과", 1, 1]] and t["similarity"]["columns"] == ["word", "사과", "농장", "가격"]
+    assert t["similarity2"]["columns"] == ["word", "농장", "가격"] and t["similarity2"]["rows"][0][0] == "사과"
     assert t["edgelist"]["columns"] == ["source", "target", "weight"]
     assert client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=series").status_code == 400  # 날짜 없음
     assert client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=freq&coef=bad").status_code == 422
@@ -188,7 +189,7 @@ def test_network_route(client, tmp_path):
     r = client.get(f"/api/datasets/{ds}/versions/1/network?kinds=attr,centrality,concor,cluster,shortest&blocks=2&method=leiden"
                    f"&source=가격&target=농장").json()
     assert {"matrix", "attr", "centrality", "concor", "cluster", "cluster_info", "paths", "sankey"} <= set(r)
-    assert r["paths"]["rows"][0][4] == "가격 → 사과 → 농장" and "layout" in r
+    assert r["paths"]["rows"][0][4] == "가격,사과,농장" and "layout" in r
     assert client.get(f"/api/datasets/{ds}/versions/1/network?kinds=shortest").status_code == 400
     assert client.get(f"/api/datasets/{ds}/versions/1/network/download?kinds=attr").content.startswith(b"PK")
 

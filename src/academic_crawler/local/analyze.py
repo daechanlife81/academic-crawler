@@ -79,7 +79,15 @@ def similarity(token_docs: list[list[str]], words: list[str], kind: str = "cosin
             m = co / (df[:, None] + df[None, :] - co)
         else:
             m = np.sqrt(np.maximum(df[:, None] + df[None, :] - 2 * co, 0))
-    return pd.DataFrame(np.nan_to_num(m).round(4), index=pd.Index(words, name="word"), columns=words)
+    m = np.nan_to_num(m).round(4)
+    np.fill_diagonal(m, 0)  # TEXTOM 계수 표는 대각선을 0 으로 둔다
+    return pd.DataFrame(m, index=pd.Index(words, name="word"), columns=words)
+
+
+def similarity2(token_docs: list[list[str]], rows: list[str], cols: list[str], kind: str = "cosine") -> pd.DataFrame:
+    """2-mode 계수: 행단어 × 열단어 (TEXTOM 2-Mode 결과의 계수 표)."""
+    rows, cols = list(dict.fromkeys(rows)), list(dict.fromkeys(cols))
+    return similarity(token_docs, [*rows, *cols], kind).loc[rows, cols]
 
 
 def edgelist(m: pd.DataFrame) -> pd.DataFrame:

@@ -95,7 +95,9 @@ def test_matrix2_similarity_edgelist_series():
     m2 = analyze.matrix2(docs, ["a", "c"], ["b", "c"])
     assert m2.loc["a", "b"] == 2 and m2.loc["c", "c"] == 2 and m2.loc["a", "c"] == 1
     j = analyze.similarity(docs, ["a", "b", "c"], "jaccard")
-    assert j.loc["a", "b"] == round(2 / 3, 4) and j.loc["a", "a"] == 1
+    assert j.loc["a", "b"] == round(2 / 3, 4) and j.loc["a", "a"] == 0  # TEXTOM 처럼 대각선은 0
+    s2 = analyze.similarity2(docs, ["a"], ["b", "c"], "jaccard")
+    assert s2.shape == (1, 2) and s2.loc["a", "b"] == round(2 / 3, 4)
     assert analyze.similarity(docs, ["a", "b"], "cosine").loc["a", "b"] == round(2 / (3 ** 0.5 * 2 ** 0.5), 4)
     assert analyze.similarity(docs, ["a", "c"], "euclidean").loc["a", "c"] == round(3 ** 0.5, 4)
     assert analyze.similarity(docs, ["a", "b"], "pearson").loc["a", "b"] > 0

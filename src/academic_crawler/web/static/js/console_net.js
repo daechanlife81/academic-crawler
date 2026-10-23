@@ -18,69 +18,73 @@ async function readWordFile(file) {
   fd.append("file", file);
   return (await api("/api/wordfile", { method: "POST", body: fd })).words;
 }
-const matrixHtml = (m) => tableView({ columns: ["", ...m.columns.slice(1)], rows: m.rows }, { name: "매트릭스", cls: "matrix_tbl" });
-
-// 2-mode 계수: 행단어 벡터끼리 비교
-function rowCoef(m, kind) {
-  const names = m.rows.map((r) => String(r[0])), vec = m.rows.map((r) => r.slice(1).map(Number));
-  const mean = (a) => a.reduce((s, x) => s + x, 0) / (a.length || 1);
-  const f = {
-    pearson: (a, b) => { const ma = mean(a), mb = mean(b); let n = 0, da = 0, db = 0; a.forEach((x, i) => { n += (x - ma) * (b[i] - mb); da += (x - ma) ** 2; db += (b[i] - mb) ** 2; }); return da && db ? n / Math.sqrt(da * db) : 0; },
-    euclidean: (a, b) => Math.sqrt(a.reduce((s, x, i) => s + (x - b[i]) ** 2, 0)),
-    cosine: (a, b) => { const d = a.reduce((s, x, i) => s + x * b[i], 0), na = Math.hypot(...a), nb = Math.hypot(...b); return na && nb ? d / (na * nb) : 0; },
-    jaccard: (a, b) => { let i = 0, u = 0; a.forEach((x, k) => { if (x > 0 || b[k] > 0) u++; if (x > 0 && b[k] > 0) i++; }); return u ? i / u : 0; },
-  }[kind];
-  return { columns: ["", ...names], rows: names.map((n, i) => [n, ...names.map((_, j) => +f(vec[i], vec[j]).toFixed(3))]) };
-}
-
-function matrixResult(right, m, words, mode2) {
+// 결과 탭 하나를 표로 그린다. 다운로드는 패널 머리의 버튼 하나 (TEXTOM: 선택한 분석 방법의 결과를 xlsx 로)
+function matrixResult(right, m, q, mode2) {
   const res = resultPanel(right, { title: "매트릭스 결과", tabs: MATRIX_TABS, empty: "왼쪽 리스트에서 분석할 단어를 선택해주세요.",
-    headTools: `<button class="btn light_grey sm" id="m_dl"><i class="fas fa-download"></i> 다운로드</button>` });
+    headTools: `<button class="btn light_grey sm" id="m_dl" ${m ? "" : "disabled"}><i class="fas fa-download"></i> 다운로드</button>` });
   if (!m) return res;
   const edges = mode2
     ? m.rows.flatMap((r) => r.slice(1).map((v, j) => [String(r[0]), m.columns[j + 1], +v])).filter((x) => x[2] > 0)
     : C.matrixGraph(m).links.map((l) => [l.source, l.target, l.value]);
   edges.sort((a, b) => b[2] - a[2]);
+  let current = null;
   res.show(async (tab, body) => {
-    let view;
-    if (tab === "matrix") view = matrixHtml(m);
-    else if (tab === "edge") view = tableView({ columns: ["Word1", "Word2", "Weight(TF)"], rows: edges }, { name: "엣지리스트" });
+    let t;
+    if (tab === "matrix") t = { columns: ["", ...m.columns.slice(1)], rows: m.rows };
+    else if (tab === "edge") t = { columns: ["Word1", "Word2", "Weight(TF)"], rows: edges };
     else {
       body.innerHTML = loadingHtml("계산 중입니다.");
-      const c = mode2 ? rowCoef(m, tab) : await tables("similarity", { words, coef: tab });
-      view = tableView({ columns: ["", ...c.columns.slice(1)], rows: c.rows }, { name: COEF.find(([k]) => k === tab)[1], cls: "matrix_tbl" });
+      const c = await tables(mode2 ? "similarity2" : "similarity", { ...q, coef: tab });
+      t = { columns: ["", ...c.columns.slice(1)], rows: c.rows };
     }
+    const name = MATRIX_TABS.find(([k]) => k === tab)[1];
+    current = { name, ...t };
+    const view = tableView(t, { name, cls: tab === "edge" ? "" : "matrix_tbl", cell: (v) => esc(v), dl: false });
     body.innerHTML = view.html;
-    view.bind(body);
   });
-  $("#m_dl", right).onclick = () => (location.href = mode2 ? downloadAll({ kinds: "matrix2", ...words }) : downloadAll({ kinds: "matrix", words }));
+  $("#m_dl", right).onclick = () => current && xlsx(fileName(current.name), [{ name: current.name, columns: current.columns, rows: current.rows }]);
   return res;
 }
+
+// 파일로 올린 단어 가운데 데이터에 있는 단어 (TEXTOM: 번호 · 단어 · 빈도(건))
+function appliedWords(el, words, t) {
+  const freq = new Map(t.rows.map((r) => [String(r[0]), r[1]]));
+  const rows = words.filter((w) => freq.has(w)).map((w, i) => [i + 1, w, freq.get(w)]);
+  el.innerHTML = rows.length ? `<div class="tab_tools tline"><span class="guide">전체 단어 중, 분석 적용된 단어의 데이터를 확인할 수 있습니다</span>
+      <button class="btn light_grey sm" data-adl><i class="fas fa-file-download"></i> 다운로드</button></div>
+    <div class="r_scroll n_words"><table class="tbl01 r_tbl"><thead><tr><th>번호</th><th>단어</th><th>빈도(건)</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><td>${r[0]}</td><td>${esc(r[1])}</td><td>${r[2]}</td></tr>`).join("")}</tbody></table></div>` : "";
+  $("[data-adl]", el)?.addEventListener("click", () => xlsx(fileName("분석단어"), [{ name: "분석단어", columns: ["번호", "단어", "빈도(건)"], rows }]));
+  return rows.map((r) => r[1]);
+}
+const fileRow = (label, which, ex) => `<div class="file_row">${label ? `<span class="file_lab">${label}</span>` : ""}<span class="file_input_route">
+    <input type="text" readonly placeholder="단어 파일을 업로드 해주세요." aria-label="${label || "단어"} 파일">
+    <label title="파일 선택"><i class="fas fa-file-upload"></i><input type="file" accept=".xlsx,.xls,.csv" data-which="${which}"></label></span>
+  ${ex ? `<a class="btn light_grey sm" href="/api/wordfile-example"><i class="fas fa-download"></i> 예시파일</a>` : ""}</div>`;
 
 async function mode1Page(left, right, saved) {
   const p = { src: "pick", words: [], ...(saved.params || {}) };
   left.innerHTML = `${panelTop("매트릭스(Matrix Word)")}${descBox(MATRIX_DESC.mode1)}
     ${optRow("단어선택", seg("m_src", [["pick", '<i class="far fa-window-restore"></i> 단어 선택하기'], ["file", '<i class="far fa-file-alt"></i> 파일 업로드']], p.src))}
-    <div id="m_file" ${p.src === "file" ? "" : "hidden"}><span class="file_input_route"><input type="text" readonly placeholder="단어 파일을 업로드 해주세요." aria-label="단어 파일">
-      <label title="파일 선택"><i class="fas fa-file-upload"></i><input type="file" accept=".xlsx,.xls,.csv" id="m_fin"></label></span>
-      <a class="example_dl" href="/api/wordfile-example"><i class="fas fa-download"></i> 예시파일</a><p class="guide">A열에 분석할 단어를 입력한 엑셀 파일을 올려 주세요.</p></div>
+    <div id="m_file" ${p.src === "file" ? "" : "hidden"}>${fileRow("", "words", true)}<div id="m_applied"></div></div>
     <div class="wt" id="wt" ${p.src === "file" ? "hidden" : ""}>${loadingHtml()}</div>
     <div class="c_btn"><button class="btn_main" id="apply">${APPLY_BTN}</button></div>`;
-  let fileWords = p.src === "file" ? p.words : [];
+  const t = await freqRows();
+  let fileWords = p.src === "file" ? appliedWords($("#m_applied", left), p.words, t) : [];
   matrixResult(right, null);
-  const wt = wordTable($("#wt", left), await freqRows(), { name: "단어", dl: downloadAll({ kinds: "freq" }) });
+  const wt = wordTable($("#wt", left), t, { name: "단어", dl: downloadAll({ kinds: "freq" }) });
   if (p.src === "pick" && p.words.length) wt.markWords(p.words);
   $$("input[name=m_src]", left).forEach((r) => (r.onchange = () => { p.src = r.value; $("#m_file", left).hidden = p.src !== "file"; $("#wt", left).hidden = p.src === "file"; }));
-  $("#m_fin", left).onchange = async (e) => {
+  $("#m_file input[type=file]", left).onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
     $("#m_file input[type=text]", left).value = f.name;
-    fileWords = await readWordFile(f).catch((err) => (ui.alert(err.message), []));
+    fileWords = appliedWords($("#m_applied", left), await readWordFile(f).catch((err) => (ui.alert(err.message), [])), t);
   };
   const run = async (words) => {
     right.querySelector(".r_body") && (right.querySelector(".r_body").innerHTML = loadingHtml("분석중입니다."));
     const m = await tables("matrix", { words: words.join(",") });
-    matrixResult(right, m, words.join(","));
+    matrixResult(right, m, { words: words.join(",") });
   };
   $("#apply", left).onclick = async () => {
     const words = p.src === "file" ? fileWords : wt.selected().map((r) => String(r[0]));
@@ -96,16 +100,18 @@ async function mode2Page(left, right, saved) {
   const p = { src: "pick", cols: [], rows: [], ...(saved.params || {}) };
   left.innerHTML = `${panelTop("매트릭스(Matrix Word)")}${descBox(MATRIX_DESC.mode2)}
     ${optRow("단어선택", seg("m_src", [["pick", '<i class="far fa-window-restore"></i> 단어 선택하기'], ["file", '<i class="far fa-file-alt"></i> 파일 업로드']], p.src))}
-    <div id="m_file" ${p.src === "file" ? "" : "hidden"}>
-      ${["cols", "rows"].map((k) => `<div class="file_row"><span class="file_lab">${k === "cols" ? "열단어" : "행단어"}</span><span class="file_input_route"><input type="text" readonly placeholder="${k === "cols" ? "열단어" : "행단어"} 파일을 업로드 해주세요.">
-        <label><i class="fas fa-file-upload"></i><input type="file" accept=".xlsx,.xls,.csv" data-which="${k}"></label></span></div>`).join("")}
-      <a class="example_dl" href="/api/wordfile-example"><i class="fas fa-download"></i> 예시파일</a></div>
+    <div id="m_file" ${p.src === "file" ? "" : "hidden"}>${fileRow("열단어", "cols", true)}${fileRow("행단어", "rows", false)}<div id="m_applied"></div></div>
     <div id="m_pick" ${p.src === "file" ? "hidden" : ""}><p class="guide m2_guide">※ 열단어, 행단어 모두 선택 완료 후 적용 버튼을 클릭하여 매트릭스 결과를 확인해 주세요.</p>
       <div class="matrix_tab" id="m2_tabs"><button data-w="cols" class="on">열단어</button><button data-w="rows">행단어</button></div>
-      <div class="matrix_box"><div class="wt" id="wt_cols">${loadingHtml()}</div><div class="wt" id="wt_rows" hidden></div></div></div>
+      <div class="matrix_box"><div id="box_cols"><div class="wt" id="wt_cols">${loadingHtml()}</div><div class="c_btn small"><button class="btn grey" data-done="cols"><i class="fas fa-check"></i> 열단어 선택 완료</button></div></div>
+        <div id="box_rows" hidden><div class="wt" id="wt_rows"></div><div class="c_btn small"><button class="btn grey" data-done="rows"><i class="fas fa-check"></i> 행단어 선택 완료</button></div></div></div></div>
     <div class="c_btn"><button class="btn_main" id="apply">${APPLY_BTN}</button></div>`;
   const t = await freqRows();
   const fileW = { cols: [], rows: [] };
+  const applied = () => {  // 파일 단어 표는 열단어 다음 행단어
+    const all = appliedWords($("#m_applied", left), [...fileW.cols, ...fileW.rows], t), have = new Set(all);
+    fileW.cols = fileW.cols.filter((w) => have.has(w)); fileW.rows = fileW.rows.filter((w) => have.has(w));
+  };
   // 열단어와 행단어는 서로 겹치지 않게: 한쪽에서 고른 단어는 다른 쪽에서 막는다
   const lock = () => ["cols", "rows"].forEach((k) => {
     const other = new Set(wts[k === "cols" ? "rows" : "cols"].selected().map((r) => String(r[0])));
@@ -115,10 +121,19 @@ async function mode2Page(left, right, saved) {
   wts.cols = wordTable($("#wt_cols", left), t, { name: "열단어", onChange: () => lock() });
   wts.rows = wordTable($("#wt_rows", left), t, { name: "행단어", onChange: () => lock() });
   if (p.src === "pick") { wts.cols.markWords(p.cols); wts.rows.markWords(p.rows); }
-  $$("#m2_tabs button", left).forEach((b) => (b.onclick = () => {
-    $$("#m2_tabs button", left).forEach((x) => x.classList.toggle("on", x === b));
-    $("#wt_cols", left).hidden = b.dataset.w !== "cols"; $("#wt_rows", left).hidden = b.dataset.w !== "rows";
+  const showSide = (w) => {
+    $$("#m2_tabs button", left).forEach((x) => x.classList.toggle("on", x.dataset.w === w));
+    $("#box_cols", left).hidden = w !== "cols"; $("#box_rows", left).hidden = w !== "rows";
     lock();
+  };
+  $$("#m2_tabs button", left).forEach((b) => (b.onclick = () => showSide(b.dataset.w)));
+  // [열단어/행단어 선택 완료]: 고른 단어를 저장하고 다른 쪽 탭으로 넘어간다
+  $$("[data-done]", left).forEach((b) => (b.onclick = () => {
+    const k = b.dataset.done, words = wts[k].selected().map((r) => String(r[0]));
+    if (words.length < 2 || words.length > 200) return ui.alert("2개~200개 사이의 단어를 선택해주세요.");
+    p[k] = words;
+    saveState({ params: p });
+    if (k === "cols") showSide("rows");
   }));
   $$("input[name=m_src]", left).forEach((r) => (r.onchange = () => { p.src = r.value; $("#m_file", left).hidden = p.src !== "file"; $("#m_pick", left).hidden = p.src === "file"; }));
   $$("#m_file input[type=file]", left).forEach((inp) => (inp.onchange = async () => {
@@ -126,6 +141,7 @@ async function mode2Page(left, right, saved) {
     if (!f) return;
     inp.closest(".file_input_route").querySelector("input[type=text]").value = f.name;
     fileW[inp.dataset.which] = await readWordFile(f).catch((err) => (ui.alert(err.message), []));
+    applied();
   }));
   matrixResult(right, null, null, true);
   const run = async () => {
@@ -168,13 +184,14 @@ async function netPage(sub, left, right, saved) {
   const def = NET[sub];
   const mode1 = await api(`${base()}/analysis/matrix_mode1`).catch(() => ({}));
   const words = mode1.words || [];
-  const p = { method: "louvain", blocks: 4, ego: words[0] || "", source: words[1] || "", target: words.at(-1) || "", ...(saved.params || {}) };
+  const p = { method: "louvain", blocks: 4, ego: "", source: "", target: "", ...(saved.params || {}) };
+  const auto = sub === "attr" || sub === "centrality";  // TEXTOM: 옵션이 없는 메뉴는 적용 버튼 없이 바로 계산한다
+  const input = (id, v, ph) => `<input type="text" id="${id}" value="${esc(v)}" placeholder="${ph}" aria-label="${ph}">`;
   const opt = {
     cluster: optRow("분석모델", `<select id="n_method">${METHODS.map(([k, v]) => `<option value="${k}" ${k === p.method ? "selected" : ""}>${v}</option>`).join("")}</select>`),
     concor: optRow("군집 수", `<select id="n_blocks">${[2, 4, 8, 16].map((n) => `<option ${n === +p.blocks ? "selected" : ""}>${n}</option>`).join("")}</select>`),
-    ego: optRow("에고(Ego) 노드", `<select id="n_ego">${words.map((w) => `<option ${w === p.ego ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>`),
-    shortest: optRow("시작단어", `<select id="n_source">${words.map((w) => `<option ${w === p.source ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>`)
-      + optRow("도착단어", `<select id="n_target">${words.map((w) => `<option ${w === p.target ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>`),
+    ego: optRow("에고(Ego) 노드", input("n_ego", p.ego, "에고(Ego) 노드 단어를 입력하세요.")),
+    shortest: optRow("시작단어", input("n_source", p.source, "시작단어를 입력하세요.")) + optRow("도착단어", input("n_target", p.target, "도착단어를 입력하세요.")),
   }[sub] || "";
   const t = words.length ? await freqRows() : null;
   const chosen = t ? t.rows.filter((r) => words.includes(String(r[0]))) : [];
@@ -183,7 +200,7 @@ async function netPage(sub, left, right, saved) {
     ${words.length ? `<div class="tab_tools"><button class="btn light_grey sm" id="n_wdl"><i class="fas fa-file-download"></i> 다운로드</button></div>
       <div class="r_scroll n_words"><table class="tbl01 r_tbl"><thead><tr><th>단어</th><th>빈도(건)</th><th>백분율(%)</th><th>누적백분율(%)</th></tr></thead>
         <tbody>${chosen.map((r) => `<tr><td class="w">${esc(r[0])}</td><td>${r[1]}</td><td>${(+r[2]).toFixed(3)}</td><td>${(+r[3]).toFixed(3)}</td></tr>`).join("")}</tbody></table></div>
-      <div class="c_btn two"><button class="btn grey round" id="go_mode1"><i class="fas fa-angle-double-left"></i> 다시 선택하기</button><button class="btn mint round" id="apply">${APPLY_BTN}</button></div>` : ""}`;
+      <div class="c_btn two"><button class="btn grey round" id="go_mode1"><i class="fas fa-angle-double-left"></i> 다시 선택하기</button>${auto ? "" : `<button class="btn mint round" id="apply">${APPLY_BTN}</button>`}</div>` : ""}`;
   $$("#go_mode1", left).forEach((b) => (b.onclick = goMode1));
   $("#n_wdl", left)?.addEventListener("click", () => xlsx(fileName("분석단어"), [{ name: "분석단어", columns: ["단어", "빈도(건)", "백분율(%)", "누적백분율(%)"], rows: chosen }]));
   const tabs = {
@@ -194,26 +211,27 @@ async function netPage(sub, left, right, saved) {
     concor: [["concor", "CONCOR"], ["viz", "시각화 결과"]],
     cluster: [["cluster", "클러스터링"], ["viz", "시각화 결과"]],
   }[sub];
-  const res = resultPanel(right, { title: `${def.title} 분석 결과`, tabs,
-    empty: !words.length || sub === "attr" || sub === "centrality" ? "매트릭스 분석 단어를 선택해주세요." : "분석 옵션을 선택해주세요." });
+  const emptyMsg = !words.length || auto ? "매트릭스 분석 단어를 선택해주세요." : "분석 옵션을 선택해주세요.";
+  const res = resultPanel(right, { title: `${def.title} 분석 결과`, tabs, empty: emptyMsg });
   const run = async () => {
     Object.assign(p, {
       method: $("#n_method", left)?.value ?? p.method, blocks: $("#n_blocks", left)?.value ?? p.blocks,
-      ego: $("#n_ego", left)?.value ?? p.ego, source: $("#n_source", left)?.value ?? p.source, target: $("#n_target", left)?.value ?? p.target,
+      ego: $("#n_ego", left)?.value.trim() ?? p.ego, source: $("#n_source", left)?.value.trim() ?? p.source, target: $("#n_target", left)?.value.trim() ?? p.target,
     });
-    if (sub === "shortest" && p.source === p.target) return ui.alert("시작단어와 도착단어를 다르게 선택해주세요.");
+    if (sub === "ego" && !p.ego) return ui.alert("에고(Ego) 노드 단어를 입력하세요.");
+    if (sub === "shortest" && (!p.source || !p.target)) return ui.alert("시작단어와 도착단어를 입력하세요.");
     saveState({ params: p });
     res.loading("데이터를 불러오고 있습니다.");
     // 시각화는 노드 크기를 매개중심성으로도 그리므로 중심성도 함께 받는다
     const kinds = sub === "centrality" ? sub : `${sub},centrality`;
     const q = { kinds, words: words.join(","), method: p.method, blocks: p.blocks, ego: p.ego, source: p.source, target: p.target };
     let r;
-    try { r = await api(`${base()}/network?${new URLSearchParams(q)}`); } catch (e) { return res.empty(e.message); }
+    try { r = await api(`${base()}/network?${new URLSearchParams(q)}`); } catch (e) { res.empty(emptyMsg); return ui.alert(e.message); }
     const freq = Object.fromEntries((t?.rows || []).map((x) => [String(x[0]), +x[1]]));
     res.show((tab, body) => showNet(sub, tab, body, r, p, freq, saved));
   };
   $("#apply", left)?.addEventListener("click", run);
-  if (words.length && saved.params) await run();
+  if (words.length && (auto || saved.params)) await run();
 }
 
 // 시각화: TEXTOM 그림·설정 (서버 좌표, 노드 크기 = 빈도 또는 매개중심성)
@@ -286,7 +304,8 @@ function showNet(sub, tab, body, r, p, freq = {}, saved = {}) {
     return show({ columns: ["군집", "단어"], rows: t.rows.map((x) => [x[ci], x[wi]]).sort((a, b) => a[0] - b[0]) }, NET[sub].title);
   }
   if (tab === "paths") return show(r.paths, "최단경로", (v) => esc(v).replaceAll("\n", "<br>"));
-  if (tab !== "viz" && tab !== "sankey") return show(r[tab], NET_TAB_NAME[tab] || tab);
+  if (tab === "ego_centrality") return show({ ...r[tab], rows: r[tab].rows.map((x, i) => (i ? ["", ...x.slice(1)] : x)) }, NET_TAB_NAME[tab], (v) => esc(v));
+  if (tab !== "viz" && tab !== "sankey") return show(r[tab], NET_TAB_NAME[tab] || tab, (v) => esc(v));
   const g = graphOf(r, freq);
   if (tab === "sankey") {
     const links = r.sankey.rows.map((x) => ({ source: String(x[0]), target: String(x[1]), value: +x[2] }));
