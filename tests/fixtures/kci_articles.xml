@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- KCI Open API 활용가이드(articleSearch) 응답 구조로 만든 견본. 키를 받으면 실제 응답으로 다시 녹화한다. -->
+<MetaData>
+  <inputData>
+    <apiCode>articleSearch</apiCode>
+    <title><![CDATA[디지털웰빙]]></title>
+    <page>1</page>
+    <displayCount>100</displayCount>
+  </inputData>
+  <outputData>
+    <result>
+      <total>2</total>
+    </result>
+    <record>
+      <journalInfo>
+        <publisher-name><![CDATA[한국정보사회학회]]></publisher-name>
+        <journal-name><![CDATA[정보사회와 미디어]]></journal-name>
+        <issn>2093-4513</issn>
+        <pub-year>2024</pub-year>
+        <pub-mon>6</pub-mon>
+        <volume>25</volume>
+        <issue>2</issue>
+      </journalInfo>
+      <articleInfo article-id="ART003090001">
+        <title-group>
+          <article-title lang="original"><![CDATA[청소년의 디지털웰빙 인식 연구]]></article-title>
+          <article-title lang="english"><![CDATA[A Study on Adolescents' Perception of Digital Wellbeing]]></article-title>
+        </title-group>
+        <author-group><author><![CDATA[홍길동(한국대학교)]]></author></author-group>
+        <abstract-group>
+          <abstract lang="original"><![CDATA[이 연구는 청소년의
+            디지털웰빙 인식을 살펴본다.]]></abstract>
+          <abstract lang="english"><![CDATA[This study examines digital wellbeing.]]></abstract>
+        </abstract-group>
+        <url>https://www.kci.go.kr/kciportal/ci/sereArticleSearch/ciSereArtiView.kci?sereArticleSearchBean.artiId=ART003090001</url>
+      </articleInfo>
+    </record>
+    <record>
+      <journalInfo>
+        <journal-name><![CDATA[한국콘텐츠학회논문지]]></journal-name>
+        <pub-year>2023</pub-year>
+        <pub-mon>11</pub-mon>
+      </journalInfo>
+      <articleInfo article-id="ART002990002">
+        <title-group>
+          <article-title lang="original"><![CDATA[스마트폰 사용과 디지털 디톡스]]></article-title>
+        </title-group>
+        <abstract-group>
+          <abstract lang="original"><![CDATA[스마트폰 과의존을 다룬다.]]></abstract>
+        </abstract-group>
+        <url>https://www.kci.go.kr/kciportal/ci/sereArticleSearch/ciSereArtiView.kci?sereArticleSearchBean.artiId=ART002990002</url>
+      </articleInfo>
+    </record>
+  </outputData>
+</MetaData>

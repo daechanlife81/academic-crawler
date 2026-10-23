@@ -40,15 +40,15 @@ export async function render(main) {
   const [all, jobs, groups] = await Promise.all([api("/api/datasets"), api("/api/jobs"), api("/api/dict").catch(() => [])]);
   const recent = (iso) => Date.now() - new Date(iso).getTime() < MONTH;
   const running = (kind) => jobs.filter((j) => j.kind === kind && j.state === "running");
-  const count = (origins) => {
+  const count = (origins, kind) => {
     const done = all.filter((m) => origins.includes(m.origin) && recent(m.created)).length;
-    return [done, done + (origins.includes("local") ? running("collect").length : 0)];
+    return [done, done + (kind ? running(kind).length : 0)];
   };
   const versions = all.flatMap((m) => m.versions.map((v) => ({ ...v, ds: m })));
   const refined = versions.filter((v) => recent(v.created)).length;
   const stats = [
-    ["upload", "fas fa-book", "포털 데이터", count(["local", "textom", "merge"]), "collects"],
-    ["collect", "fas fa-archive", "학술 데이터", count(["academic"]), "collects"],
+    ["upload", "fas fa-book", "포털 데이터", count(["local", "textom", "merge"], "collect"), "collects"],
+    ["collect", "fas fa-archive", "학술 데이터", count(["academic"], "academic"), "collects"],
     ["refine", "fas fa-sitemap", "보유 데이터", count(["upload"]), "collects"],
     ["analysis", "fas fa-chart-line", "정제 리스트", [refined, refined + running("refine").length], "cleans"],
   ];
@@ -57,7 +57,8 @@ export async function render(main) {
   $("#stat", main).onclick = (e) => { const li = e.target.closest("li[data-go]"); if (li) go(li.dataset.go); };
 
   const collectRows = [
-    ...running("collect").map((j) => `<tr><td class="l">${esc(j.title)}</td><td>포털/SNS</td><td><span class="badge-ing">수집중</span></td><td>${yymmdd(j.created)}</td></tr>`),
+    ...jobs.filter((j) => (j.kind === "collect" || j.kind === "academic") && j.state === "running").map((j) => `<tr><td class="l">${esc(j.title)}</td>
+      <td>${j.kind === "academic" ? "학술" : "포털/SNS"}</td><td><span class="badge-ing">수집중</span></td><td>${yymmdd(j.created)}</td></tr>`),
     ...all.map((m) => `<tr><td class="l">${esc(m.name)}</td><td>${TYPE[m.origin] || "-"}</td><td><span class="badge-done">수집완료</span></td><td>${yymmdd(m.created)}</td></tr>`),
   ].slice(0, 5);
   $("#recent_collect", main).innerHTML = collectRows.join("") || `<tr><td colspan="4" class="no_list">수집하신 이력이 없습니다.</td></tr>`;

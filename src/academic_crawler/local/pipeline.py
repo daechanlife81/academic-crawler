@@ -15,25 +15,54 @@ ALL_KINDS = KINDS + EXTRA_KINDS
 TEXTOM_COLUMNS = {"title": "제목", "content": "본문", "url": "url", "date": "시작 날짜"}
 
 
+def _read_df(path: Path, nrows: int | None = None) -> pd.DataFrame:
+    if path.suffix.lower() != ".csv":
+        return pd.read_excel(path, nrows=nrows)
+    try:
+        return pd.read_csv(path, encoding="utf-8-sig", nrows=nrows)
+    except UnicodeDecodeError:  # 한글 엑셀에서 저장한 csv
+        return pd.read_csv(path, encoding="cp949", nrows=nrows)
+
+
 def read_table(path: Path, title_col: str | None = None, content_col: str | None = None) -> list[dict]:
-    """xlsx/csv → docs. 컬럼을 안 주면 TEXTOM 형식(제목/본문)이나 title/content 를 찾는다."""
+    """txt/xlsx/csv → docs. 컬럼을 안 주면 TEXTOM 형식(제목/본문)이나 title/content 를 찾고,
+    없으면 TEXTOM 보유데이터 규칙대로 위치로 읽는다 (A 제목, B 본문, C 채널, D 날짜 · 컬럼이 하나면 A 가 본문).
+    txt 는 한 줄이 문서 하나다."""
     path = Path(path)
-    df = pd.read_csv(path, encoding="utf-8-sig") if path.suffix.lower() == ".csv" else pd.read_excel(path)
-    df = df.fillna("")
+    if path.suffix.lower() == ".txt":
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp949")
+        return [{"source": "upload", "title": "", "content": line.strip(), "url": "", "date": ""}
+                for line in text.splitlines() if line.strip()]
+    df = _read_df(path).fillna("")
     cols = set(df.columns)
+    channel_col = date_col = None
     if content_col is None:
         if {"제목", "본문"} <= cols:
             title_col, content_col = "제목", "본문"
         elif "content" in cols:
             title_col, content_col = ("title" if "title" in cols else None), "content"
         else:
-            raise ValueError(f"본문 컬럼을 지정하세요. 컬럼: {', '.join(map(str, df.columns))}")
+            pos = list(df.columns)
+            if len(pos) == 1:
+                content_col = pos[0]
+            else:
+                title_col, content_col = pos[0], pos[1]
+                channel_col, date_col = (pos[2] if len(pos) > 2 else None), (pos[3] if len(pos) > 3 else None)
     for c in (title_col, content_col):
         if c and c not in cols:
             raise ValueError(f"컬럼 '{c}' 이 없습니다. 컬럼: {', '.join(map(str, df.columns))}")
-    source = (df["채널"].astype(str) + ":" + df["세부채널"].astype(str)) if {"채널", "세부채널"} <= cols else "upload"
+    if {"채널", "세부채널"} <= cols:
+        source = df["채널"].astype(str) + ":" + df["세부채널"].astype(str)
+    elif channel_col:
+        source = df[channel_col].astype(str).str.strip().replace("", "upload")
+    else:
+        source = "upload"
     # TEXTOM xlsx 의 '시작 날짜'는 수집 기간 시작일이라 문서 날짜로 쓰지 않는다
-    date_col = next((c for c in ("date", "날짜", "작성일") if c in cols), None)
+    date_col = date_col or next((c for c in ("date", "날짜", "작성일") if c in cols), None)
     out = pd.DataFrame({
         "source": source,
         "title": df[title_col].astype(str) if title_col else "",
@@ -48,8 +77,7 @@ def read_table(path: Path, title_col: str | None = None, content_col: str | None
 
 def columns_of(path: Path) -> list[str]:
     path = Path(path)
-    df = pd.read_csv(path, nrows=0, encoding="utf-8-sig") if path.suffix.lower() == ".csv" else pd.read_excel(path, nrows=0)
-    return [str(c) for c in df.columns]
+    return [] if path.suffix.lower() == ".txt" else [str(c) for c in _read_df(path, nrows=0).columns]
 
 
 def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 2, words: list[str] | None = None,

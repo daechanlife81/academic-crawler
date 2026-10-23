@@ -23,11 +23,21 @@ TEXTOM과 같은 흐름·메뉴·화면 구성으로 만들었다(결제·멤버
 
 왼쪽 메뉴 순서대로 쓴다.
 
-1. **데이터 수집**
-   - 포털/채널: 공식 검색 API로 수집한다. `.env` 에 키가 없는 채널은 꺼져 있다.
-   - 보유데이터: xlsx·csv를 올린다. TEXTOM 정제 데이터 xlsx를 올리면 제목/본문을 알아서 찾고, `정제데이터` 열은 정제 버전 1이 된다.
-2. **수집리스트**: 수집 정보(채널별 건수·기간)와 원문을 본다.
-   여러 데이터를 체크하고 [데이터 통합하기]를 누르면 하나로 합친다.
+1. **데이터 수집**: 탭은 포털/채널 · 학술(KCI) · 보유데이터. [수집리스트생성 »]을 누르면 수집이 뒤에서 돌고, 바로 수집리스트로 간다.
+   - 포털/채널: 공식 검색 API로 수집한다. 채널별 최대 건수는 정하지 않고 API가 주는 만큼 받는다 (TEXTOM과 같음).
+     - 채널: 네이버(웹문서·뉴스·블로그·카페·지식IN), 다음(웹문서·티스토리·카페), 구글 뉴스(Google News RSS), YouTube·다음 동영상(acrawl 추가).
+       `.env` 에 키가 없는 채널은 꺼져 있다.
+     - 다음 뉴스·구글 웹문서·구글페이스북은 공식 API가 없어 "API 없음"으로 꺼져 있다. 필요하면 TEXTOM 계정으로 수집한다.
+     - 단어 검색량: 채널별 검색 결과 수를 보여 준다 (쉼표로 5개까지). TEXTOM의 네이버 검색량 자리다.
+     - 수집 단어: [+]로 5개까지 넣으면 수집리스트 하나("A│B")로 모으고, 문서마다 수집 단어를 남긴다.
+     - 연산자 `""` `+` `-` `|` 는 네이버·구글에만 적용한다. 네이버 검색 API는 `|` 만 알아들어서 `-단어`와 `"구절"`은 받은 문서(제목 + 요약)에서 거른다.
+     - 수집단위(일·주·월·년): 날짜를 지정할 수 있는 구글 뉴스·YouTube만 기간을 나눠 요청한다. 최대 기간은 TEXTOM과 같다 (일 60일, 주 6개월, 월 36개월, 년 10년, 사용안함 3년).
+   - 학술(KCI): KCI 논문을 논문명·키워드·초록에서 찾는다 (단어마다 최대 1,000건, 연도 기간). `KCI_API_KEY` 가 있어야 한다.
+   - 보유데이터: txt·xlsx·csv를 5개까지 올린다. 파일마다 수집리스트가 하나씩 생긴다.
+     - 스프레드시트는 TEXTOM 규칙대로 A열 제목, B열 본문, C열 채널, D열 날짜로 읽는다. 열이 하나면 A열이 본문이다. txt는 한 줄이 문서 하나다.
+     - TEXTOM 정제 데이터 xlsx를 올리면 제목/본문을 머리글로 찾고, `정제데이터` 열은 정제 버전 1이 된다.
+2. **수집리스트**: 탭은 포털 · 학술(KCI) · 보유데이터. 행을 누르면 선택되고, 오른쪽 "데이터 선택"에 채널(섹션)별 수집량·용량이 나온다.
+   [미리보기]는 원문을 새 창으로 연다. 여러 개를 골라 [데이터 전처리하기 »]를 누르면 하나로 합쳐 전처리한다.
 3. **데이터 전처리**: 화면 구성은 TEXTOM과 같다. 실행할 때마다 정제 버전이 하나 생긴다.
    - 컬럼선택.
    - 형태소 분석: 사용/선택안함, 한국어(Kiwi)/ENG, 분석품사, 사용자 사전 그룹.
@@ -117,8 +127,11 @@ uv sync --extra electra   # (선택) 감성분석 KoELECTRA 를 쓸 때만. torc
   개발자센터(developers.naver.com) 키는 쓸 수 없다 (2026-07 신규 신청 중단, API HUB 로 이관).
 - 카카오(다음) 검색 API: https://developers.kakao.com → REST API 키 → `KAKAO_REST_KEY`
 - YouTube Data API v3: Google Cloud Console → API 키 → `YOUTUBE_API_KEY`
+- KCI Open API (학술): https://open.kci.go.kr 에 로그인 → 오픈API 신청 → 발급 키를 `KCI_API_KEY` 에.
+  RISS 검색 API는 대학 같은 기관만 신청할 수 있어 TEXTOM의 학술(RISS) 자리에 KCI를 쓴다.
+- 구글 뉴스는 키가 필요 없다 (Google News RSS, 요청마다 약 100건).
 
-키가 없는 소스는 경고만 내고 건너뛴다.
+키가 없는 소스는 경고만 내고 건너뛴다. `--limit` 을 안 주면 API 최대치까지 받는다.
 
 ```bash
 # 한 번에
@@ -127,6 +140,11 @@ acrawl local run -k 사과 --source naver:blog,naver:news,daum:blog,youtube --li
 
 # 단계별
 acrawl local collect -k 사과 --source naver:blog --limit 300 --full-text -o data/raw.jsonl
+# 여러 단어를 한 번에, 연산자, 수집단위(월마다 따로 요청)
+acrawl local collect -k "디지털 웰빙" -k '"디지털 디톡스" -광고' --source naver:news,google:news \
+    --start 2026-01-01 --end 2026-06-30 --unit M -o data/raw.jsonl
+# 학술(KCI) 논문
+acrawl local academic -k 디지털웰빙 --start-year 2020 --end-year 2026 -o data/academic.jsonl
 acrawl local refine data/raw.jsonl --pos noun,verb --stopwords stop.txt --synonyms syn.txt -o data/tokens.jsonl
 acrawl local analyze data/tokens.jsonl --kind freq,tfidf,ngram,matrix --top 50 -o out/results.xlsx
 
