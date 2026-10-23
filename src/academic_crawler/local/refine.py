@@ -1,4 +1,7 @@
-"""정제 + 형태소 분석. TEXTOM 전처리(컬럼 선택, 형태소 품사 선택, 완전일치 중복 제거, 사용자 사전)를 따라 한다."""
+"""정제 + 형태소 분석. TEXTOM 데이터 전처리를 따라 한다.
+
+형태소 분석(사용/선택안함, 한국어/ENG, 품사, 사용자 사전) + 데이터 정제(완전일치 중복제거, 스팸 필터링).
+"""
 
 import html
 import re
@@ -60,19 +63,62 @@ def tokenize(text: str, pos=("noun",), min_len: int = 2) -> list[str]:
     return out
 
 
+def tokenize_plain(text: str, min_len: int = 2) -> list[str]:
+    """형태소 분석 '선택안함': 원문을 공백·기호로만 나눈다."""
+    return [w for w in re.findall(r"\w+", text) if len(w) >= min_len]
+
+
+def tokenize_en(text: str, min_len: int = 2) -> list[str]:
+    # ponytail: TEXTOM 은 CoreNLP. 여기선 영문 단어 + sklearn 영어 불용어만. 표제어 추출이 필요하면 spaCy 로 교체
+    from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+    words = re.findall(r"[a-z][a-z'-]*[a-z]|[a-z]", text.lower())
+    return [w for w in words if len(w) >= min_len and w not in ENGLISH_STOP_WORDS]
+
+
+def spam_filter(docs: list[dict], columns=("title", "content"), include=(), exclude=(), mode: str = "and") -> list[dict]:
+    """TEXTOM 스팸 필터링. 포함 = 그 단어가 있어야 함, 제외 = 없어야 함. AND 는 조건 모두, OR 는 하나라도."""
+    include, exclude = [w for w in include if w], [w for w in exclude if w]
+    if not include and not exclude:
+        return docs
+    combine = all if mode == "and" else any
+
+    def keep(doc):
+        text = " ".join(str(doc.get(c, "")) for c in columns)
+        return combine([w in text for w in include] + [w not in text for w in exclude])
+    return [d for d in docs if keep(d)]
+
+
 def refine(docs: list[dict], columns=("title", "content"), pos=("noun",), dedup=True,
            stopwords: set[str] | None = None, synonyms: dict[str, str] | None = None,
-           user_words: set[str] | None = None, min_len: int = 2) -> list[dict]:
+           user_words: set[str] | None = None, min_len: int = 2, morph: bool = True, language: str = "ko",
+           dictionary: list[tuple[str, str]] | None = None, dedup_columns=None, spam: dict | None = None) -> list[dict]:
+    """dictionary 는 사용자 사전 (변경할단어, 수정단어). 수정단어가 비면 제거.
+    띄어쓰기가 있는 변경할단어('디지털 웰빙')는 원문에서 바꾸고, 수정단어는 한 단어로 등록한다."""
     stopwords, synonyms = stopwords or set(), synonyms or {}
-    for w in user_words or ():
-        _kiwi().add_user_word(w, "NNP")
+    phrases = [(b, a) for b, a in dictionary or () if " " in b]
+    words = {b: a for b, a in dictionary or () if " " not in b}
+    if morph and language == "ko":
+        for w in {*(user_words or ()), *(a for _, a in dictionary or () if a and " " not in a)}:
+            _kiwi().add_user_word(w, "NNP")
+    if spam:
+        docs = spam_filter(docs, spam.get("columns") or columns, spam.get("include", ()), spam.get("exclude", ()),
+                           spam.get("mode", "and"))
     seen, out = set(), []
     for doc in docs:
         text = " ".join(clean_text(doc.get(c, "")) for c in columns)
         if dedup:
-            if text in seen:
+            key = " ".join(clean_text(doc.get(c, "")) for c in dedup_columns) if dedup_columns else text
+            if key in seen:
                 continue
-            seen.add(text)
-        tokens = [synonyms.get(t, t) for t in tokenize(text, pos, min_len)]
-        out.append({**doc, "text": text, "tokens": [t for t in tokens if t not in stopwords]})
+            seen.add(key)
+        for before, after in phrases:
+            text = text.replace(before, after)
+        if not morph:
+            tokens = tokenize_plain(text, min_len)
+        elif language == "en":
+            tokens = tokenize_en(text, min_len)
+        else:
+            tokens = tokenize(text, pos, min_len)
+        tokens = [synonyms.get(t, t) for t in (words.get(t, t) for t in tokens)]
+        out.append({**doc, "text": text, "tokens": [t for t in tokens if t and t not in stopwords]})
     return out

@@ -97,6 +97,16 @@ class Store:
         (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
         return meta
 
+    def update_version(self, ds_id: str, v: int, token_docs: list[dict], **info) -> dict:
+        """기존 버전에 덮어쓴다 (키워드 정제 '기존버전 적용'). info 의 changes 는 이어 붙인다."""
+        meta = self.version(ds_id, v)
+        meta.update(count=len(token_docs), updated=_now(), **{k: v_ for k, v_ in info.items() if k != "changes"})
+        meta["changes"] = meta.get("changes", []) + info.get("changes", [])
+        vdir = self._dir(ds_id) / "versions"
+        _write_jsonl(vdir / f"{v}.jsonl", token_docs)
+        (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        return meta
+
     def version(self, ds_id: str, v: int) -> dict:
         path = self._dir(ds_id) / "versions" / f"{v}.json"
         if not path.is_file():

@@ -52,6 +52,7 @@ export async function render(main, params) {
   <div class="card">
     <div class="card-head"><h2>수집리스트</h2><div class="tools">
       <input type="search" id="ds-search" placeholder="데이터명 검색" aria-label="수집리스트 검색">
+      <button class="btn" id="merge" title="체크한 데이터 2개 이상을 하나로 합칩니다">데이터 통합하기</button>
       <a class="btn violet" href="#/collect">+ 데이터 수집</a></div></div>
     <div class="table-wrap"><table class="list-table" id="ds-table"></table></div>
   </div>
@@ -59,19 +60,31 @@ export async function render(main, params) {
   const all = await api("/api/datasets");
   const draw = (q = "") => {
     const rows = all.filter((m) => m.name.includes(q));
-    $("#ds-table", main).innerHTML = `<thead><tr><th class="num">번호</th><th>데이터명</th><th>출처</th><th>수집 채널</th><th>수집 기간</th>
+    $("#ds-table", main).innerHTML = `<thead><tr><th class="ck"></th><th class="num">번호</th><th>데이터명</th><th>출처</th><th>수집 채널</th><th>수집 기간</th>
       <th class="num">건수</th><th class="num">정제 버전</th><th>수집일</th><th>관리</th></tr></thead>
       <tbody>${rows.map((m, i) => `<tr data-id="${m.id}" class="${m.id === params.ds ? "sel" : ""}">
-        <td class="num">${rows.length - i}</td><td class="name"><button class="link" data-open="${m.id}">${esc(m.name)}</button></td>
+        <td class="ck"><input type="checkbox" value="${m.id}" aria-label="${esc(m.name)} 선택"></td><td class="num">${rows.length - i}</td><td class="name"><button class="link" data-open="${m.id}">${esc(m.name)}</button></td>
         <td><span class="badge ${m.origin}">${esc(ORIGIN_LABEL[m.origin] || m.origin)}</span></td>
         <td class="wrap">${esc(channelsText(m))}</td><td>${esc(period(m))}</td><td class="num">${m.count.toLocaleString()}</td>
         <td class="num">${m.versions.length}</td><td>${esc(m.created.slice(0, 10))}</td>
         <td><div class="row-actions"><button class="btn sm cyan" data-refine="${m.id}">전처리</button>
           <button class="btn sm" data-del="${m.id}" data-name="${esc(m.name)}">삭제</button></div></td></tr>`).join("")
-        || `<tr><td colspan="9" class="empty">수집리스트가 비어 있습니다. <a href="#/collect">데이터 수집</a>에서 만드세요.</td></tr>`}</tbody>`;
+        || `<tr><td colspan="10" class="empty">수집리스트가 비어 있습니다. <a href="#/collect">데이터 수집</a>에서 만드세요.</td></tr>`}</tbody>`;
   };
   draw();
   $("#ds-search", main).addEventListener("input", (e) => draw(e.target.value.trim()));
+  $("#merge", main).onclick = () => {
+    const ids = $$("#ds-table tbody input:checked", main).map((b) => b.value);
+    if (ids.length < 2) return toast("통합할 데이터를 2개 이상 체크하세요", true);
+    const first = all.find((m) => m.id === ids[0]);
+    const name = prompt("통합 데이터명", `${first.name.replace(/^"|"$/g, "")} 외 ${ids.length - 1}개의 데이터`);
+    if (!name?.trim()) return;
+    withBusy($("#merge", main), async () => {
+      const meta = await api("/api/datasets/merge", { json: { ids, name: name.trim() } });
+      toast(`${meta.count.toLocaleString()}건으로 통합했습니다`);
+      render(main, { ds: meta.id });
+    });
+  };
   $("#ds-table", main).addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;

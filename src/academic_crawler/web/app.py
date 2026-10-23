@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ..export import write_tables
+from ..local import dictionary
+from ..local.edit import apply_edits, suggest
 from ..local.pipeline import KINDS, analyze_tables, columns_of, read_table
 from ..local.refine import clean_text, parse_synonyms, parse_wordlist, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
@@ -233,21 +236,43 @@ def dataset_docs(ds_id: str, q: str = "", page: int = 1, size: int = Query(50, g
 # ── 데이터 전처리 → 정제리스트(버전) ────────────────────────────────────
 
 class RefineOptions(BaseModel):
+    columns: list[str] = Field(["title", "content"], min_length=1)
+    morph: bool = True
+    language: str = Field("ko", pattern="^(ko|en)$")
     pos: list[str] = ["noun"]
     min_len: int = Field(2, ge=1, le=10)
+    dictionaries: list[str] = []
+    user_words: str = ""
     dedup: bool = True
+    dedup_columns: list[str] = ["title", "content"]
+    spam: bool = False
+    spam_columns: list[str] = ["title", "content"]
+    spam_include: str = ""
+    spam_exclude: str = ""
+    spam_mode: str = Field("and", pattern="^(and|or)$")
     stopwords: str = ""
     synonyms: str = ""
-    user_words: str = ""
+
+
+def _split_words(text: str) -> list[str]:
+    return [w.strip() for w in text.replace("\n", ",").split(",") if w.strip()]
 
 
 def _refine_job(progress, ds_id: str, opt: RefineOptions):
     st = store()
     docs = st.docs(ds_id)
+    if bad := set(opt.columns + opt.dedup_columns + opt.spam_columns) - {"title", "content"}:
+        raise ValueError(f"컬럼은 title, content 만: {', '.join(bad)}")
     progress(f"형태소 분석 중 ({len(docs)}건)")
-    token_docs = refine(docs, pos=tuple(dict.fromkeys(["noun", *opt.pos])), dedup=opt.dedup,
+    spam = ({"columns": opt.spam_columns, "include": _split_words(opt.spam_include),
+             "exclude": _split_words(opt.spam_exclude), "mode": opt.spam_mode} if opt.spam else None)
+    token_docs = refine(docs, columns=tuple(opt.columns), pos=tuple(dict.fromkeys(["noun", *opt.pos])), dedup=opt.dedup,
                         stopwords=parse_wordlist(opt.stopwords), synonyms=parse_synonyms(opt.synonyms),
-                        user_words=parse_wordlist(opt.user_words), min_len=opt.min_len)
+                        user_words=parse_wordlist(opt.user_words), min_len=opt.min_len, morph=opt.morph,
+                        language=opt.language, dictionary=dictionary.pairs(opt.dictionaries),
+                        dedup_columns=tuple(opt.dedup_columns), spam=spam)
+    if not token_docs:
+        raise ValueError("정제 후 남은 문서가 없습니다. 스팸 필터링 조건을 확인하세요.")
     meta = st.add_version(ds_id, token_docs, {"options": opt.model_dump()})
     return {"dataset": ds_id, "version": meta["v"]}
 
@@ -262,6 +287,145 @@ def dataset_refine(ds_id: str, opt: RefineOptions):
 def version_delete(ds_id: str, v: int):
     store().delete_version(ds_id, v)
     return {"ok": True}
+
+
+# ── 키워드 정제 (바로편집) · 정제 업로드 ─────────────────────────────────
+
+class Edit(BaseModel):
+    changes: list[tuple[str, str]] = Field(min_length=1)
+    mode: str = Field("new", pattern="^(new|apply)$")  # 신규버전 생성 / 기존버전 적용
+    memo: str = ""
+
+
+@app.post("/api/datasets/{ds_id}/versions/{v}/edit")
+def version_edit(ds_id: str, v: int, req: Edit):
+    st = store()
+    base = st.version(ds_id, v)
+    docs, changes = apply_edits(st.tokens(ds_id, v), [(b.strip(), a.strip()) for b, a in req.changes if b.strip()])
+    if req.mode == "apply":
+        return st.update_version(ds_id, v, docs, changes=changes, **({"memo": req.memo} if req.memo else {}))
+    return st.add_version(ds_id, docs, {"options": base.get("options", {}), "from": v,
+                                        "changes": base.get("changes", []) + changes, "memo": req.memo})
+
+
+@app.get("/api/datasets/{ds_id}/versions/{v}/suggest")
+def version_suggest(ds_id: str, v: int, n: int = Query(2, ge=2, le=4), top: int = Query(100, ge=1, le=500)):
+    return table_json(suggest(store().tokens(ds_id, v), n, top))
+
+
+@app.post("/api/datasets/{ds_id}/versions/{v}/upload")
+async def version_upload(ds_id: str, v: int, file: UploadFile = File(...)):
+    """정제 업로드: [다운로드]로 받은 정제데이터 xlsx 를 고쳐 올리면 새 버전이 된다 (번호가 같아야 함)."""
+    st = store()
+    base = {d["no"]: d for d in st.tokens(ds_id, v)}
+    path = OUT / "uploads" / f"refined_{uuid.uuid4().hex[:12]}.xlsx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(await file.read())
+    df = pd.read_excel(path, dtype={"정제데이터": str}).fillna("")
+    if not {"번호", "정제데이터"} <= set(df.columns):
+        raise ValueError("'번호'와 '정제데이터' 열이 있어야 합니다. 정제리스트의 [다운로드] 파일을 고쳐서 올리세요.")
+    nos = [int(n) for n in df["번호"]]
+    if set(nos) != set(base):
+        raise ValueError("번호(A열)가 정제 데이터와 다릅니다. 번호를 바꾸지 말고 올려 주세요.")
+    # 특수문자는 단어 구분자로 쓰지 않고 지운다 (TEXTOM 정제 업로드와 같음)
+    docs = [{**base[n], "tokens": [w for w in re.sub(r"[^\w\s]", "", t).split() if w]}
+            for n, t in zip(nos, df["정제데이터"].astype(str))]
+    return st.add_version(ds_id, docs, {"options": st.version(ds_id, v).get("options", {}), "from": v,
+                                        "memo": f"정제 업로드 ({file.filename})"})
+
+
+class Merge(BaseModel):
+    ids: list[str] = Field(min_length=2)
+    name: str = Field(min_length=1)
+
+
+@app.post("/api/datasets/merge")
+def dataset_merge(req: Merge):
+    """데이터 통합: 여러 수집 데이터를 하나로 합친다."""
+    st = store()
+    metas = [st.get(i) for i in req.ids]
+    docs = [d for i in req.ids for d in st.docs(i)]
+    return st.create(req.name, "merge", docs, {"merged": [{"id": m["id"], "name": m["name"]} for m in metas]})
+
+
+# ── 사용자사전 ──────────────────────────────────────────────────────────
+
+class DictName(BaseModel):
+    name: str
+
+
+class DictWords(BaseModel):
+    words: list[tuple[str, str]] = Field(min_length=1)
+
+
+class DictPick(BaseModel):
+    befores: list[str] = Field(min_length=1)
+    use: bool = True
+
+
+@app.get("/api/dict")
+def dict_groups():
+    return dictionary.groups()
+
+
+@app.post("/api/dict")
+def dict_create(req: DictName):
+    dictionary.create(req.name.strip())
+    return {"ok": True}
+
+
+@app.delete("/api/dict/{name}")
+def dict_delete(name: str):
+    dictionary.delete(name)
+    return {"ok": True}
+
+
+@app.get("/api/dict/{name}")
+def dict_rows(name: str):
+    return dictionary.load(name)
+
+
+@app.post("/api/dict/{name}/words")
+def dict_add(name: str, req: DictWords):
+    return {"added": dictionary.add(name, req.words)}
+
+
+@app.post("/api/dict/{name}/remove")
+def dict_remove(name: str, req: DictPick):
+    dictionary.remove(name, req.befores)
+    return {"ok": True}
+
+
+@app.post("/api/dict/{name}/use")
+def dict_use(name: str, req: DictPick):
+    dictionary.set_use(name, req.befores, req.use)
+    return {"ok": True}
+
+
+@app.post("/api/dict/{name}/import")
+async def dict_import(name: str, file: UploadFile = File(...)):
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in (".xlsx", ".xls", ".csv"):
+        raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
+    path = OUT / "uploads" / f"dict_{uuid.uuid4().hex[:12]}{ext}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(await file.read())
+    return {"added": dictionary.import_table(name, path)}
+
+
+@app.get("/api/dict/{name}/export")
+def dict_export(name: str):
+    path = OUT / "downloads" / f"dict_{uuid.uuid4().hex[:8]}.xlsx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return FileResponse(dictionary.export_table(name, path), filename=f"사용자사전_{name}.xlsx")
+
+
+@app.get("/api/dict-example")
+def dict_example():
+    path = OUT / "downloads" / "사용자사전_예시.xlsx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"변경할단어": ["디지털 웰빙", "핸드폰", "것"], "수정단어": ["디지털웰빙", "스마트폰", ""]}).to_excel(path, index=False)
+    return FileResponse(path, filename=path.name)
 
 
 def _version_tables(ds_id: str, v: int, kinds: str, top: int, n: int, words: str = "") -> dict[str, pd.DataFrame]:

@@ -6,12 +6,16 @@ import * as refine from "./refine.js";
 import * as cleans from "./cleans.js";
 import * as analyze from "./console.js";
 import * as textom from "./textom.js";
+import * as edit from "./edit.js";
+import * as dict from "./dict.js";
 
 const ROUTES = {
   collect: { title: "데이터 수집", page: collect },
   collects: { title: "수집리스트", page: datasets },
   refine: { title: "데이터 전처리", page: refine },
   cleans: { title: "정제리스트", page: cleans },
+  edit: { title: "키워드 정제", page: edit, menu: "cleans" },
+  dict: { title: "사용자사전", page: dict },
   analyze: { title: "데이터 분석 콘솔", page: analyze },
   textom: { title: "TEXTOM 계정", page: textom },
 };
@@ -30,7 +34,7 @@ function render() {
   current = ROUTES[name].page;
   $("#page-title").textContent = ROUTES[name].title;
   document.title = `${ROUTES[name].title} · acrawl`;
-  $$("#lnb a[data-route]").forEach((a) => a.classList.toggle("on", a.dataset.route === name));
+  $$("#lnb a[data-route]").forEach((a) => a.classList.toggle("on", a.dataset.route === (ROUTES[name].menu || name)));
   document.body.classList.remove("lnb-open");
   const main = $("#main");
   main.innerHTML = "";

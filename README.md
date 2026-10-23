@@ -21,13 +21,23 @@ TEXTOM과 같은 흐름·메뉴로 만들었다. 왼쪽 메뉴 순서대로 쓴�
    - 포털/채널: 공식 검색 API로 수집한다. `.env` 에 키가 없는 채널은 꺼져 있다.
    - 보유데이터: xlsx·csv를 올린다. TEXTOM 정제 데이터 xlsx를 올리면 제목/본문을 알아서 찾고, `정제데이터` 열은 정제 버전 1이 된다.
 2. **수집리스트**: 수집 정보(채널별 건수·기간)와 원문을 본다.
-3. **데이터 전처리**: 형태소 분석(Kiwi)과 데이터 정제를 한다. 한 번 할 때마다 정제 버전이 하나 생긴다.
-4. **정제리스트**: 버전별 정제 데이터 다운로드와 전처리 정보를 본다. [데이터 분석하기]로 다음 단계로 간다.
-5. **분석 콘솔**
+   여러 데이터를 체크하고 [데이터 통합하기]를 누르면 하나로 합친다.
+3. **데이터 전처리**: 화면 구성은 TEXTOM과 같다. 실행할 때마다 정제 버전이 하나 생긴다.
+   - 컬럼선택.
+   - 형태소 분석: 사용/선택안함, 한국어(Kiwi)/ENG, 분석품사, 사용자 사전 그룹.
+   - 데이터 정제: 완전일치 중복제거(기준 컬럼 선택), 스팸 필터링(키워드 포함·제외, AND/OR), 불용어·유의어.
+4. **정제리스트**: 버전마다 아래 기능이 있다.
+   - 바로편집.
+   - 정제 데이터 다운로드.
+   - 정제 업로드: 내려받은 xlsx를 고쳐 올리면 새 버전이 된다.
+   - 전처리 정보·변경단어 내역 보기.
+   - **바로편집(키워드 정제)**: 원문/정제 데이터와 TF·N-gram 목록을 보면서 단어를 바꾸거나 지운다. 자동 추천(빈도 × PMI)으로 붙여 쓸 연속어를 고를 수 있다. 결과는 신규버전 생성 또는 기존버전 적용으로 저장한다.
+5. **사용자사전**: 그룹마다 '변경할단어 → 수정단어'를 둔다. 수정단어가 비면 그 단어를 지운다. 띄어 쓴 변경할단어(예: '디지털 웰빙')는 한 단어로 묶는다. 엑셀로 일괄 적용하고 사용/미사용을 바꿀 수 있다.
+6. **분석 콘솔**
    - 단어분석: 단어 빈도 · N-gram(2~4) · TF-IDF. 왼쪽 단어표에서 고른 단어로 워드클라우드·버블·막대·N-gram 네트워크를 그린다.
    - 매트릭스 1-mode: 단어 2~200개를 골라 만든다. 결과는 매트릭스·엣지리스트·네트워크로 본다.
    - 시각화 설정을 바꿀 수 있고, PNG·xlsx로 내려받는다.
-6. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
+7. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
 
 서버는 `127.0.0.1` 에만 열린다 (TEXTOM 로그인 세션을 빌려 쓰므로 다른 기기에 열지 않는다).
 TEXTOM 수집 등록·전처리는 확인창을 거친다. 데이터는 `out/web/datasets/` 에 원문과 정제 버전별 파일로 남는다.
@@ -84,6 +94,26 @@ acrawl local collect -k 사과 --source naver:blog --limit 300 --full-text -o da
 acrawl local refine data/raw.jsonl --pos noun,verb --stopwords stop.txt --synonyms syn.txt -o data/tokens.jsonl
 acrawl local analyze data/tokens.jsonl --kind freq,tfidf,ngram,matrix --top 50 -o out/results.xlsx
 ```
+
+데이터 전처리 옵션 (TEXTOM과 같은 항목):
+
+```bash
+acrawl dict add 웰빙 "디지털 웰빙" 디지털웰빙     # 사용자사전 그룹 '웰빙'에 추가 (그룹이 없으면 만든다)
+acrawl dict add 웰빙 핸드폰 스마트폰
+acrawl dict import 웰빙 사전.xlsx                 # A열 변경할단어, B열 수정단어
+acrawl dict list | show 웰빙 | use 웰빙 핸드폰 --off | rm 웰빙 핸드폰 | export 웰빙 out.xlsx | delete 웰빙
+
+acrawl local refine data/raw.jsonl --dict 웰빙 --columns title,content --dedup-col title \
+    --spam-exclude 광고,대출 --spam-mode and -o data/tokens.jsonl
+acrawl local refine data/raw.jsonl --no-morph       # 형태소 분석 선택안함 (띄어쓰기 단위)
+acrawl local refine data/raw_en.jsonl --lang en     # 영문
+
+# 키워드 정제 (바로편집)
+acrawl local suggest data/tokens.jsonl --n 2        # 붙여 쓸 연속어 추천
+acrawl local edit data/tokens.jsonl --change "스크린 타임=스크린타임" --remove 것 -o data/tokens_v2.jsonl
+```
+
+사용자사전은 `data/dict/<그룹>.tsv` 에 저장된다 (`ACRAWL_DICT_DIR` 로 바꿀 수 있음). 웹과 CLI가 같은 사전을 쓴다.
 
 - 소스: `naver:{blog,news,cafe,kin,web}`, `daum:{blog,cafe,web,video}`, `youtube`
 - 검색 API 는 제목+요약만 준다. `--full-text` 를 주면 원문 페이지 본문을 따로 받아온다 (느림).
