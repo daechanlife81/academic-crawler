@@ -133,6 +133,37 @@ def shortest(m: pd.DataFrame, source: str, target: str) -> dict[str, pd.DataFram
             "sankey": pd.DataFrame([(a, b, v) for (a, b), v in links.items()], columns=["source", "target", "weight"])}
 
 
+def edge_graph(rows: list[list], max_words: int = 50) -> dict:
+    """커스터마이징 엣지리스트 행(word1 · word2 · weight, 머리글 뺀 것) → 노드 좌표 · 군집 (TEXTOM get_network_graph_upload_data 자리).
+    단어는 처음 나온 순서로 max_words 개까지(TEXTOM 안내: 최대 50개), 좌표는 Fruchterman-Reingold, 군집은 루베인. 연결은 파일 순서·원래 방향 그대로."""
+    words, edges = [], []
+    for r in rows:
+        if len(r) < 2 or r[0] in (None, "") or r[1] in (None, ""):
+            continue
+        a, b = str(r[0]).strip(), str(r[1]).strip()
+        try:
+            v = int(float(r[2])) if len(r) > 2 and r[2] not in (None, "") else 0
+        except (TypeError, ValueError):
+            v = 0  # TEXTOM 처럼 숫자가 아니면 0
+        words += [w for w in (a, b) if w not in words]
+        edges.append((a, b, v))
+    if not words:
+        raise ValueError("엣지리스트(word1, word2, weight) 형식의 파일을 올려 주세요. 예시파일을 참고하세요.")
+    words = words[:max_words]
+    keep = set(words)
+    edges = [e for e in edges if e[0] in keep and e[1] in keep]
+    m = pd.DataFrame(0.0, index=pd.Index(words, name="word"), columns=words)
+    for a, b, v in edges:
+        if a != b and v > 0:
+            m.at[a, b] += v
+            m.at[b, a] += v
+    xy = layout(m).set_index("word")
+    group = dict(cluster(m)[0][["word", "cluster"]].itertuples(index=False))
+    return {"data_list": [{"name": w, "x": float(xy.at[w, "x"]), "y": float(xy.at[w, "y"]), "category": int(group[w])} for w in words],
+            "edge_list": [{"source": a, "target": b, "value": v} for a, b, v in edges],
+            "categories": len(set(group.values()))}
+
+
 def concor(m: pd.DataFrame, blocks: int = 4, max_iter: int = 50) -> pd.DataFrame:
     """CONCOR: 상관계수 행렬을 반복해서 ±1 로 수렴시켜 둘로 나누기를 blocks(2·4·8·16) 개가 될 때까지 되풀이한다."""
     if blocks not in (2, 4, 8, 16):

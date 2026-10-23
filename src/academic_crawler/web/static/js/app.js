@@ -37,7 +37,7 @@ export function go(route, params = {}) {
 let current = null;
 function render() {
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
-  const name = ROUTES[path] ? path : "dashboard";
+  const name = ROUTES[path] ? path : "collect";  // TEXTOM: 첫 화면(/)은 데이터 수집, 로고는 대시보드
   const route = ROUTES[name];
   const params = Object.fromEntries(new URLSearchParams(query || ""));
   current?.leave?.();

@@ -102,11 +102,14 @@ TEXTOM과 같은 흐름·메뉴·화면 구성으로 만들었다(결제·멤버
        - 원문파일을 받아 B열(감성)을 채운 뒤 학습데이터로 올린다. 학습데이터는 TEXTOM 예시파일처럼 머리글 없이 A열 문장·B열 감성이다 ('원문'·'감성' 머리글이 있는 표도 된다).
      - 감성어휘: 빈도 상위 단어의 9감성(호감·흥미·기쁨·거부감·두려움·슬픔·놀람·분노·통증, 놀람은 TEXTOM 처럼 부정)과 감성강도(1~5)를 Jev로 판정한다.
        판정 결과는 `out/cache` 에 남아 다음에는 비용이 들지 않는다. TEXTOM 자체 감성사전은 쓸 수 없어 판정 방식이 다르다.
-7. **커스터마이징**: 시각화 10종을 그린다.
-   - 종류: 워드클라우드·바차트·에고네트워크·파이차트·라인차트·N-gram 네트워크·1-way 워드트리·트리맵·매트릭스·네트워크.
-   - 입력: 시각화 파일(예시파일 형식)을 올린다.
-   - 시각화 설정을 바꾸고 PNG로 내려받는다.
-   - 시각화 설정을 바꿀 수 있고, PNG·xlsx로 내려받는다.
+7. **커스터마이징**: TEXTOM 화면과 같다. 위 탭 10종(워드클라우드·바차트·에고네트워크·파이차트·라인차트·N-gram 네트워크·1-way 워드트리·트리맵·매트릭스·네트워크),
+   왼쪽 시각화 결과, 오른쪽 시각화 파일 업로드와 시각화 설정(↻ 재설정)이다. 탭을 처음 열거나 바꾸면 예시 데이터로 그린다.
+   - 파일 형식은 TEXTOM 예시파일과 같다. 단어·빈도(워드클라우드·바차트·파이차트), 트리맵(단어·빈도·그룹), 라인차트(계열·x축·값)는 머리글 없이 A열부터,
+     엣지리스트(에고네트워크·1-way 워드트리·매트릭스·네트워크)와 N-gram 은 첫 행이 word1 · word2 · weight 다. 네트워크류는 최대 50개 단어를 쓴다.
+   - 시각화 설정의 항목·선택지·기본값과 그림은 TEXTOM 화면 코드를 옮겼다. [키워드 선정]에서 그릴 단어(행)를 고르고 정렬한다.
+   - 에고네트워크 · 매트릭스 · 네트워크의 노드 배치와 군집은 서버가 계산한다 (Fruchterman-Reingold · 루베인).
+   - 파이차트는 TEXTOM처럼 amCharts 4(2D · 2D 변형 · 3D · 3D 변형)로 그린다. 무료 라이선스라 amCharts 로고가 보인다.
+   - [다운로드]는 지금 그림을 PNG(customized_날짜.png, 투명 배경)로 받는다.
 8. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
 
 서버는 `127.0.0.1` 에만 열린다 (TEXTOM 로그인 세션을 빌려 쓰므로 다른 기기에 열지 않는다).
@@ -196,9 +199,10 @@ acrawl local senti doc data/tokens.jsonl --method bayes --train labels.xlsx -o o
 acrawl local senti doc data/tokens.jsonl --method electra --train labels.xlsx                     # uv sync --extra electra
 acrawl local senti word data/tokens.jsonl --top 300 -o out/senti_words.xlsx
 
-# 커스터마이징 시각화 → 단독 HTML
-acrawl local viz wordcloud out/freq.xlsx --count 150 --palette 청록 --title "디지털웰빙" -o out/cloud.html
-acrawl local viz wordtree out/bigram.xlsx --root 디지털 -o out/tree.html
+# 커스터마이징 시각화 → 단독 HTML (파일 형식은 웹의 예시파일과 같다. 설정은 웹 화면과 같은 키의 JSON)
+acrawl local viz wordcloud words.xlsx -o out/cloud.html                                    # A열 단어, B열 빈도 (머리글 없음)
+acrawl local viz bar words.xlsx --settings '{"dir": "horizontal", "sort": "asc"}' -o out/bar.html
+acrawl local viz ego edges.xlsx --ego 디지털웰빙 -o out/ego.html                            # word1 · word2 · weight
 ```
 
 데이터 전처리 옵션 (TEXTOM과 같은 항목):

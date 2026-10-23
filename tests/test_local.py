@@ -138,3 +138,19 @@ def test_series_textom_channels_zero_fill_and_trend():
 def test_clean_text_removes_highlight_tags_without_space():
     from academic_crawler.local.refine import clean_text
     assert clean_text("<b>웰빙</b>러가 &amp; <p>끝</p>") == "웰빙러가 & 끝"
+
+
+def test_local_viz_writes_textom_format_html(tmp_path):
+    from typer.testing import CliRunner
+    from academic_crawler.cli import app
+    from academic_crawler.local.pipeline import custom_example
+    for kind in ("wordcloud", "network"):
+        df, header = custom_example(kind)
+        src = tmp_path / f"{kind}.xlsx"
+        df.to_excel(src, index=False, header=header)
+        out = tmp_path / f"{kind}.html"
+        r = CliRunner().invoke(app, ["local", "viz", kind, str(src), "-o", str(out), "--settings", '{"fontSize": 18}'])
+        assert r.exit_code == 0, r.output
+        html = out.read_text(encoding="utf-8")
+        assert "customModel(kind" in html and '"fontSize": 18' in html
+        assert ('"data_list"' in html) == (kind == "network")  # 네트워크류는 좌표·군집을 미리 계산해 넣는다

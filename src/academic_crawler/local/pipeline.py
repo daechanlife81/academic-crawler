@@ -1,5 +1,6 @@
 """CLI 와 웹이 같이 쓰는 로컬 분석 단계: 표 파일 읽기, 분석 표 만들기."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -139,30 +140,40 @@ def network_tables(token_docs: list[dict], kinds=NETWORK_KINDS, top: int = 30, w
 CUSTOM_TYPES = ("wordcloud", "bar", "ego", "pie", "line", "ngramnet", "wordtree", "treemap", "matrix", "network")
 
 
-def read_any(path: Path) -> pd.DataFrame:
-    """시각화 파일 (xlsx·csv 첫 시트, 첫 행 = 머리글)."""
+def read_rows(path: Path) -> list[list]:
+    """시각화 파일 → 행 목록 (첫 시트). TEXTOM 처럼 머리글을 따로 보지 않는다:
+    단어·빈도·트리맵·라인 파일은 머리글이 없고, 엣지리스트·N-gram 파일은 첫 행이 word1·word2·weight 다 (시각화가 건너뛴다)."""
     path = Path(path)
-    df = pd.read_csv(path, encoding="utf-8-sig") if path.suffix.lower() == ".csv" else pd.read_excel(path)
+    df = pd.read_csv(path, header=None, encoding="utf-8-sig") if path.suffix.lower() == ".csv" else pd.read_excel(path, header=None)
+    df = df.dropna(how="all")
     if df.empty or len(df.columns) < 2:
-        raise ValueError("시각화 파일은 머리글 아래에 2열 이상의 데이터가 있어야 합니다. 예시파일을 참고하세요.")
-    return df
+        raise ValueError("시각화 파일은 2열 이상이어야 합니다. 예시파일을 참고하세요.")
+    return json.loads(df.to_json(orient="values", force_ascii=False))
 
 
-def custom_example(kind: str) -> pd.DataFrame:
-    """커스터마이징 예시파일 (TEXTOM 예시파일 자리)."""
-    words = ["디지털", "웰빙", "스마트폰", "시간", "건강", "사용", "교육", "기능", "청소년", "디톡스"]
-    freq = [876, 586, 243, 225, 180, 115, 96, 98, 90, 80]
-    if kind in ("wordcloud", "bar", "pie", "treemap"):
-        return pd.DataFrame({"단어": words, "빈도": freq})
+# 커스터마이징 예시파일: TEXTOM 예시파일과 같은 구조 (내용은 acrawl 예시)
+_EX_WORDS = [("디지털웰빙", 876), ("스마트폰", 586), ("사용", 356), ("시간", 325), ("건강", 243), ("청소년", 225), ("디지털", 180),
+             ("설정", 179), ("기능", 177), ("확인", 133), ("교육", 115), ("습관", 98), ("디톡스", 80)]
+_EX_EDGES = [("디지털웰빙", w, v) for w, v in [("스마트폰", 412), ("사용", 335), ("시간", 298), ("건강", 241), ("청소년", 198), ("디지털", 176),
+                                              ("설정", 160), ("기능", 152), ("확인", 120), ("교육", 101), ("습관", 96), ("디톡스", 88),
+                                              ("알림", 74), ("수면", 61), ("가족", 52), ("운동", 47)]]
+_EX_NGRAM = [("디지털", "웰빙", 396), ("사용", "시간", 207), ("스마트폰", "사용", 102), ("웰빙", "기능", 95), ("디지털", "디톡스", 82),
+             ("디지털", "기기", 71), ("스크린", "타임", 66), ("사용", "제한", 58), ("앱", "사용", 54), ("알림", "설정", 49),
+             ("수면", "모드", 45), ("청소년", "스마트폰", 41), ("집중", "모드", 38), ("건강", "관리", 36), ("시간", "관리", 33),
+             ("디지털", "습관", 31), ("스마트폰", "중독", 29), ("가족", "시간", 26), ("운동", "시간", 24), ("화면", "시간", 22)]
+
+
+def custom_example(kind: str) -> tuple[pd.DataFrame, bool]:
+    """커스터마이징 예시파일 (데이터, 머리글 여부). 단어·빈도 / 트리맵 / 라인은 머리글 없음, 엣지리스트 · N-gram 은 word1 · word2 · weight."""
+    if kind in ("wordcloud", "bar", "pie"):
+        return pd.DataFrame(_EX_WORDS), False
+    if kind == "treemap":
+        return pd.DataFrame([(w, v, "가" if i < 4 else "나" if i < 9 else "다") for i, (w, v) in enumerate(_EX_WORDS)]), False
     if kind == "line":
-        return pd.DataFrame({"기간": ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"],
-                             "디지털": [30, 42, 51, 66, 80], "웰빙": [20, 25, 40, 38, 52]})
-    if kind in ("ngramnet", "wordtree"):
-        return pd.DataFrame({"N-gram": ["디지털 웰빙", "디지털 디톡스", "디지털 웰빙 기능", "스마트폰 사용", "스마트폰 사용 시간",
-                                        "디지털 기기", "사용 시간", "웰빙 기능"], "빈도": [396, 82, 58, 102, 60, 71, 207, 95]})
-    if kind in ("matrix", "network", "ego"):
-        m = np.random.default_rng(0).integers(0, 30, (6, 6))
-        m = m + m.T
-        np.fill_diagonal(m, 0)
-        return pd.DataFrame(m, index=pd.Index(words[:6], name="word"), columns=words[:6]).reset_index()
+        return pd.DataFrame([("블로그", 2022, 120), ("블로그", 2023, 260), ("블로그", 2024, 410), ("뉴스", 2023, 150), ("뉴스", 2024, 250),
+                             ("뉴스", 2025, 520), ("카페", 2023, 200), ("카페", 2024, 330), ("카페", 2025, 380)]), False
+    if kind == "ngramnet":
+        return pd.DataFrame(_EX_NGRAM, columns=["word1", "word2", "weight"]), True
+    if kind in ("wordtree", "matrix", "network", "ego"):
+        return pd.DataFrame(_EX_EDGES, columns=["word1", "word2", "weight"]), True
     raise ValueError(f"알 수 없는 시각화: {kind}")

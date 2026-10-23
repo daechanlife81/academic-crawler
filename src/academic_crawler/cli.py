@@ -434,9 +434,10 @@ VIZ_HTML = """<!doctype html>
 <body><div id="c"></div>
 <script type="module">
 {charts}
-const chart = echarts.init(document.getElementById("c"));
-chart.setOption(custom({kind}, {table}, {settings}));
-addEventListener("resize", () => chart.resize());
+const kind = {kind}, model = customModel(kind, {rows}, {net}, {ego});
+const st = {{ ...CUSTOM_DEFAULTS[kind], ...{settings} }}, el = document.getElementById("c");
+if (kind === "pie") customPie(el, model, st);
+else {{ const chart = echarts.init(el); chart.setOption(customOption(kind, model, st)); addEventListener("resize", () => chart.resize()); }}
 </script></body></html>
 """
 
@@ -444,28 +445,26 @@ addEventListener("resize", () => chart.resize());
 @local.command("viz")
 def local_viz(kind: str = typer.Argument(..., help="wordcloud|bar|ego|pie|line|ngramnet|wordtree|treemap|matrix|network"),
               file: Path = typer.Argument(..., help="시각화 파일 xlsx·csv (웹 커스터마이징 예시파일과 같은 형식)"),
-              title: str = typer.Option(None), palette: str = typer.Option(None, help="기본|보라|청록|따뜻함|흑백"),
-              count: int = typer.Option(None, help="표시할 개수"), root: str = typer.Option(None, help="wordtree 루트 단어"),
-              ego: str = typer.Option(None, help="ego 에고 단어"), layout: str = typer.Option(None, help="force|circular"),
-              shape: str = typer.Option(None, help="wordcloud 모양 circle|cardioid|diamond|triangle|pentagon|star|square"),
+              ego: str = typer.Option(None, help="ego 중심 단어 (없으면 첫 단어)"),
+              settings: str = typer.Option("{}", help='시각화 설정 JSON (웹 화면과 같은 키, 예: \'{"dir": "horizontal"}\')'),
               out: Path = typer.Option(Path("out/chart.html"), "-o")):
-    """커스터마이징 시각화를 단독 HTML 로 저장 (브라우저로 열고 우클릭 → 이미지 저장)."""
-    from .local.pipeline import CUSTOM_TYPES, read_any
+    """커스터마이징 시각화를 단독 HTML 로 저장 (브라우저로 열고 우클릭 → 이미지 저장).
+    파일 형식은 TEXTOM 예시파일과 같다: 단어·빈도 / 트리맵(단어·빈도·그룹) / 라인(계열·x·값)은 머리글 없음, 엣지리스트·N-gram 은 word1·word2·weight 머리글."""
+    from .local import network
+    from .local.pipeline import CUSTOM_TYPES, read_rows
     if kind not in CUSTOM_TYPES:
         raise typer.BadParameter(f"가능: {', '.join(CUSTOM_TYPES)}")
     try:
-        df = read_any(file)
-    except ValueError as e:
+        rows = read_rows(file)
+        net = network.edge_graph(rows[1:]) if kind in ("ego", "matrix", "network") else None
+        opts = json.loads(settings)
+    except (ValueError, json.JSONDecodeError) as e:
         raise typer.BadParameter(str(e)) from e
-    split = json.loads(df.to_json(orient="split", index=False, force_ascii=False))
-    table = {"columns": [str(c) for c in split["columns"]], "rows": split["data"]}
-    settings = {k: v for k, v in dict(title=title, palette=palette, count=count, root=root, ego=ego, layout=layout, shape=shape).items()
-                if v is not None}
     charts = (Path(__file__).parent / "web" / "static" / "js" / "charts.js").read_text(encoding="utf-8")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(VIZ_HTML.format(title=title or f"acrawl {kind}", charts=charts, kind=json.dumps(kind),
-                                   table=json.dumps(table, ensure_ascii=False), settings=json.dumps(settings, ensure_ascii=False)),
-                   encoding="utf-8")
+    dump = lambda v: json.dumps(v, ensure_ascii=False)  # noqa: E731
+    out.write_text(VIZ_HTML.format(title=f"acrawl {kind}", charts=charts, kind=dump(kind), rows=dump(rows), net=dump(net), ego=dump(ego or ""),
+                                   settings=dump(opts)), encoding="utf-8")
     typer.echo(f"저장: {out}")
 
 

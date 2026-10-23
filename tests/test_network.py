@@ -44,3 +44,14 @@ def test_concor_and_clusters_find_two_groups():
         g = df.set_index("word")["cluster"]
         assert g["a"] == g["b"] == g["c"] != g["d"] == g["e"] == g["f"], method
         assert q > 0.3
+
+
+def test_edge_graph_from_custom_rows():
+    rows = [["a", "b", 5], ["a", "c", "3"], ["b", "c", "x"], ["d", "", 1], ["c", "a", 2]]
+    g = network.edge_graph(rows)
+    # 단어는 처음 나온 순서, 숫자가 아닌 가중치는 0, 빈 칸 행은 뺀다. 연결은 파일 순서·방향 그대로
+    assert [n["name"] for n in g["data_list"]] == ["a", "b", "c"]
+    assert g["edge_list"] == [{"source": "a", "target": "b", "value": 5}, {"source": "a", "target": "c", "value": 3},
+                              {"source": "b", "target": "c", "value": 0}, {"source": "c", "target": "a", "value": 2}]
+    assert all(-1 <= n["x"] <= 1 and n["category"] >= 1 for n in g["data_list"]) and g["categories"] >= 1
+    assert len(network.edge_graph([[f"w{i}", f"w{i + 1}", 1] for i in range(80)])["data_list"]) == 50  # TEXTOM 안내: 최대 50개
