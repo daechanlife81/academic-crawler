@@ -382,3 +382,16 @@ td.pick:hover { text-decoration: underline; }
   .search-row input, .upload-row input:not([type="file"]) { width: 100%; }
 }
 td.nowrap { white-space: nowrap; }
+
+/* ── 3단계: 시계열·2-mode·계수 ── */
+.pick-src { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; padding: 10px 12px; background: #f7f6fa; margin-bottom: 12px; }
+.pick-src .label { font-weight: 700; margin-right: 6px; }
+.file-in { display: inline-flex; align-items: center; gap: 6px; }
+.mode2-pick { display: grid; grid-template-columns: auto auto 1fr; gap: 8px 10px; align-items: center; margin-bottom: 12px; }
+.mode2-pick > div { grid-column: 1 / -1; font-size: 13px; }
+.chart.heat { height: 460px; border: 1px solid var(--line); margin-bottom: 12px; }
+.form-table.compact .row { grid-template-columns: 130px 1fr; }
+.form-table.compact .th { padding: 10px 12px; }
+#s-table { margin: 14px 24px 0; }
+#s-tabs { margin-bottom: 12px; }
+.seg button { white-space: nowrap; }

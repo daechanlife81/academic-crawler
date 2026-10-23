@@ -66,3 +66,27 @@ def test_write_tables_xlsx_and_csv(tmp_path):
     assert pd.read_excel(xlsx, sheet_name=None).keys() == {"freq", "tfidf"}
     paths = write_tables(tables, tmp_path / "r.csv")
     assert sorted(p.name for p in paths) == ["r_freq.csv", "r_tfidf.csv"]
+
+
+def test_matrix2_similarity_edgelist_series():
+    from academic_crawler.local import analyze
+    docs = [["a", "b"], ["a", "b", "c"], ["c"], ["a"]]
+    m2 = analyze.matrix2(docs, ["a", "c"], ["b", "c"])
+    assert m2.loc["a", "b"] == 2 and m2.loc["c", "c"] == 2 and m2.loc["a", "c"] == 1
+    j = analyze.similarity(docs, ["a", "b", "c"], "jaccard")
+    assert j.loc["a", "b"] == round(2 / 3, 4) and j.loc["a", "a"] == 1
+    assert analyze.similarity(docs, ["a", "b"], "cosine").loc["a", "b"] == round(2 / (3 ** 0.5 * 2 ** 0.5), 4)
+    assert analyze.similarity(docs, ["a", "c"], "euclidean").loc["a", "c"] == round(3 ** 0.5, 4)
+    assert analyze.similarity(docs, ["a", "b"], "pearson").loc["a", "b"] > 0
+    e = analyze.edgelist(analyze.matrix(docs, words=["a", "b", "c"]))
+    assert e.iloc[0].tolist() == ["a", "b", 2]
+    tdocs = [{"date": "2026-01-03", "tokens": ["a"]}, {"date": "2026-03-01", "tokens": ["a", "a"]}, {"date": "", "tokens": ["a"]}]
+    s = analyze.series(tdocs, "M")
+    assert s["period"].tolist() == ["2026-01", "2026-02", "2026-03"] and s["count"].tolist() == [1, 0, 1]
+    w = analyze.series(tdocs, "M", ["a"], trend=True)
+    assert w["a"].tolist() == [1, 0, 2] and w["a_추세"].tolist() == [0.5, 1.0, 1.5]
+
+
+def test_clean_text_removes_highlight_tags_without_space():
+    from academic_crawler.local.refine import clean_text
+    assert clean_text("<b>웰빙</b>러가 &amp; <p>끝</p>") == "웰빙러가 & 끝"

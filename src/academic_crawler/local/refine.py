@@ -24,7 +24,8 @@ def _kiwi():
 
 
 def clean_text(text: str) -> str:
-    text = html.unescape(re.sub(r"<[^>]+>", " ", text or ""))
+    # 검색 API 강조 태그(<b>)는 단어 중간에 끼므로 공백 없이 지운다
+    text = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"</?b>", "", text or "", flags=re.I)))
     return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
 

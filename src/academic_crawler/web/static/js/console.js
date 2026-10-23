@@ -17,6 +17,8 @@ export const MENUS = {
         desc: "문자열에서 N개의 연속된 요소를 추출하는 통계 기반 언어 분석모델로, 문장 내 연속하여 동시 출현하는 단어와 그 빈도를 계산합니다. 단어 개수에 따라 N-gram의 종류가 결정됩니다." },
       tfidf: { name: "TF-IDF", title: "TF-IDF", kind: "tfidf", value: "tfidf", viz: ["wordcloud", "bubble", "bar"],
         desc: "단어빈도(TF)와 역문서빈도(IDF, Inverse Document Frequency)를 조합하여 문서에서 특정 단어의 상대적인 중요성을 측정합니다.<br>특정 문서에서는 자주 등장하지만 전체 문서에서는 희귀한 단어일수록 높은 TF-IDF 값을 가집니다." },
+      series: { name: "시계열", title: "시계열 분석",
+        desc: "기간(일·주·월·년)별 데이터 수집량 또는 선택한 단어의 빈도 변화를 봅니다. 날짜가 있는 데이터(포털/채널 수집)에서만 됩니다. 추세선은 최소제곱 선형 회귀입니다." },
     },
   },
   matrix: {
@@ -24,6 +26,8 @@ export const MENUS = {
     subs: {
       mode1: { name: "1-Mode", title: "매트릭스(Matrix Word)",
         desc: "행과 열이 같은 단어로 이루어진 공출현(Co-occurrence) 매트릭스를 생성합니다.<br>1-mode 매트릭스는 주로 단어 간의 관계를 분석하는 경우 활용합니다. 같은 문서에 함께 나온 문서 수를 셉니다." },
+      mode2: { name: "2-Mode", title: "매트릭스(Matrix Word)",
+        desc: "행과 열이 서로 다른 단어로 이루어진 공출현(Co-occurrence) 매트릭스를 생성합니다.<br>2-mode 매트릭스는 주로 단어와 범주 간의 관계를 분석하는 경우 활용합니다." },
     },
   },
 };
@@ -133,7 +137,8 @@ export function wordTable(el, t, { checkable = true, max = 3000, onChange } = {}
     if (!s.length) return toast("다운로드할 단어를 선택하세요", true);
     downloadCsv(`${dsName(ctx.meta.name)}_선택단어.csv`, t.columns.map((c) => HEAD[c] || c), s);
   };
-  return { selected, selectTop: (n) => { boxes.forEach((b, i) => (b.checked = i < n)); changed(); }, rows };
+  const markWords = (ws) => { const set = new Set(ws); boxes.forEach((b) => (b.checked = set.has(String(rows[+b.dataset.i][0])))); changed(); };
+  return { selected, selectTop: (n) => { boxes.forEach((b, i) => (b.checked = i < n)); changed(); }, markWords, rows };
 }
 
 async function wordPanel(def, left, right, sub) {
@@ -250,45 +255,176 @@ export function vizPanel(right, types, { title = "시각화 결과" } = {}) {
   };
 }
 
+/* ── 단어 선택 (직접 선택 / 파일 업로드) ── */
+function wordSource(el, onWords) {
+  el.insertAdjacentHTML("beforeend", `<div class="pick-src"><span class="label">단어선택</span>
+    <label class="chk"><input type="radio" name="src" value="pick" checked> 단어 선택하기</label>
+    <label class="chk"><input type="radio" name="src" value="file"> 파일 업로드</label>
+    <span class="file-in" hidden><input type="file" accept=".xlsx,.xls,.csv" aria-label="단어 파일"><small>첫 열에 단어</small></span></div>`);
+  const box = el.lastElementChild;
+  $$("[name=src]", box).forEach((r) => (r.onchange = () => ($(".file-in", box).hidden = r.value !== "file" || !r.checked)));
+  $("input[type=file]", box).onchange = (e) => withBusy(null, async () => {
+    const fd = new FormData();
+    fd.append("file", e.target.files[0]);
+    const { words } = await api("/api/wordfile", { method: "POST", body: fd });
+    if (!words.length) return toast("파일에서 단어를 찾지 못했습니다", true);
+    onWords(words);
+    toast(`${words.length}개 단어를 불러왔습니다`);
+  });
+}
+
+function matrixTable(m) {
+  return `<div class="table-wrap matrix-wrap"><table class="matrix-table"><thead><tr><th></th>${m.columns.slice(1).map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+    <tbody>${m.rows.map((r) => `<tr><th>${esc(r[0])}</th>${r.slice(1).map((v) => `<td class="${+v ? "" : "zero"}">${fmt(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function edgeTable(rows, heads = ["단어 1", "단어 2", "공출현"]) {
+  return `<div class="table-wrap matrix-wrap"><table class="word-table"><thead><tr><th>#</th>${heads.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((l, i) => `<tr><td class="num">${i + 1}</td><td class="w">${esc(l.source)}</td><td class="w">${esc(l.target)}</td><td class="num">${fmt(l.value)}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
 /* ── 매트릭스 1-mode ── */
+const COEF = { pearson: "상관 계수", euclidean: "유클리디언 계수", cosine: "코사인 계수", jaccard: "자카드 계수" };
 MENUS.matrix.subs.mode1.render = async (def, left, right) => {
-  left.insertAdjacentHTML("beforeend", `<p class="note strong">※ 2개~200개 사이의 단어를 선택할 수 있습니다.</p>
-    <div id="wt"><p class="empty">데이터를 불러오고 있습니다.</p></div>
+  left.insertAdjacentHTML("beforeend", `<p class="note strong">※ 2개~200개 사이의 단어를 선택할 수 있습니다.</p>`);
+  let fileWords = null;
+  wordSource(left, (w) => { fileWords = w; wt.markWords(w); });
+  left.insertAdjacentHTML("beforeend", `<div id="wt"><p class="empty">데이터를 불러오고 있습니다.</p></div>
     <button class="btn violet round block" id="apply">적용</button>`);
   right.innerHTML = `<div class="viz-head"><h3>매트릭스 결과</h3><div class="tools"><button class="btn sm gray" id="m-dl" disabled>⤓ 다운로드</button></div></div>
-    <div class="seg wide" id="m-tabs"><button data-t="matrix" class="on">매트릭스</button><button data-t="edge">엣지리스트</button><button data-t="net">네트워크</button></div>
+    <div class="seg wide" id="m-tabs"><button data-t="matrix" class="on">매트릭스</button><button data-t="edge">엣지리스트</button>
+      ${Object.entries(COEF).map(([k, v]) => `<button data-t="${k}">${v}</button>`).join("")}<button data-t="net">네트워크</button></div>
     <div id="m-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>왼쪽 리스트에서 분석할 단어를 선택해주세요.</p></div></div>`;
   const t = await tables("freq");
   const wt = wordTable($("#wt", left), { columns: ["word", "freq", "percent"], rows: t.rows.map((r) => r.slice(0, 3)), total: t.total }, { max: 1000 });
   $("[data-dl-all]", left).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=freq`);
   wt.selectTop(30);
-  let m = null, tab = "matrix";
-  const draw = () => {
+  let m = null, tab = "matrix", words = "";
+  const draw = async () => {
     const body = $("#m-body", right);
     if (!m) return;
-    if (tab === "matrix") {
-      body.innerHTML = `<div class="table-wrap matrix-wrap"><table class="matrix-table"><thead><tr><th></th>${m.columns.slice(1).map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
-        <tbody>${m.rows.map((r) => `<tr><th>${esc(r[0])}</th>${r.slice(1).map((v) => `<td class="${+v ? "" : "zero"}">${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-    } else if (tab === "edge") {
-      const g = C.matrixGraph(m);
-      const rows = g.links.sort((a, b) => b.value - a.value);
-      body.innerHTML = `<div class="table-wrap matrix-wrap"><table class="word-table"><thead><tr><th>#</th><th>단어 1</th><th>단어 2</th><th>공출현</th></tr></thead>
-        <tbody>${rows.map((l, i) => `<tr><td class="num">${i + 1}</td><td class="w">${esc(l.source)}</td><td class="w">${esc(l.target)}</td><td class="num">${l.value}</td></tr>`).join("")}</tbody></table></div>`;
-    } else {
+    if (tab === "matrix") body.innerHTML = matrixTable(m);
+    else if (tab === "edge") body.innerHTML = edgeTable(C.matrixGraph(m).links.sort((a, b) => b.value - a.value));
+    else if (tab === "net") {
       body.innerHTML = `<div id="net"></div>`;
       vizPanel($("#net", body), ["network"], { title: "네트워크" }).show(C.matrixGraph(m));
+    } else {
+      body.innerHTML = `<p class="empty">계산 중입니다.</p>`;
+      const c = await tables("similarity", { words, coef: tab });
+      body.innerHTML = `<div id="heat" class="chart heat"></div>${matrixTable(c)}`;
+      const chart = echarts.init($("#heat", body));
+      charts.add(chart);
+      chart.setOption(C.heatmap(c, { reverse: tab === "euclidean" }));
     }
   };
   $$("#m-tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("#m-tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
-  let words = "";
   $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
-    const sel = wt.selected().map((r) => r[0]);
-    if (sel.length < 2 || sel.length > 200) return toast("2개~200개 사이의 단어를 선택하세요", true);
+    const fromFile = $("[name=src]:checked", left).value === "file";
+    const sel = fromFile ? fileWords || [] : wt.selected().map((r) => r[0]);
+    if (sel.length < 2 || sel.length > 200) return toast(fromFile ? "단어 파일을 올려 주세요 (2~200개)" : "2개~200개 사이의 단어를 선택하세요", true);
     words = sel.join(",");
     $("#m-body", right).innerHTML = `<p class="empty">분석 중입니다.</p>`;
     m = await tables("matrix", { words });
     $("#m-dl", right).disabled = false;
     draw();
   });
-  $("#m-dl", right).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=matrix&words=${encodeURIComponent(words)}`);
+  $("#m-dl", right).onclick = () => {
+    const kinds = tab in COEF ? `similarity&coef=${tab}` : tab === "edge" ? "edgelist" : "matrix";
+    downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=${kinds}&words=${encodeURIComponent(words)}`);
+  };
+};
+
+/* ── 매트릭스 2-mode ── */
+MENUS.matrix.subs.mode2.render = async (def, left, right) => {
+  left.insertAdjacentHTML("beforeend", `<p class="note strong">※ 열단어·행단어를 각각 골라 [열단어]·[행단어]로 넣고 [적용]을 누르세요 (각 200개까지).</p>`);
+  const picked = { col: [], row: [] };
+  wordSource(left, (w) => { const which = confirm(`불러온 ${w.length}개를 열단어로 넣을까요?\n[취소]를 누르면 행단어로 넣습니다.`) ? "col" : "row"; picked[which] = w; showPicked(); });
+  left.insertAdjacentHTML("beforeend", `<div class="mode2-pick"><button class="btn sm violet" data-to="col">열단어 ⇢</button><button class="btn sm cyan" data-to="row">행단어 ⇢</button>
+      <div><b>열</b> <span id="p-col" class="note">-</span></div><div><b>행</b> <span id="p-row" class="note">-</span></div></div>
+    <div id="wt"><p class="empty">데이터를 불러오고 있습니다.</p></div>
+    <button class="btn violet round block" id="apply">적용</button>`);
+  const showPicked = () => ["col", "row"].forEach((k) => ($(`#p-${k}`, left).textContent = picked[k].length ? `${picked[k].length}개: ${picked[k].slice(0, 8).join(", ")}${picked[k].length > 8 ? " …" : ""}` : "-"));
+  right.innerHTML = `<div class="viz-head"><h3>매트릭스 결과</h3><div class="tools"><button class="btn sm gray" id="m-dl" disabled>⤓ 다운로드</button></div></div>
+    <div class="seg wide" id="m-tabs"><button data-t="matrix" class="on">매트릭스</button><button data-t="edge">엣지리스트</button><button data-t="heat">히트맵</button><button data-t="net">네트워크</button></div>
+    <div id="m-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>※ 열단어, 행단어 모두 선택 완료 후 적용 버튼을 클릭하여 매트릭스 결과를 확인해 주세요.</p></div></div>`;
+  const t = await tables("freq");
+  const wt = wordTable($("#wt", left), { columns: ["word", "freq", "percent"], rows: t.rows.map((r) => r.slice(0, 3)), total: t.total }, { max: 1000 });
+  $("[data-dl-all]", left).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=freq`);
+  $$("[data-to]", left).forEach((b) => (b.onclick = () => {
+    const sel = wt.selected().map((r) => r[0]);
+    if (!sel.length) return toast("표에서 단어를 체크하세요", true);
+    picked[b.dataset.to] = sel;
+    showPicked();
+    wt.selectTop(0);
+  }));
+  let m = null, tab = "matrix";
+  const links = () => m.rows.flatMap((r) => r.slice(1).map((v, j) => ({ source: String(r[0]), target: m.columns[j + 1], value: +v }))).filter((l) => l.value > 0).sort((a, b) => b.value - a.value);
+  const draw = () => {
+    const body = $("#m-body", right);
+    if (!m) return;
+    if (tab === "matrix") body.innerHTML = matrixTable(m);
+    else if (tab === "edge") body.innerHTML = edgeTable(links(), ["행단어", "열단어", "공출현"]);
+    else if (tab === "heat") {
+      body.innerHTML = `<div id="heat" class="chart heat"></div>`;
+      const chart = echarts.init($("#heat", body));
+      charts.add(chart);
+      chart.setOption(C.heatmap(m, { diagonal: true }));
+    } else {
+      body.innerHTML = `<div id="net"></div>`;
+      const ls = links(), w = {};
+      ls.forEach((l) => { w[l.source] = (w[l.source] || 0) + l.value; w[l.target] = (w[l.target] || 0) + l.value; });
+      const rowSet = new Set(m.rows.map((r) => String(r[0])));
+      vizPanel($("#net", body), ["network"], { title: "네트워크 (행·열 단어)" }).show({
+        nodes: Object.entries(w).map(([name, value]) => ({ name, value, group: rowSet.has(name) ? "행단어" : "열단어" })), links: ls });
+    }
+  };
+  $$("#m-tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("#m-tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+  const q = () => ({ rows: picked.row.join(","), cols: picked.col.join(",") });
+  $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+    if (!picked.col.length || !picked.row.length) return toast("열단어와 행단어를 모두 선택하세요", true);
+    $("#m-body", right).innerHTML = `<p class="empty">분석 중입니다.</p>`;
+    m = await tables("matrix2", q());
+    $("#m-dl", right).disabled = false;
+    draw();
+  });
+  $("#m-dl", right).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=matrix2&${new URLSearchParams(q())}`);
+};
+
+/* ── 시계열 ── */
+MENUS.word.subs.series.render = async (def, left, right) => {
+  left.insertAdjacentHTML("beforeend", `<nav class="line-tabs" id="s-tabs"><button data-t="count" class="on">수집량</button><button data-t="word">단어빈도</button></nav>
+    <div class="form-table compact">
+      <div class="row"><div class="th">기간단위 선택</div><div class="td">${Object.entries({ D: "일", W: "주", M: "월", Y: "년" }).map(([k, v]) => `<label class="chk"><input type="radio" name="unit" value="${k}" ${k === "M" ? "checked" : ""}> ${v}</label>`).join("")}</div></div>
+      <div class="row"><div class="th">추세선</div><div class="td"><select id="trend"><option value="">없음</option><option value="1">선형</option></select></div></div>
+    </div>
+    <div id="s-words" hidden><p class="note strong">분석단어 선택: 시계열로 볼 단어를 체크하세요 (10개 이하 권장).</p><div id="wt"></div></div>
+    <button class="btn violet round block" id="apply">적용</button>`);
+  right.innerHTML = `<div class="viz-head"><h3>시각화 결과</h3><div class="tools"><button class="btn sm gray" id="s-dl" disabled>⤓ 다운로드</button><button class="btn sm gray" id="s-png">⤓ 이미지</button></div></div>
+    <div class="chart-box"><div class="chart" id="s-chart"></div><div class="chart-empty"><span class="ico-list">☰</span><p>[적용]을 누르면 시계열이 그려집니다.</p></div></div>
+    <div id="s-table"></div>`;
+  let mode = "count", wt = null, chart = null, query = null;
+  $$("#s-tabs button", left).forEach((b) => (b.onclick = async () => {
+    mode = b.dataset.t;
+    $$("#s-tabs button", left).forEach((x) => x.classList.toggle("on", x === b));
+    $("#s-words", left).hidden = mode !== "word";
+    if (mode === "word" && !wt) {
+      const t = await tables("freq");
+      wt = wordTable($("#wt", left), { columns: ["word", "freq"], rows: t.rows.map((r) => r.slice(0, 2)), total: t.total }, { max: 1000 });
+      wt.selectTop(5);
+    }
+  }));
+  $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+    const words = mode === "word" ? wt.selected().map((r) => r[0]) : [];
+    if (mode === "word" && !words.length) return toast("분석단어를 선택하세요", true);
+    query = { unit: $("[name=unit]:checked", left).value, trend: $("#trend", left).value === "1", words: words.join(",") };
+    const s = await tables("series", query);
+    $(".chart-empty", right).hidden = true;
+    if (!chart) { chart = echarts.init($("#s-chart", right)); charts.add(chart); resize.observe($("#s-chart", right)); }
+    chart.setOption(C.line(s), true);
+    $("#s-dl", right).disabled = false;
+    $("#s-table", right).innerHTML = `<div class="table-wrap matrix-wrap"><table class="word-table"><thead><tr>${s.columns.map((c) => `<th>${esc(c === "period" ? "기간" : c === "count" ? "수집량" : c)}</th>`).join("")}</tr></thead>
+      <tbody>${s.rows.map((r) => `<tr>${r.map((v, j) => `<td class="${j ? "num" : "w"}">${fmt(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  });
+  $("#s-dl", right).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=series&${new URLSearchParams(query)}`);
+  $("#s-png", right).onclick = () => chart ? Object.assign(document.createElement("a"), { href: chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" }), download: "시계열.png" }).click() : toast("시각화 결과가 없습니다", true);
 };
