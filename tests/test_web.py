@@ -118,6 +118,10 @@ def test_sources_reports_key_presence_without_values(client, monkeypatch):
     rows = {r["id"]: r for r in client.get("/api/sources").json()}
     assert rows["daum:blog"]["has_key"] and not rows["naver:blog"]["has_key"]
     assert "secret-value" not in client.get("/api/sources").text
+    monkeypatch.delenv("KCI_API_KEY", raising=False)
+    monkeypatch.setenv("KCI_KEY_REQUESTED", "2026-10-24")  # 신청만 하고 발급 전
+    kci = {r["id"]: r for r in client.get("/api/sources").json()}["kci:article"]
+    assert not kci["has_key"] and kci["requested"] == "2026-10-24"
 
 
 def test_dictionary_refine_edit_upload_merge(client, tmp_path):

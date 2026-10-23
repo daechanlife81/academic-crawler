@@ -159,6 +159,7 @@ uv sync --extra electra   # (선택) 감성분석 KoELECTRA 를 쓸 때만. torc
 - YouTube Data API v3: Google Cloud Console → API 키 → `YOUTUBE_API_KEY`
 - KCI Open API (학술): KCI 포털(https://www.kci.go.kr) 회원가입·로그인 → HOME > KCI 데이터 제공 > OPEN API → [OPEN API 키신청] → 발급 키를 `KCI_API_KEY` 에.
   웹 서버는 시작할 때 `.env` 를 읽으므로 키를 넣은 뒤 서버를 다시 켠다. (문의: kciadmin@nrf.re.kr, 042-869-6674)
+  발급을 기다리는 동안 `KCI_KEY_REQUESTED=신청일` 을 적어 두면 수집 화면의 학술(KCI) 탭에 '신청 중'으로 보인다.
   RISS 검색 API는 대학 같은 기관만 신청할 수 있어 TEXTOM의 학술(RISS) 자리에 KCI를 쓴다.
 - 구글 뉴스는 키가 필요 없다 (Google News RSS, 요청마다 약 100건).
 
