@@ -1,7 +1,7 @@
 """학술 논문 수집: KCI(한국학술지인용색인) Open API 논문 검색 (articleSearch).
 
 TEXTOM 의 학술(RISS) 자리다. RISS 검색 API 는 대학 등 비영리 기관만 신청할 수 있어 개인이 받을 수 있는 KCI 를 쓴다.
-키(KCI_API_KEY)는 open.kci.go.kr 에 로그인해 신청한다. 수집 단어를 논문명·키워드·초록에서 각각 찾아 합치고,
+키(KCI_API_KEY)는 KCI 포털(www.kci.go.kr) 의 KCI 데이터 제공 > OPEN API > OPEN API 키신청에서 받는다 (API 서버는 open.kci.go.kr). 수집 단어를 논문명·키워드·초록에서 각각 찾아 합치고,
 TEXTOM 처럼 단어마다 최대 1,000건까지 받는다.
 """
 
@@ -64,7 +64,9 @@ def collect(keywords: list[str], start_year: int, end_year: int, limit: int = MA
             seen: dict[str, dict] = {}
             for field in FIELDS:
                 for page in range(1, limit // 100 + 1):
-                    r = http.get(URL, params={"apiCode": "articleSearch", "key": key, field: kw, "page": page, "displayCount": 100,
+                    # 활용가이드: title 은 필수 파라미터다. 키워드·초록 검색도 빈 title 을 함께 보낸다
+                    # (title 만 비고 다른 조건이 없을 때가 '검색 조건이 없습니다' 오류)
+                    r = http.get(URL, params={"apiCode": "articleSearch", "key": key, "title": "", field: kw, "page": page, "displayCount": 100,
                                               "dateFrom": f"{start_year}01", "dateTo": f"{end_year}12"})
                     r.raise_for_status()
                     total, docs = parse(r.content)
