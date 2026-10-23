@@ -38,6 +38,13 @@ TEXTOM과 같은 흐름·메뉴로 만들었다. 왼쪽 메뉴 순서대로 쓴�
      시계열은 일·주·월·년 단위로 수집량이나 단어빈도를 그린다. 선형 추세선을 넣을 수 있다. 날짜가 있는 포털/채널 수집 데이터에서만 된다.
    - 매트릭스 1-mode: 단어 2~200개를 고르거나 단어 파일을 올려 만든다. 결과는 매트릭스·엣지리스트·계수 4종(상관·유클리디언·코사인·자카드, 히트맵)·네트워크로 본다.
    - 매트릭스 2-mode: 열단어와 행단어를 따로 골라 만든다. 결과는 매트릭스·엣지리스트·히트맵·네트워크로 본다.
+   - 네트워크 분석: [매트릭스] 1-Mode 선택 단어를 중심으로 계산한다(python-igraph). 고른 분석단어는 하위 메뉴를 옮겨도 유지된다.
+     - 전체 네트워크: 밀도·지름·평균 경로 길이·군집계수 등.
+     - 중심성: 연결정도·가중 연결정도·근접·매개·위세.
+     - 에고네트워크.
+     - 최단경로: 네트워크와 생키로 본다.
+     - CONCOR: 2·4·8·16 군집.
+     - 클러스터링: Louvain·Leiden·Girvan-Newman·Clauset-Newman-Moore.
    - 시각화 설정을 바꿀 수 있고, PNG·xlsx로 내려받는다.
 7. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
 
@@ -100,6 +107,10 @@ acrawl local analyze data/tokens.jsonl --kind freq,tfidf,ngram,matrix --top 50 -
 acrawl local analyze data/tokens.jsonl --kind matrix,edgelist,similarity --words 디지털,웰빙,스마트폰 --coef jaccard -o out/m.xlsx
 acrawl local analyze data/tokens.jsonl --kind matrix2 --rows 디지털,웰빙 --cols 스마트폰,시간,건강 -o out/m2.xlsx
 acrawl local analyze data/tokens.jsonl --kind series --unit M --words 디지털,웰빙 --trend -o out/series.xlsx
+
+# 네트워크 분석 (단어를 안 주면 빈도 상위 --top 30)
+acrawl local network data/tokens.jsonl --kind attr,centrality,concor,cluster --blocks 4 --method leiden -o out/net.xlsx
+acrawl local network data/tokens.jsonl --kind ego,shortest --ego 디지털 --source 스마트폰 --target 건강 -o out/net2.xlsx
 ```
 
 데이터 전처리 옵션 (TEXTOM과 같은 항목):

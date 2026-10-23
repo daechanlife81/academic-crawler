@@ -68,3 +68,35 @@ def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 
 
 def documents_table(token_docs: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(token_docs).assign(tokens=lambda d: d["tokens"].str.join(" ")).drop(columns="text")
+
+
+NETWORK_KINDS = ("attr", "centrality", "ego", "shortest", "concor", "cluster")
+
+
+def network_tables(token_docs: list[dict], kinds=NETWORK_KINDS, top: int = 30, words: list[str] | None = None,
+                   ego: str | None = None, source: str | None = None, target: str | None = None, blocks: int = 4,
+                   method: str = "louvain") -> dict[str, pd.DataFrame]:
+    """[매트릭스] 1-mode 선택 단어(없으면 빈도 상위 top)로 네트워크 분석 표를 만든다. 매트릭스도 함께 돌려준다."""
+    from . import network
+    if bad := set(kinds) - set(NETWORK_KINDS):
+        raise ValueError(f"알 수 없는 네트워크 분석: {', '.join(bad)} (가능: {', '.join(NETWORK_KINDS)})")
+    m = analyze.matrix([d["tokens"] for d in token_docs], top, words)
+    out = {"matrix": m}
+    if "attr" in kinds:
+        out["attr"] = network.attributes(m)
+    if "centrality" in kinds:
+        out["centrality"] = network.centrality(m)
+    if "ego" in kinds:
+        out.update(network.ego(m, ego or str(m.index[0])))
+    if "shortest" in kinds:
+        if not (source and target):
+            raise ValueError("최단경로는 시작단어와 도착단어가 필요합니다.")
+        out.update(network.shortest(m, source, target))
+    if "concor" in kinds:
+        out["concor"] = network.concor(m, blocks)
+    if "cluster" in kinds:
+        df, q = network.cluster(m, method)
+        out["cluster"] = df
+        out["cluster_info"] = pd.DataFrame([("분석모델", network.METHODS[method]), ("군집 수", int(df["cluster"].max())),
+                                            ("모듈성", q)], columns=["metric", "value"], dtype=object)
+    return out

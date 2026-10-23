@@ -31,6 +31,24 @@ export const MENUS = {
     },
   },
 };
+const NET_NOTE = "※ 네트워크 분석은 [매트릭스] 1-Mode 선택 단어를 중심으로 산출됩니다.";
+MENUS.network = {
+  name: "네트워크 분석",
+  subs: {
+    attr: { name: "전체 네트워크", title: "전체 네트워크", kinds: "attr",
+      desc: "네트워크 전체에 대한 구조적 기술 통계량을 분석합니다. 네트워크 노드 간의 상호연결성을 통해 밀도·연결정도·지름·평균 경로 길이·군집계수 같은 지수를 측정합니다." },
+    centrality: { name: "중심성", title: "중심성", kinds: "centrality",
+      desc: "네트워크에서 특정 단어(노드)의 상대적 중요성을 수치화한 값입니다. 중심성 분석을 통해 구조적 위치의 관점에서 보다 영향력과 의미 있는 단어를 파악할 수 있습니다.<br>연결정도·근접·매개 중심성은 연결 여부, 가중 연결정도·위세 중심성은 공출현 빈도를 씁니다." },
+    ego: { name: "에고네트워크", title: "에고네트워크", kinds: "ego",
+      desc: "전체에서 에고(중심, Ego)노드를 대상으로 하는 네트워크를 추출하며, 에고노드와 연결된 다른 노드(타자, Alter)와의 연결 관계를 분석합니다." },
+    shortest: { name: "최단경로", title: "최단경로", kinds: "shortest",
+      desc: "네트워크 내에서 시작단어(노드)와 도착단어 사이의 가장 짧은 경로를 분석합니다. 경로(Path)란 한 노드에서 다른 노드에 도착하기 위해 거치는 연결 노드들을 의미합니다." },
+    concor: { name: "CONCOR", title: "CONCOR", kinds: "concor",
+      desc: "동시에 출현하는 단어 사이의 관계를 분석하여 구조적 등위에 위치한 단어들을 군집화 하는 분석 기법입니다. 상관계수 행렬을 반복 계산해 ±1로 수렴시키며 둘씩 나눕니다." },
+    cluster: { name: "클러스터링", title: "클러스터링", kinds: "cluster",
+      desc: "네트워크 내의 소규모 그룹을 파악하기 위한 군집 분석 방식입니다. 각 노드가 다른 노드들과 맺는 관계의 패턴을 계산하여 유사한 관계패턴을 갖는 노드들이 동일한 군집으로 분류됩니다." },
+  },
+};
 const VIZ_NAME = { wordcloud: "워드클라우드", bubble: "버블차트", bar: "막대그래프", ngramnet: "N-gram 네트워크", network: "네트워크" };
 
 let ctx = null;
@@ -428,3 +446,103 @@ MENUS.word.subs.series.render = async (def, left, right) => {
   $("#s-dl", right).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=series&${new URLSearchParams(query)}`);
   $("#s-png", right).onclick = () => chart ? Object.assign(document.createElement("a"), { href: chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" }), download: "시계열.png" }).click() : toast("시각화 결과가 없습니다", true);
 };
+
+/* ── 네트워크 분석 (6개 하위 메뉴 공용) ── */
+const netSel = {};  // 데이터·버전별 분석단어 선택 (하위 메뉴를 옮겨도 유지)
+const HEAD_NET = { metric: "항목", value: "값", word: "단어", degree: "연결정도 중심성", weighted_degree: "가중 연결정도", closeness: "근접 중심성",
+  betweenness: "매개 중심성", eigenvector: "위세 중심성", block: "군집", cluster: "군집", path_no: "경로", path: "최단경로", steps: "단계 수",
+  weight_sum: "공출현 합", source: "출발", target: "도착", weight: "공출현" };
+const METHODS = { louvain: "루베인(Louvain)", leiden: "레이든(Leiden)", girvan_newman: "Girvan-Newman", cnm: "Clauset-Newman-Moore" };
+
+function plainTable(t) {
+  return `<div class="table-wrap matrix-wrap"><table class="word-table"><thead><tr>${t.columns.map((c) => `<th>${esc(HEAD_NET[c] || c)}</th>`).join("")}</tr></thead>
+    <tbody>${t.rows.map((r) => `<tr>${r.map((v, j) => `<td class="${typeof v === "number" ? "num" : j ? "" : "w"}">${fmt(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+for (const [key, def] of Object.entries(MENUS.network.subs)) def.render = (d, left, right) => netPanel(d, left, right, key);
+
+async function netPanel(def, left, right, sub) {
+  const selKey = `${ctx.ds}:${ctx.v}`;
+  const opt = {
+    cluster: `<div class="row"><div class="th">분석모델</div><div class="td"><select name="method">${Object.entries(METHODS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div></div>`,
+    concor: `<div class="row"><div class="th">군집 수</div><div class="td"><select name="blocks">${[2, 4, 8, 16].map((n) => `<option ${n === 4 ? "selected" : ""}>${n}</option>`).join("")}</select></div></div>`,
+    ego: `<div class="row"><div class="th">에고(Ego) 노드</div><div class="td"><input name="ego" list="net-words" placeholder="분석단어 중 하나"></div></div>`,
+    shortest: `<div class="row"><div class="th">시작단어</div><div class="td"><input name="source" list="net-words"></div></div>
+      <div class="row"><div class="th">도착단어</div><div class="td"><input name="target" list="net-words"></div></div>`,
+  }[sub] || "";
+  left.insertAdjacentHTML("beforeend", `<p class="note strong">${NET_NOTE}</p>
+    <form class="form-table compact" id="net-opt">${opt}<div class="row"><div class="th">분석단어</div><div class="td"><label class="chk"><input type="radio" checked> 바로 선택하기</label>
+      <span class="note" id="n-sel"></span></div></div></form><datalist id="net-words"></datalist>
+    <div id="wt"><p class="empty">데이터를 불러오고 있습니다.</p></div>
+    <button class="btn violet round block" id="apply">적용</button>`);
+  right.innerHTML = `<div class="viz-head"><h3>${esc(def.title)} 분석 결과</h3><div class="tools"><button class="btn sm gray" id="n-dl" disabled>⤓ 다운로드</button></div></div>
+    <div id="n-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>매트릭스 분석 단어를 선택하고 [적용]을 누르세요.</p></div></div>`;
+  const t = await tables("freq");
+  const wt = wordTable($("#wt", left), { columns: ["word", "freq", "percent"], rows: t.rows.map((r) => r.slice(0, 3)), total: t.total },
+    { max: 1000, onChange: (rows) => { netSel[selKey] = rows.map((r) => String(r[0])); syncWords(); } });
+  const syncWords = () => {
+    const ws = netSel[selKey] || [];
+    $("#n-sel", left).textContent = `${ws.length}개 선택`;
+    $("#net-words", left).innerHTML = ws.map((w) => `<option value="${esc(w)}">`).join("");
+    const f = $("#net-opt", left);
+    if (f.ego && !f.ego.value) f.ego.value = ws[0] || "";
+    if (f.source && !f.source.value) { f.source.value = ws[1] || ""; f.target.value = ws.at(-1) || ""; }
+  };
+  $("[data-dl-all]", left).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/download?kinds=freq`);
+  if (netSel[selKey]) wt.markWords(netSel[selKey]); else wt.selectTop(30);
+  let query = null;
+  $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+    const words = netSel[selKey] || [];
+    if (words.length < 2 || words.length > 200) return toast("분석단어를 2개~200개 사이로 선택하세요", true);
+    const f = new FormData($("#net-opt", left));
+    query = { kinds: def.kinds, words: words.join(","), ...Object.fromEntries([...f.entries()].filter(([k]) => ["method", "blocks", "ego", "source", "target"].includes(k))) };
+    $("#n-body", right).innerHTML = `<p class="empty">분석 중입니다.</p>`;
+    const r = await api(`/api/datasets/${ctx.ds}/versions/${ctx.v}/network?${new URLSearchParams(query)}`);
+    $("#n-dl", right).disabled = false;
+    showNet(sub, r, $("#n-body", right));
+  });
+  $("#n-dl", right).onclick = () => downloadUrl(`/api/datasets/${ctx.ds}/versions/${ctx.v}/network/download?${new URLSearchParams(query)}`);
+}
+
+function showNet(sub, r, body) {
+  const g = C.matrixGraph(r.matrix);
+  const groupBy = (t, col) => { const i = t.columns.indexOf(col); return Object.fromEntries(t.rows.map((x) => [String(x[0]), `${HEAD_NET[col]} ${x[i]}`])); };
+  const withGroups = (grp) => ({ ...g, nodes: g.nodes.map((n) => ({ ...n, group: grp[n.name] })) });
+  const tabs = {
+    attr: [["전체 네트워크", () => plainTable(r.attr)], ["시각화 결과", (el) => net(el, g)]],
+    centrality: [["중심성 분석 결과", () => plainTable(r.centrality)], ["시각화 결과", (el) => centralityNet(el, g, r.centrality)]],
+    ego: [["에고네트워크 속성", () => plainTable(r.ego_attr)], ["에고네트워크 중심성", () => plainTable(r.ego_centrality)],
+      ["시각화 결과", (el) => { const eg = C.matrixGraph(r.ego_matrix), ego = String(r.ego_matrix.rows[0][0]);
+        net(el, { ...eg, nodes: eg.nodes.map((n) => ({ ...n, group: n.name === ego ? "에고" : "알터" })) }, "※ 연결선 = 공출현 빈도, 연결선이 두꺼울수록 공출현 빈도가 높음을 의미함"); }]],
+    shortest: [["최단경로", () => plainTable(r.paths)],
+      ["네트워크 시각화", (el) => { const on = new Set(r.sankey.rows.flatMap((x) => [String(x[0]), String(x[1])]));
+        net(el, { ...g, nodes: g.nodes.map((n) => ({ ...n, group: on.has(n.name) ? "경로" : "기타" })) }); }],
+      ["생키 시각화", (el) => { el.innerHTML = `<div class="chart" id="sk"></div>`; const c = echarts.init($("#sk", el)); charts.add(c);
+        c.setOption(C.sankey(r.sankey.rows.map((x) => ({ source: String(x[0]), target: String(x[1]), value: +x[2] })))); }]],
+    concor: [["CONCOR", () => plainTable(r.concor)], ["시각화 결과", (el) => net(el, withGroups(groupBy(r.concor, "block")))]],
+    cluster: [["클러스터링", () => plainTable(r.cluster_info) + plainTable(r.cluster)], ["시각화 결과", (el) => net(el, withGroups(groupBy(r.cluster, "cluster")))]],
+  }[sub];
+  body.innerHTML = `<div class="seg wide" id="n-tabs">${tabs.map(([n], i) => `<button data-i="${i}" class="${i === tabs.length - 1 ? "on" : ""}">${n}</button>`).join("")}</div><div id="n-view"></div>`;
+  const open = (i) => {
+    $$("#n-tabs button", body).forEach((b) => b.classList.toggle("on", +b.dataset.i === i));
+    const view = $("#n-view", body);
+    const html = tabs[i][1](view);
+    if (typeof html === "string") view.innerHTML = html;
+  };
+  $$("#n-tabs button", body).forEach((b) => (b.onclick = () => open(+b.dataset.i)));
+  open(tabs.length - 1);
+}
+
+function net(el, graph, note) {
+  el.innerHTML = `<div class="net-wrap"></div>${note ? `<p class="note">${note}</p>` : ""}`;
+  vizPanel($(".net-wrap", el), ["network"], { title: "시각화 결과" }).show(graph);
+}
+
+function centralityNet(el, g, t) {
+  el.innerHTML = `<label class="inline-sel">노드 크기 기준 <select>${["degree", "weighted_degree", "closeness", "betweenness", "eigenvector"].map((c) => `<option value="${c}" ${c === "betweenness" ? "selected" : ""}>${HEAD_NET[c]}</option>`).join("")}</select></label><div class="net-wrap"></div>`;
+  const panel = vizPanel($(".net-wrap", el), ["network"], { title: "시각화 결과" });
+  const draw = (col) => { const i = t.columns.indexOf(col), v = Object.fromEntries(t.rows.map((x) => [String(x[0]), +x[i]]));
+    panel.show({ ...g, nodes: g.nodes.map((n) => ({ ...n, value: v[n.name] || 0 })) }); };
+  $("select", el).onchange = (e) => draw(e.target.value);
+  draw("betweenness");
+}

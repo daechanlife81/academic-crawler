@@ -170,3 +170,15 @@ def test_tables_extra_kinds_and_wordfile(client, tmp_path):
     words = pd.DataFrame({"단어": ["사과", "농장", "사과"]})
     words.to_excel(tmp_path / "w.xlsx", index=False)
     assert client.post("/api/wordfile", files={"file": ("w.xlsx", (tmp_path / "w.xlsx").read_bytes())}).json() == {"words": ["사과", "농장"]}
+
+
+def test_network_route(client, tmp_path):
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    r = client.get(f"/api/datasets/{ds}/versions/1/network?kinds=attr,centrality,concor,cluster,shortest&blocks=2&method=leiden"
+                   f"&source=가격&target=농장").json()
+    assert {"matrix", "attr", "centrality", "concor", "cluster", "cluster_info", "paths", "sankey"} <= set(r)
+    assert r["paths"]["rows"][0][1] == "가격 → 사과 → 농장"
+    assert client.get(f"/api/datasets/{ds}/versions/1/network?kinds=shortest").status_code == 400
+    assert client.get(f"/api/datasets/{ds}/versions/1/network/download?kinds=attr").content.startswith(b"PK")

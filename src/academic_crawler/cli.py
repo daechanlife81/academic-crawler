@@ -291,6 +291,26 @@ def local_analyze(tokens: Path, kind: str = typer.Option("freq,tfidf,ngram,matri
     typer.echo(f"저장: {write_tables(tables, out)}")
 
 
+@local.command("network")
+def local_network(tokens: Path, kind: str = typer.Option("attr,centrality", help="attr,centrality,ego,shortest,concor,cluster"),
+                  words: str = typer.Option(None, help="분석단어 (쉼표). 없으면 빈도 상위 --top 개"),
+                  top: int = typer.Option(30, help="분석단어를 안 주면 빈도 상위 몇 개"),
+                  ego: str = typer.Option(None, help="에고 단어"), source: str = typer.Option(None, help="최단경로 시작단어"),
+                  target: str = typer.Option(None, help="최단경로 도착단어"), blocks: int = typer.Option(4, help="CONCOR 군집 수 2|4|8|16"),
+                  method: str = typer.Option("louvain", help="클러스터링 louvain|leiden|girvan_newman|cnm"),
+                  out: Path = typer.Option(Path("out/network.xlsx"), "-o")):
+    """네트워크 분석 → xlsx: 전체 네트워크 속성 / 중심성 / 에고 / 최단경로 / CONCOR / 클러스터링."""
+    from .local.pipeline import network_tables
+    try:
+        tables = network_tables(_read_jsonl(tokens), _csv(kind), top, _csv(words) or None, ego, source, target, blocks, method)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    for k in ("attr", "cluster_info", "ego_attr", "paths"):
+        if k in tables:
+            _print(tables[k], 20)
+    typer.echo(f"저장: {write_tables(tables, out)}")
+
+
 @local.command("run")
 def local_run(keyword: str = KEYWORD, source: str = SOURCE, limit: int = 100, start: str = None, end: str = None,
               full_text: bool = False, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,

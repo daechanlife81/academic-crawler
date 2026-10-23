@@ -395,3 +395,10 @@ td.nowrap { white-space: nowrap; }
 #s-table { margin: 14px 24px 0; }
 #s-tabs { margin-bottom: 12px; }
 .seg button { white-space: nowrap; }
+
+/* ── 4단계: 네트워크 ── */
+.net-wrap .viz-head { padding: 12px 0; border: 0; }
+#n-body { margin: 0 24px; }
+#n-view { margin-top: 6px; }
+#n-view .matrix-wrap + .matrix-wrap { margin-top: 14px; }
+.inline-sel { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13.5px; }

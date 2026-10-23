@@ -145,3 +145,15 @@ export function heatmap(t, s = {}) {
     series: [{ type: "heatmap", data, label: { show: cols.length <= 15, fontSize: 10, formatter: (p) => label(p.value[2]) } }],
   };
 }
+
+// 생키: links [{source, target, value}]
+export function sankey(links, s = {}) {
+  const colors = pal(s);
+  const names = [...new Set(links.flatMap((l) => [l.source, l.target]))];
+  return {
+    tooltip: { trigger: "item", formatter: (p) => (p.dataType === "edge" ? `${p.data.source} → ${p.data.target}: ${label(p.data.value)}` : p.name) },
+    series: [{ type: "sankey", left: 30, right: 90, top: 20, bottom: 20, nodeGap: 14, emphasis: { focus: "adjacency" },
+      data: names.map((n, i) => ({ name: n, itemStyle: { color: colors[i % colors.length] } })),
+      links, lineStyle: { color: "gradient", curveness: 0.5, opacity: 0.4 }, label: { fontFamily: FONT, fontWeight: 700 } }],
+  };
+}
