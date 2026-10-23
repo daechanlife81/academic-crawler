@@ -43,3 +43,15 @@ def test_rows_tokens_docs_size_and_analysis_state(tmp_path):
     st.delete_version(meta["id"], 1)
     st.add_version(meta["id"], [{"no": 1, "tokens": ["감"]}], {})
     assert st.analysis(meta["id"], 1, "word_freq") == {}  # 번호를 다시 써도 예전 상태가 남지 않는다
+
+
+def test_version_groups_root(tmp_path):
+    st = Store(tmp_path)
+    meta = st.create("사과", "local", [{"title": "a", "content": "b"}])
+    st.add_version(meta["id"], [{"no": 1, "tokens": ["a"]}], {})              # 전처리 → 그룹 1
+    st.add_version(meta["id"], [{"no": 1, "tokens": ["b"]}], {"from": 1})     # 키워드 정제 (예전 버전엔 root 없음)
+    st.add_version(meta["id"], [{"no": 1, "tokens": ["c"]}], {})              # 다시 전처리 → 그룹 3
+    st.add_version(meta["id"], [{"no": 1, "tokens": ["d"]}], {"from": 3, "root": 3})
+    assert [(v["v"], v["root"]) for v in st.get(meta["id"])["versions"]] == [(1, 1), (2, 1), (3, 3), (4, 3)]
+    st.set_version_fields(meta["id"], 3, name="두 번째 정제", memo="메모")
+    assert st.version(meta["id"], 3)["name"] == "두 번째 정제"

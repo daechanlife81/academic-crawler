@@ -21,7 +21,7 @@ from ..local import dictionary
 from ..local.edit import apply_edits, suggest
 from ..local.pipeline import (ALL_KINDS, CUSTOM_TYPES, analyze_tables, columns_of, custom_example, network_tables,
                               read_any, read_table)
-from ..local.refine import clean_text, parse_synonyms, parse_wordlist, refine
+from ..local.refine import clean_text, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
 from .store import Store
@@ -170,14 +170,14 @@ class LocalCollect(BaseModel):
     full_text: bool = False
 
 
-def _collect_job(progress, req: LocalCollect, keywords: list[str]):
+def _collect_job(progress, req: LocalCollect, keyword: str):
     from ..local.collect import collect
     progress("수집 중")
-    docs = collect(keywords, req.sources, None, req.start, req.end, req.full_text, unit=req.unit)
+    docs = collect([keyword], req.sources, None, req.start, req.end, req.full_text, unit=req.unit)
     if not docs:
         raise ValueError("수집된 문서가 없습니다. API 키와 채널을 확인하세요.")
-    meta = store().create("│".join(keywords), "local", docs, {
-        "keywords": keywords, "sources": req.sources, "unit": req.unit, "full_text": req.full_text,
+    meta = store().create(keyword, "local", docs, {
+        "keywords": [keyword], "sources": req.sources, "unit": req.unit, "full_text": req.full_text,
         "start": req.start.isoformat(), "end": req.end.isoformat()})
     return {"dataset": meta["id"]}
 
@@ -193,7 +193,8 @@ def local_collect(req: LocalCollect):
             raise ValueError(msg + UNIT_TAIL)
     elif req.end.toordinal() - req.start.toordinal() > 3 * 366:
         raise ValueError("수집기간은 최대 3년까지 설정 가능합니다.")
-    return submit("│".join(keywords), _collect_job, req, keywords, kind="collect")
+    # TEXTOM 단어추가: 같은 수집조건으로 단어마다 수집리스트를 따로 만든다
+    return {"jobs": [submit(kw, _collect_job, req, kw, kind="collect")["job_id"] for kw in keywords]}
 
 
 @app.get("/api/collect/counts")
@@ -214,14 +215,14 @@ class AcademicCollect(BaseModel):
     end_year: int = Field(ge=1900, le=2100)
 
 
-def _academic_job(progress, req: AcademicCollect, keywords: list[str]):
+def _academic_job(progress, req: AcademicCollect, keyword: str):
     from ..local import academic
     progress("KCI 논문 수집 중")
-    docs = academic.collect(keywords, req.start_year, req.end_year)
+    docs = academic.collect([keyword], req.start_year, req.end_year)
     if not docs:
         raise ValueError("수집된 논문이 없습니다.")
-    meta = store().create("│".join(keywords), "academic", docs, {
-        "keywords": keywords, "sources": ["kci:article"], "start": f"{req.start_year}-01-01", "end": f"{req.end_year}-12-31"})
+    meta = store().create(keyword, "academic", docs, {
+        "keywords": [keyword], "sources": ["kci:article"], "start": str(req.start_year), "end": str(req.end_year)})
     return {"dataset": meta["id"]}
 
 
@@ -230,7 +231,7 @@ def academic_collect(req: AcademicCollect):
     keywords = _keywords(req.keywords)
     if req.end_year < req.start_year:
         raise ValueError("종료일자는 시작일자보다 커야합니다.")
-    return submit("│".join(keywords), _academic_job, req, keywords, kind="academic")
+    return {"jobs": [submit(kw, _academic_job, req, kw, kind="academic")["job_id"] for kw in keywords]}
 
 
 @app.post("/api/upload")
@@ -335,52 +336,108 @@ def dataset_docs(ds_id: str, q: str = "", page: int = 1, size: int = Query(50, g
 
 # ── 데이터 전처리 → 정제리스트(버전) ────────────────────────────────────
 
+class SpamRule(BaseModel):
+    word: str
+    type: str = Field("include", pattern="^(include|exclude)$")
+    op: str = Field("and", pattern="^(and|or)$")  # 앞 규칙과 잇는 방법 (첫 규칙은 무시)
+
+
 class RefineOptions(BaseModel):
+    """TEXTOM 데이터 전처리 옵션. 불용어·유의어·사용자 단어는 사용자사전으로 통일했다 (CLI 에는 남아 있다)."""
     columns: list[str] = Field(["title", "content"], min_length=1)
     morph: bool = True
     language: str = Field("ko", pattern="^(ko|en)$")
     pos: list[str] = ["noun"]
-    min_len: int = Field(2, ge=1, le=10)
-    dictionaries: list[str] = []
-    user_words: str = ""
+    dictionary: str | None = None  # 사용자 사전 '사전 지정' (그룹 하나)
+    clean: bool = True  # 데이터 정제 옵션선택 / 선택안함
     dedup: bool = True
     dedup_columns: list[str] = ["title", "content"]
     spam: bool = False
     spam_columns: list[str] = ["title", "content"]
-    spam_include: str = ""
-    spam_exclude: str = ""
-    spam_mode: str = Field("and", pattern="^(and|or)$")
-    stopwords: str = ""
-    synonyms: str = ""
+    spam_rules: list[SpamRule] = []
 
 
-def _split_words(text: str) -> list[str]:
-    return [w.strip() for w in text.replace("\n", ",").split(",") if w.strip()]
+COLUMNS = {"title", "content", "abstract_en"}
+
+
+def _check_refine(opt: RefineOptions) -> None:
+    if bad := set(opt.columns) - COLUMNS:
+        raise ValueError(f"컬럼은 {', '.join(sorted(COLUMNS))} 만: {', '.join(bad)}")
+    if opt.clean and opt.dedup and not set(opt.dedup_columns) <= set(opt.columns):
+        raise ValueError("중복제거 컬럼선택이 전체 컬럼선택 옵션에 포함되지 않습니다.")
+    if opt.clean and opt.spam:
+        if not opt.spam_columns:
+            raise ValueError("스팸 필터링 컬럼을 하나 이상 선택해주세요.")
+        if not set(opt.spam_columns) <= set(opt.columns):
+            raise ValueError("스팸 필터링 컬럼선택이 전체 컬럼선택 옵션에 포함되지 않습니다.")
+        if not opt.spam_rules or any(not r.word.strip() for r in opt.spam_rules):
+            raise ValueError("필터링할 키워드를 입력하세요.")
+        if len(opt.spam_rules) > 5:
+            raise ValueError("스팸 필터링 키워드는 5개까지 등록 가능합니다.")
 
 
 def _refine_job(progress, ds_id: str, opt: RefineOptions):
     st = store()
     docs = st.docs(ds_id)
-    if bad := set(opt.columns + opt.dedup_columns + opt.spam_columns) - {"title", "content"}:
-        raise ValueError(f"컬럼은 title, content 만: {', '.join(bad)}")
     progress(f"형태소 분석 중 ({len(docs)}건)")
-    spam = ({"columns": opt.spam_columns, "include": _split_words(opt.spam_include),
-             "exclude": _split_words(opt.spam_exclude), "mode": opt.spam_mode} if opt.spam else None)
-    token_docs = refine(docs, columns=tuple(opt.columns), pos=tuple(dict.fromkeys(["noun", *opt.pos])), dedup=opt.dedup,
-                        stopwords=parse_wordlist(opt.stopwords), synonyms=parse_synonyms(opt.synonyms),
-                        user_words=parse_wordlist(opt.user_words), min_len=opt.min_len, morph=opt.morph,
-                        language=opt.language, dictionary=dictionary.pairs(opt.dictionaries),
-                        dedup_columns=tuple(opt.dedup_columns), spam=spam)
-    if not token_docs:
+    spam = ({"columns": opt.spam_columns, "rules": [r.model_dump() for r in opt.spam_rules]}
+            if opt.clean and opt.spam else None)
+    pairs = dictionary.pairs([opt.dictionary]) if opt.morph and opt.dictionary else []
+    stats: dict = {}
+    token_docs = refine(docs, columns=tuple(opt.columns), pos=tuple(dict.fromkeys(["noun", *opt.pos])),
+                        dedup=opt.clean and opt.dedup, morph=opt.morph, language=opt.language, dictionary=pairs,
+                        dedup_columns=tuple(opt.dedup_columns), spam=spam, stats=stats)
+    if not any(d["tokens"] for d in token_docs):
         raise ValueError("정제 후 남은 문서가 없습니다. 스팸 필터링 조건을 확인하세요.")
-    meta = st.add_version(ds_id, token_docs, {"options": opt.model_dump()})
+    analyzer = "kiwi" if opt.morph and opt.language == "ko" else "en_token" if opt.morph else "-"
+    meta = st.add_version(ds_id, token_docs, {"options": opt.model_dump(), "analyzer": analyzer,
+                                              "pos_counts": stats["pos_counts"]})
+    if pairs:  # 정제 때의 사전 내용을 남긴다 (정제리스트 '사용자사전' 보기)
+        st.save_dict_snapshot(ds_id, meta["v"], {"name": opt.dictionary, "words": pairs})
     return {"dataset": ds_id, "version": meta["v"]}
+
+
+class RefineRequest(BaseModel):
+    ids: list[str] = Field(min_length=1)
+    merge: bool = True  # 데이터 통합하기
+    options: RefineOptions = RefineOptions()
+
+
+@app.post("/api/refine")
+def refine_datasets(req: RefineRequest):
+    """데이터 전처리하기. 여러 데이터는 '데이터 통합하기'면 하나로 합쳐 정제하고, 아니면 데이터마다 정제한다."""
+    _check_refine(req.options)
+    st = store()
+    metas = [st.get(i) for i in dict.fromkeys(req.ids)]
+    if len(metas) > 1 and req.merge:
+        docs = [d for m in metas for d in st.docs(m["id"])]
+        metas = [st.create(f"{metas[0]['name']} 외 {len(metas) - 1}개의 데이터", "merge", docs,
+                           {"merged": [{"id": m["id"], "name": m["name"]} for m in metas]})]
+    return {"jobs": [submit(f"전처리_{m['name']}", _refine_job, m["id"], req.options, kind="refine", ds=m["id"])["job_id"]
+                     for m in metas]}
 
 
 @app.post("/api/datasets/{ds_id}/refine")
 def dataset_refine(ds_id: str, opt: RefineOptions):
+    _check_refine(opt)
     name = store().get(ds_id)["name"]
     return submit(f"전처리_{name}", _refine_job, ds_id, opt, kind="refine", ds=ds_id)
+
+
+@app.get("/api/datasets/{ds_id}/versions/{v}/dict")
+def version_dict(ds_id: str, v: int):
+    """정제 때 쓴 사용자 사전 (없으면 빈 값)."""
+    return store().dict_snapshot(ds_id, v)
+
+
+class VersionPatch(BaseModel):
+    memo: str | None = Field(None, max_length=200)
+    name: str | None = Field(None, min_length=1, max_length=200)  # 정제 그룹 이름 (그룹 첫 버전에 둔다)
+
+
+@app.patch("/api/datasets/{ds_id}/versions/{v}")
+def version_patch(ds_id: str, v: int, req: VersionPatch):
+    return store().set_version_fields(ds_id, v, **{k: val.strip() for k, val in req.model_dump().items() if val is not None})
 
 
 @app.delete("/api/datasets/{ds_id}/versions/{v}")
@@ -415,19 +472,29 @@ def analysis_put(ds_id: str, v: int, sub: str, patch: dict):
 # ── 키워드 정제 (바로편집) · 정제 업로드 ─────────────────────────────────
 
 class Edit(BaseModel):
-    changes: list[tuple[str, str]] = Field(min_length=1)
+    changes: list[tuple[str, str]] = []
+    drop: list[str] = []  # 이 단어를 포함한 데이터 제거
     mode: str = Field("new", pattern="^(new|apply)$")  # 신규버전 생성 / 기존버전 적용
     memo: str = ""
+
+
+def _carry(base: dict) -> dict:
+    """키워드 정제·정제 업로드로 만든 버전은 원본 버전의 정제 그룹(root)·분석기·품사별 단어 수를 물려받는다."""
+    return {"root": base.get("root", base["v"]), **{k: base[k] for k in ("analyzer", "pos_counts") if k in base}}
 
 
 @app.post("/api/datasets/{ds_id}/versions/{v}/edit")
 def version_edit(ds_id: str, v: int, req: Edit):
     st = store()
     base = st.version(ds_id, v)
-    docs, changes = apply_edits(st.rows(ds_id, v), [(b.strip(), a.strip()) for b, a in req.changes if b.strip()])
+    pairs = [(b.strip(), a.strip()) for b, a in req.changes if b.strip()]
+    drop = [w.strip() for w in req.drop if w.strip()]
+    if not pairs and not drop:
+        raise ValueError("수정내역이 없습니다.")
+    docs, changes = apply_edits(st.rows(ds_id, v), pairs, drop)
     if req.mode == "apply":
         return st.update_version(ds_id, v, docs, changes=changes, **({"memo": req.memo} if req.memo else {}))
-    return st.add_version(ds_id, docs, {"options": base.get("options", {}), "from": v,
+    return st.add_version(ds_id, docs, {"options": base.get("options", {}), "from": v, **_carry(base),
                                         "changes": base.get("changes", []) + changes, "memo": req.memo})
 
 
@@ -454,7 +521,8 @@ async def version_upload(ds_id: str, v: int, file: UploadFile = File(...)):
     # 특수문자는 단어 구분자로 쓰지 않고 지운다 (TEXTOM 정제 업로드와 같음)
     docs = [{**base[n], "tokens": [w for w in re.sub(r"[^\w\s]", "", t).split() if w]}
             for n, t in zip(nos, df["정제데이터"].astype(str))]
-    return st.add_version(ds_id, docs, {"options": st.version(ds_id, v).get("options", {}), "from": v,
+    base_meta = st.version(ds_id, v)
+    return st.add_version(ds_id, docs, {"options": base_meta.get("options", {}), "from": v, **_carry(base_meta),
                                         "memo": f"정제 업로드 ({file.filename})"})
 
 
@@ -523,6 +591,22 @@ def dict_remove(name: str, req: DictPick):
 @app.post("/api/dict/{name}/use")
 def dict_use(name: str, req: DictPick):
     dictionary.set_use(name, req.befores, req.use)
+    return {"ok": True}
+
+
+class DictMove(BaseModel):
+    befores: list[str] = Field(min_length=1)
+    to: str
+
+
+@app.post("/api/dict/{name}/move")
+def dict_move(name: str, req: DictMove):
+    return {"moved": dictionary.move(name, req.befores, req.to)}
+
+
+@app.post("/api/dict/{name}/rename")
+def dict_rename(name: str, req: DictName):
+    dictionary.rename(name, req.name.strip())
     return {"ok": True}
 
 
@@ -812,12 +896,15 @@ async def wordfile(file: UploadFile = File(...)):
 
 @app.get("/api/datasets/{ds_id}/versions/{v}/refined")
 def version_refined(ds_id: str, v: int):
-    """정제 데이터 다운로드 (TEXTOM 정제데이터 xlsx 형식: 번호·제목·본문·채널·url·날짜·정제데이터)."""
+    """정제 데이터 다운로드. TEXTOM 정제데이터 xlsx 열(번호·제목·본문·채널·세부채널·시작 날짜·종료 날짜·url·정제데이터)에
+    문서 날짜를 맨 끝에 더한다. 중복·스팸으로 비운 행은 정제데이터가 빈 칸이다."""
     meta = store().get(ds_id)
     rows = store().rows(ds_id, v)
+    start, end = (meta["info"].get("start"), meta["info"].get("end")) if meta["info"].get("start") else (meta["period"] or ["", ""])
     df = pd.DataFrame({"번호": [r["no"] for r in rows], "제목": [r["title"] for r in rows], "본문": [r["content"] for r in rows],
-                       "채널": [r["source"] for r in rows], "url": [r["url"] for r in rows], "날짜": [r["date"] for r in rows],
-                       "정제데이터": [" ".join(r["tokens"]) for r in rows]})
+                       "채널": [r["source"].partition(":")[0] for r in rows], "세부채널": [r["source"].partition(":")[2] for r in rows],
+                       "시작 날짜": start, "종료 날짜": end, "url": [r["url"] for r in rows],
+                       "정제데이터": [" ".join(r["tokens"]) for r in rows], "날짜": [r["date"] for r in rows]})
     out = OUT / "downloads" / f"{ds_id}_v{v}_refined.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_excel(out, index=False)

@@ -5,6 +5,7 @@
 <root>/<id>/versions/<v>.jsonl   정제 docs (원문 + text + tokens)
 <root>/<id>/versions/<v>.json    전처리 옵션·변경단어·메모 (count = 전체 행, docs = 분석 대상 행)
 <root>/<id>/versions/<v>/analysis/<sub>.json   분석 콘솔 메뉴별 마지막 선택·파라미터·결과
+<root>/<id>/versions/<v>/dict.json   정제 때 쓴 사용자 사전
 
 정제 docs 에서 tokens 가 빈 행(중복으로 비운 문서, 키워드 정제에서 제거한 문서)은 번호를 지키려고 남겨 두되 분석에서는 뺀다.
 """
@@ -81,6 +82,11 @@ class Store:
         meta["size"] = (d / "raw.jsonl").stat().st_size  # 수집 용량 (bytes)
         meta["versions"] = [json.loads(p.read_text(encoding="utf-8"))
                             for p in sorted((d / "versions").glob("*.json"), key=lambda p: int(p.stem))]
+        # 정제 그룹: 전처리 한 번이 그룹 하나(root = 첫 버전), 키워드 정제·정제 업로드 버전은 원본의 그룹을 잇는다
+        roots = {}
+        for ver in meta["versions"]:
+            ver.setdefault("root", roots.get(ver.get("from"), ver["v"]))
+            roots[ver["v"]] = ver["root"]
         return meta
 
     def docs(self, ds_id: str) -> list[dict]:
@@ -119,6 +125,7 @@ class Store:
                 "changes": [], "memo": "", **info}
         _write_jsonl(vdir / f"{v}.jsonl", token_docs)
         (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        shutil.rmtree(vdir / str(v), ignore_errors=True)  # 지운 버전 번호를 다시 쓸 때 남은 파일이 섞이지 않게
         return meta
 
     def update_version(self, ds_id: str, v: int, token_docs: list[dict], **info) -> dict:
@@ -130,7 +137,7 @@ class Store:
         vdir = self._dir(ds_id) / "versions"
         _write_jsonl(vdir / f"{v}.jsonl", token_docs)
         (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-        shutil.rmtree(vdir / str(v), ignore_errors=True)  # 바뀐 버전의 분석 상태는 버린다
+        shutil.rmtree(vdir / str(v) / "analysis", ignore_errors=True)  # 바뀐 버전의 분석 상태는 버린다
         return meta
 
     def version(self, ds_id: str, v: int) -> dict:
@@ -148,12 +155,28 @@ class Store:
         """분석 대상 행만 (tokens 가 빈 행은 뺀다)."""
         return [d for d in self.rows(ds_id, v) if d["tokens"]]
 
+    def set_version_fields(self, ds_id: str, v: int, **fields) -> dict:
+        meta = self.version(ds_id, v)
+        meta.update(fields)
+        (self._dir(ds_id) / "versions" / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        return meta
+
     def delete_version(self, ds_id: str, v: int) -> None:
         self.version(ds_id, v)
         vdir = self._dir(ds_id) / "versions"
         for ext in ("json", "jsonl"):
             (vdir / f"{v}.{ext}").unlink()
         shutil.rmtree(vdir / str(v), ignore_errors=True)
+
+    def save_dict_snapshot(self, ds_id: str, v: int, data: dict) -> None:
+        path = self._dir(ds_id) / "versions" / str(v) / "dict.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def dict_snapshot(self, ds_id: str, v: int) -> dict:
+        self.version(ds_id, v)
+        path = self._dir(ds_id) / "versions" / str(v) / "dict.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
     # ── 분석 콘솔 상태 (메뉴별 마지막 선택·파라미터·결과) ─────────
 

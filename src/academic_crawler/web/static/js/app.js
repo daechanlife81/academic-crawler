@@ -19,7 +19,7 @@ const ROUTES = {
   collects: { title: "수집리스트", page: datasets, group: "collect" },
   refine: { title: "데이터 전처리", page: refine, group: "refine" },
   cleans: { title: "정제리스트", page: cleans, group: "refine" },
-  edit: { title: "키워드 정제", page: edit, group: "refine", menu: "cleans" },
+  edit: { title: "키워드 정제", page: edit, bare: true },
   analyze: { title: "데이터 분석 콘솔", page: analyze },
   custom: { title: "커스터마이징", page: custom },
   dict: { title: "사용자사전", page: dict },

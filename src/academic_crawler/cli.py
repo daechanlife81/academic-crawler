@@ -257,7 +257,7 @@ def local_academic(keyword: list[str] = typer.Option(..., "--keyword", "-k", hel
 
 @local.command("refine")
 def local_refine(raw: Path, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,
-                 min_len: int = typer.Option(2, help="최소 단어 길이"), dedup: bool = True,
+                 min_len: int = typer.Option(1, help="최소 단어 길이 (TEXTOM 과 같이 1)"), dedup: bool = True,
                  morph: bool = typer.Option(True, "--morph/--no-morph", help="형태소 분석 (끄면 공백으로만 나눔)"),
                  lang: str = typer.Option("ko", help="분석언어 ko | en"), dicts: list[str] = DICT,
                  columns: str = typer.Option("title,content", help="분석할 컬럼"),
@@ -273,7 +273,8 @@ def local_refine(raw: Path, pos: str = POS, stopwords: Path = STOP, synonyms: Pa
                          dicts=dicts, columns=columns, dedup_col=dedup_col, spam_include=spam_include,
                          spam_exclude=spam_exclude, spam_mode=spam_mode)
     _write_jsonl(docs, out)
-    typer.echo(f"{len(docs)}건 → {out}")
+    # 중복·스팸으로 비운 행은 번호를 지키려고 남기고 분석에서만 뺀다
+    typer.echo(f"{len(docs)}건 (분석 대상 {sum(bool(d['tokens']) for d in docs)}건) → {out}")
 
 
 @local.command("edit")
@@ -460,7 +461,7 @@ def local_viz(kind: str = typer.Argument(..., help="wordcloud|bar|ego|pie|line|n
 @local.command("run")
 def local_run(keyword: list[str] = KEYWORD, source: str = SOURCE, limit: int = LIMIT, start: str = None, end: str = None,
               unit: str = UNIT, full_text: bool = False, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,
-              min_len: int = 2, kind: str = "freq,tfidf,ngram,matrix", top: int = 50, n: int = 2,
+              min_len: int = 1, kind: str = "freq,tfidf,ngram,matrix", top: int = 50, n: int = 2,
               out: Path = typer.Option(None, "-o", help="기본: out/<키워드>.xlsx")):
     """수집 → 정제 → 분석 → 내보내기 한 번에."""
     docs = _local_collect(keyword, source, limit, start, end, full_text, unit)
@@ -469,7 +470,7 @@ def local_run(keyword: list[str] = KEYWORD, source: str = SOURCE, limit: int = L
     from .local.pipeline import documents_table
     tables["documents"] = documents_table(token_docs)
     out = out or Path("out") / f"{'│'.join(keyword)}.xlsx"
-    typer.echo(f"{len(docs)}건 수집, {len(token_docs)}건 분석 → {write_tables(tables, out)}")
+    typer.echo(f"{len(docs)}건 수집, {sum(bool(d['tokens']) for d in token_docs)}건 분석 → {write_tables(tables, out)}")
     if "freq" in tables:
         _print(tables["freq"], 15)
 

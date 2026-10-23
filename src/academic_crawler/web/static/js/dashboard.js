@@ -2,6 +2,7 @@
 // TEXTOM 의 용량 카드·공지사항 자리(상용 요소)에는 TEXTOM 계정·사용자사전 카드를 둔다.
 import { $, api, esc, yymmdd, loadingHtml } from "./util.js";
 import { go } from "./app.js";
+import { groupsOf } from "./cleans.js";
 
 const TYPE = { local: "포털/SNS", textom: "포털/SNS", merge: "포털/SNS", academic: "학술", upload: "보유데이터" };
 const MONTH = 30 * 864e5;
@@ -44,8 +45,8 @@ export async function render(main) {
     const done = all.filter((m) => origins.includes(m.origin) && recent(m.created)).length;
     return [done, done + (kind ? running(kind).length : 0)];
   };
-  const versions = all.flatMap((m) => m.versions.map((v) => ({ ...v, ds: m })));
-  const refined = versions.filter((v) => recent(v.created)).length;
+  const cleanGroups = all.flatMap(groupsOf);  // 정제리스트 한 줄 = 전처리 한 번
+  const refined = cleanGroups.filter((g) => recent(g.created)).length;
   const stats = [
     ["upload", "fas fa-book", "포털 데이터", count(["local", "textom", "merge"], "collect"), "collects"],
     ["collect", "fas fa-archive", "학술 데이터", count(["academic"], "academic"), "collects"],
@@ -56,18 +57,18 @@ export async function render(main) {
     <i class="${ico}"></i><span><strong><em>${done}</em> / ${total}</strong><b>${label}</b></span></li>`).join("");
   $("#stat", main).onclick = (e) => { const li = e.target.closest("li[data-go]"); if (li) go(li.dataset.go); };
 
+  const ing = (label) => `<span class="badge-ing">${label} <i class="fas fa-spinner fa-spin"></i></span>`;
   const collectRows = [
-    ...jobs.filter((j) => (j.kind === "collect" || j.kind === "academic") && j.state === "running").map((j) => `<tr><td class="l">${esc(j.title)}</td>
-      <td>${j.kind === "academic" ? "학술" : "포털/SNS"}</td><td><span class="badge-ing">수집중</span></td><td>${yymmdd(j.created)}</td></tr>`),
-    ...all.map((m) => `<tr><td class="l">${esc(m.name)}</td><td>${TYPE[m.origin] || "-"}</td><td><span class="badge-done">수집완료</span></td><td>${yymmdd(m.created)}</td></tr>`),
+    ...jobs.filter((j) => (j.kind === "collect" || j.kind === "academic") && j.state === "running").map((j) => `<tr><td>${esc(j.title)}</td>
+      <td>${j.kind === "academic" ? "학술" : "포털/SNS"}</td><td>${ing("수집중")}</td><td>${yymmdd(j.created)}</td></tr>`),
+    ...all.map((m) => `<tr><td>${esc(m.name)}</td><td>${TYPE[m.origin] || "-"}</td><td><span class="badge-done">수집완료</span></td><td>${yymmdd(m.created)}</td></tr>`),
   ].slice(0, 5);
   $("#recent_collect", main).innerHTML = collectRows.join("") || `<tr><td colspan="4" class="no_list">수집하신 이력이 없습니다.</td></tr>`;
 
   const cleanRows = [
-    ...running("refine").map((j) => { const m = all.find((x) => x.id === j.ds);
-      return `<tr><td class="l">${esc(m?.name || j.title)}</td><td>-</td><td>-</td><td><span class="badge-ing">진행중</span></td><td>${yymmdd(j.created)}</td></tr>`; }),
-    ...versions.sort((a, b) => (b.created > a.created ? 1 : -1)).map((v) => `<tr><td class="l">${esc(v.ds.name)}</td><td>${v.v}</td>
-      <td>${(v.changes || []).length}개</td><td><span class="badge-done">진행완료</span></td><td>${yymmdd(v.updated || v.created)}</td></tr>`),
+    ...running("refine").map((j) => `<tr><td>${esc(j.title.replace(/^전처리_/, ""))}</td><td>-</td><td>-</td><td>${ing("진행중")}</td><td>${yymmdd(j.created)}</td></tr>`),
+    ...cleanGroups.sort((a, b) => (b.created > a.created ? 1 : -1)).map((g) => `<tr><td>${esc(g.name)}</td><td>${g.versions.length}</td>
+      <td>${(g.versions.at(-1).changes || []).length}개</td><td><span class="badge-done">진행완료</span></td><td>${yymmdd(g.updated)}</td></tr>`),
   ].slice(0, 5);
   $("#recent_clean", main).innerHTML = cleanRows.join("") || `<tr><td colspan="5" class="no_list">데이터가 존재하지 않습니다.</td></tr>`;
 

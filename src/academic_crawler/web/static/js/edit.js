@@ -1,178 +1,249 @@
-// 키워드 정제 (TEXTOM 정제리스트 [바로편집]): 원문/정제 데이터, TF·N-gram 목록, 단어 변경/제거, 수정내역 → 신규버전 생성 / 기존버전 적용
-import { $, $$, api, esc, fmt, toast, withBusy, openModal, dsName } from "./util.js";
-import { go } from "./app.js";
-import { pager } from "./datasets.js";
+// 키워드 정제 (새 창, TEXTOM /clean_word): 원문/정제 데이터 · 분석 결과(TF / N-gram) · 단어 변경 · 수정내역
+// → 신규버전 생성 / 기존버전 적용. 저장하면 정제리스트(연 창)를 다시 그린다.
+import { $, $$, api, esc, ui, layer, emptyHtml, refreshOpener } from "./util.js";
+
+const NGRAM = [["ai-auto", "AI 자동정제"], ["2", "Bigram"], ["3", "Trigram"], ["4", "Tetragram"]];
+const DOC_PAGE = 100;
 
 export async function render(main, params) {
-  if (!params.ds || !params.v) return go("cleans");
-  const meta = await api(`/api/datasets/${params.ds}`);
-  const ver = meta.versions.find((x) => x.v === +params.v);
-  if (!ver) return go("cleans", { ds: params.ds });
-  const base = `/api/datasets/${params.ds}/versions/${params.v}`;
-  let changes = [];
-  main.innerHTML = `
-    <div class="card title-card edit-title"><h2><span class="ico-edit">✎</span> ${esc(dsName(meta.name))} <small>정제 버전 ${ver.v} · ${ver.count.toLocaleString()}건</small></h2>
-      <a class="btn" href="#/cleans?ds=${params.ds}&v=${params.v}">‹ 정제리스트</a></div>
-    <div class="edit-grid">
-      <section class="card docs-card">
-        <h3>원문/정제 데이터</h3>
-        <nav class="line-tabs" id="doc-tabs"><button data-t="raw">원문</button><button data-t="tok" class="on">정제</button></nav>
-        <div class="search-row"><span class="note" id="doc-count">-</span><input type="search" id="doc-q" placeholder="검색할 단어" aria-label="문서 검색"></div>
-        <div class="doc-list" id="doc-list"></div><div class="pager" id="doc-pager"></div>
+  const meta = await api(`/api/datasets/${params.ds}`).catch(() => null);
+  const ver = meta?.versions.find((x) => x.v === +params.v);
+  if (!ver) { main.innerHTML = emptyHtml("정제 버전을 찾을 수 없습니다. 정제리스트에서 다시 열어 주세요."); return; }
+  const base = `/api/datasets/${meta.id}/versions/${ver.v}`;
+  main.innerHTML = `<div class="win_page cw_page">
+    <div class="win_head center"><h1>키워드 정제</h1></div>
+    <div class="cw_body">
+      <section class="cw_left"><h3>원문/정제 데이터</h3>
+        <div class="pop_tab"><button data-doc="raw">원문</button><button data-doc="tok" class="on">정제</button></div>
+        <div class="table_box"><div class="pop_cont_top"><span><b id="d_count">-</b> 건 검색 / 총 <span id="d_total">-</span> 건</span>
+          <div class="search_input"><input type="text" id="dq" placeholder="검색할 단어" aria-label="원문 검색"><a id="dgo" title="검색"><i class="fas fa-search fa-lg"></i></a></div></div>
+          <div class="cw_scroll" id="doc_scroll"><table class="doc_table"><tbody id="doc_body"></tbody></table><div id="doc_more"></div></div></div>
       </section>
-      <div class="edit-right">
-        <section class="card">
-          <h3>분석 결과</h3>
-          <nav class="line-tabs" id="w-tabs"><button data-t="tf" class="on">TF</button><button data-t="ngram">N-gram</button></nav>
-          <div class="search-row"><span class="note" id="w-count">-</span>
-            <select id="ng-sel" hidden aria-label="N-gram 종류"><option value="auto">자동 추천 (PMI)</option><option value="2">Bigram</option><option value="3">Trigram</option><option value="4">Tetragram</option></select>
-            <input type="search" id="w-q" placeholder="검색할 단어" aria-label="단어 검색"></div>
-          <p class="note" id="ng-note" hidden>함께 붙어 나오는 연속어를 빈도 × PMI 점수로 추천합니다. 고르면 붙여 쓴 단어가 수정할 단어로 들어갑니다.</p>
-          <div class="word-table-wrap short"><table class="word-table" id="w-table"></table></div>
-        </section>
-        <div class="edit-bottom">
-          <section class="card change-box">
-            <div class="box-head"><h3>단어 변경</h3><span class="note cyan">※ 정확한 일치, 대소문자 구분</span></div>
-            <div><label class="chk"><input type="radio" name="mode" value="change" checked> 변경</label><label class="chk"><input type="radio" name="mode" value="remove"> 제거</label></div>
-            <div class="in-row"><input id="before" placeholder="변경할 단어를 위에서 선택하거나 입력하세요. (쉼표로 여러 개)"><button class="btn violet sq" id="add-sel" title="위 표에서 체크한 단어 넣기">+</button></div>
-            <div class="arrow">↓</div>
-            <input id="after" placeholder="수정할 단어를 입력하세요.">
-            <button class="btn cyan sq go" id="push" title="수정내역에 추가">»</button>
-          </section>
-          <section class="card log-box">
-            <div class="box-head"><h3>수정내역</h3></div>
-            <div class="tools spread"><button class="btn light-violet sm" id="dict-btn">📖 사용자 사전</button><button class="btn sm" id="del-sel">🗑 삭제</button></div>
-            <div class="word-table-wrap short"><table class="word-table" id="log"></table></div>
-          </section>
+      <section class="cw_right">
+        <div class="cw_anal"><h3>분석 결과</h3>
+          <div class="pop_tab"><button data-w="tf" class="on">TF</button><button data-w="ngram">N-gram</button></div>
+          <div class="table_box"><div class="pop_cont_top"><span><b id="w_count">-</b> 건 검색 / 총 <span id="w_total">-</span> 건</span>
+            <div class="search_input"><span class="tooltip right" id="ai_tip" hidden><i class="fas fa-question-circle"></i><span>AI를 기반으로 단어가 연속해서 나타날 확률을 계산하여 정제할 단어를 추천합니다.
+              <em>acrawl 은 함께 나오는 빈도 × PMI(점별 상호정보량) 점수로 추천합니다.</em></span></span>
+              <select id="ng_sel" hidden aria-label="N-gram 종류">${NGRAM.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select>
+              <input type="text" id="wq" placeholder="검색할 단어" aria-label="단어 검색"><a id="wgo" title="검색"><i class="fas fa-search fa-lg"></i></a></div></div>
+            <div class="cw_scroll w_scroll"><table class="clean_table"><thead id="w_head"></thead><tbody id="w_body"></tbody></table></div></div></div>
+        <div class="refine_box_wrap">
+          <div class="refine_box"><div class="refine_tit"><h4>단어 변경</h4><span class="guide">※ 정확한일치, 대소문자 구분</span></div>
+            <ul class="boxcont_radio cw_mode"><li><input type="radio" name="mode" id="tab_change" value="change" checked><label for="tab_change">변경</label></li>
+              <li><input type="radio" name="mode" id="tab_remove" value="remove"><label for="tab_remove">제거</label></li></ul>
+            <div class="before_list" id="before_list"></div>
+            <div data-mode="change"><div class="cw_arrow"><i class="fas fa-long-arrow-alt-down"></i></div>
+              <input type="text" id="after" placeholder="수정할 단어를 입력하세요." aria-label="수정할 단어"></div>
+            <p class="check_wrap" data-mode="remove" hidden><input type="checkbox" id="remove_doc"><label for="remove_doc">변경할 단어를 포함한 데이터 제거</label>
+              <span class="tooltip"><i class="fas fa-question-circle"></i><span>'변경할 단어를 포함한 데이터 제거'를 체크하면 입력한 단어를 포함하는 문서를 원문에서 모두 제거합니다.<br>
+                ※ 단어만 삭제하기를 원하는 경우 필히 체크 해제 ※</span></span></p>
+          </div>
+          <button class="btn mint cw_push" id="push" title="수정내역에 추가"><i class="fas fa-angle-double-right"></i></button>
+          <div class="refine_box"><div class="refine_tit"><h4>수정내역</h4></div>
+            <div class="cw_tools"><button class="btn lavender" id="dict_btn"><i class="fas fa-book-open"></i> 사용자 사전</button>
+              <button class="btn_delete" id="del_log"><i class="fas fa-trash-alt"></i> 삭제</button></div>
+            <div class="cw_scroll log_scroll"><table class="tbl01 log_table"><thead><tr><th><input type="checkbox" id="log_all" aria-label="전체 선택"></th><th>정제 전</th><th>정제 후</th></tr></thead>
+              <tbody id="log_body"></tbody></table></div>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
-    <div class="actions"><button class="btn gray-round" id="save-new">+ 신규버전 생성</button><button class="btn cyan round" id="save-apply">✓ 기존버전 적용</button></div>`;
+    <div class="cw_foot"><button class="btn grey round" id="save_new"><i class="fas fa-plus"></i> 신규버전 생성</button>
+      <button class="btn mint round" id="save_apply"><i class="fas fa-check"></i> 기존버전 적용</button></div>
+  </div>`;
 
-  /* 원문/정제 */
-  let docTab = "tok", docPage = 1;
-  const loadDocs = async () => {
-    const q = $("#doc-q", main).value.trim();
-    const d = await api(`/api/datasets/${params.ds}/docs?page=${docPage}&size=30&q=${encodeURIComponent(q)}${docTab === "tok" ? `&v=${params.v}` : ""}`);
-    $("#doc-count", main).textContent = `${q ? d.total.toLocaleString() + "건 검색 / " : ""}총 ${(q ? ver.count : d.total).toLocaleString()}건`;
-    $("#doc-list", main).innerHTML = d.rows.map((r) => `<div class="doc"><b>${r.no}</b><p>${docTab === "tok" ? esc(r.tokens) : `<strong>${esc(r.title)}</strong> ${esc(r.content)}`}</p></div>`).join("") || `<p class="empty">없음</p>`;
-    pager($("#doc-pager", main), docPage, Math.ceil(d.total / 30), (p) => { docPage = p; loadDocs(); });
+  /* 원문/정제: 스크롤하면 100건씩 더 불러온다 */
+  let docTab = "tok", docPage = 0, docDone = false, docBusy = false;
+  const loadDocs = async (reset) => {
+    if (reset) { docPage = 0; docDone = false; $("#doc_body", main).innerHTML = ""; }
+    if (docDone || docBusy) return;
+    docBusy = true;
+    const q = $("#dq", main).value.trim();
+    const d = await api(`/api/datasets/${meta.id}/docs?page=${docPage + 1}&size=${DOC_PAGE}&q=${encodeURIComponent(q)}${docTab === "tok" ? `&v=${ver.v}` : ""}`);
+    docPage += 1;
+    docDone = docPage * DOC_PAGE >= d.total;
+    $("#d_count", main).textContent = q ? d.total.toLocaleString() : "-";
+    $("#d_total", main).textContent = (docTab === "tok" ? ver.count : meta.count).toLocaleString();
+    $("#doc_body", main).insertAdjacentHTML("beforeend", d.rows.map((r) => `<tr><td class="no">${r.no}</td>
+      <td>${docTab === "tok" ? esc(r.tokens) || '<span class="faint">-</span>' : `${r.title ? `<b>${esc(r.title)}</b> ` : ""}${esc(r.content)}`}</td></tr>`).join(""));
+    docBusy = false;
   };
-  $$("#doc-tabs button", main).forEach((b) => (b.onclick = () => { docTab = b.dataset.t; docPage = 1; $$("#doc-tabs button", main).forEach((x) => x.classList.toggle("on", x === b)); loadDocs(); }));
-  $("#doc-q", main).addEventListener("keydown", (e) => { if (e.key === "Enter") { docPage = 1; loadDocs(); } });
+  new IntersectionObserver((es) => es[0].isIntersecting && loadDocs(false), { root: $("#doc_scroll", main) }).observe($("#doc_more", main));
+  $$("[data-doc]", main).forEach((b) => (b.onclick = () => {
+    docTab = b.dataset.doc;
+    $$("[data-doc]", main).forEach((x) => x.classList.toggle("on", x === b));
+    loadDocs(true);
+  }));
+  $("#dgo", main).onclick = () => loadDocs(true);
+  $("#dq", main).addEventListener("keydown", (e) => e.key === "Enter" && loadDocs(true));
 
-  /* TF / N-gram */
-  let wTab = "tf", wRows = [], wCols = [];
+  /* 분석 결과: TF / N-gram */
+  let wTab = "tf", wRows = [];  // [{before, after, tf}]
   const loadWords = async () => {
-    const ng = $("#ng-sel", main).value;
-    $("#ng-sel", main).hidden = $("#ng-note", main).hidden = wTab !== "ngram";
-    let t;
-    if (wTab === "tf") t = (await api(`${base}/tables?kinds=freq`)).freq;
-    else if (ng === "auto") t = await api(`${base}/suggest?n=2&top=300`);
-    else t = (await api(`${base}/tables?kinds=ngram&n=${ng}`)).ngram;
-    wCols = t.columns; wRows = t.rows;
+    const ng = $("#ng_sel", main).value;
+    $("#ng_sel", main).hidden = $("#ai_tip", main).hidden = wTab !== "ngram";
+    if (wTab === "tf") {
+      const t = (await api(`${base}/tables?kinds=freq`)).freq;
+      wRows = t.rows.map((r) => ({ before: r[0], tf: r[1] }));
+    } else if (ng === "ai-auto") {
+      const t = await api(`${base}/suggest?n=2&top=500`);
+      const c = (k) => t.columns.indexOf(k);
+      wRows = t.rows.map((r) => ({ before: r[c("ngram")], after: r[c("suggest")], tf: r[c("freq")] }));
+    } else {
+      const t = (await api(`${base}/tables?kinds=ngram&n=${ng}`)).ngram;
+      const words = t.columns.filter((k) => /^word/.test(k) || k === "ngram"), f = t.columns.indexOf("freq");
+      wRows = t.rows.map((r) => { const b = words.map((k) => r[t.columns.indexOf(k)]).join(" "); return { before: b, after: b.replace(/ /g, ""), tf: r[f] }; });
+    }
     drawWords();
   };
   const drawWords = () => {
-    const q = $("#w-q", main).value.trim();
-    const rows = (q ? wRows.filter((r) => String(r[0]).includes(q)) : wRows).slice(0, 2000);
-    $("#w-count", main).textContent = `${q ? rows.length.toLocaleString() + "건 검색 / " : ""}총 ${wRows.length.toLocaleString()}건`;
-    const head = { word: "단어", ngram: "단어", freq: "빈도", score: "점수", suggest: "추천어" };
-    const show = wCols.filter((c) => c in head);
-    $("#w-table", main).innerHTML = `<thead><tr><th class="ck">선택</th><th>번호</th>${show.map((c) => `<th>${head[c]}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map((r, i) => `<tr data-w="${esc(r[0])}" data-s="${esc(r[wCols.indexOf("suggest")] ?? "")}"><td class="ck"><input type="checkbox" aria-label="${esc(r[0])} 선택"></td><td class="num">${i + 1}</td>
-        ${show.map((c) => { const v = r[wCols.indexOf(c)]; return `<td class="${c === "word" || c === "ngram" ? "w pick" : c === "suggest" ? "w" : "num"}">${typeof v === "number" ? fmt(v) : esc(v)}</td>`; }).join("")}</tr>`).join("")
-        || `<tr><td colspan="6" class="empty">없음</td></tr>`}</tbody>`;
+    const q = $("#wq", main).value.trim(), rows = q ? wRows.filter((r) => r.before.includes(q)) : wRows;
+    $("#w_count", main).textContent = q ? rows.length.toLocaleString() : "-";
+    $("#w_total", main).textContent = wRows.length.toLocaleString();
+    $("#w_head", main).innerHTML = wTab === "tf" ? "<tr><th>선택</th><th>번호</th><th>단어</th><th>빈도</th></tr>"
+      : "<tr><th>선택</th><th>번호</th><th>정제 전</th><th>정제 후</th><th>TF</th></tr>";
+    const picked = new Set(befores());
+    $("#w_body", main).innerHTML = rows.slice(0, 5000).map((r, i) => `<tr><td><input type="checkbox" data-b="${esc(r.before)}" data-a="${esc(r.after || "")}" ${picked.has(r.before) ? "checked" : ""} aria-label="${esc(r.before)} 선택"></td>
+      <td>${i + 1}</td><td>${esc(r.before)}</td>${wTab === "tf" ? "" : `<td>${esc(r.after)}</td>`}<td>${r.tf}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="no_list">결과가 없습니다.</td></tr>`;
   };
-  $$("#w-tabs button", main).forEach((b) => (b.onclick = () => { wTab = b.dataset.t; $$("#w-tabs button", main).forEach((x) => x.classList.toggle("on", x === b)); loadWords(); }));
-  $("#ng-sel", main).onchange = loadWords;
-  $("#w-q", main).addEventListener("input", drawWords);
-  $("#w-table", main).addEventListener("click", (e) => {
-    const td = e.target.closest("td.pick");
-    if (!td) return;
-    const tr = td.parentElement;
-    $("#before", main).value = tr.dataset.w;
-    if (tr.dataset.s || wTab === "ngram") $("#after", main).value = tr.dataset.s || tr.dataset.w.replace(/ /g, "");
-  });
+  $$("[data-w]", main).forEach((b) => (b.onclick = () => {
+    wTab = b.dataset.w;
+    $$("[data-w]", main).forEach((x) => x.classList.toggle("on", x === b));
+    loadWords();
+  }));
+  $("#ng_sel", main).onchange = loadWords;
+  $("#wgo", main).onclick = drawWords;
+  $("#wq", main).addEventListener("keydown", (e) => e.key === "Enter" && drawWords());
 
-  /* 단어 변경 → 수정내역 */
-  const sync = () => { $("#after", main).disabled = $("[name=mode]:checked", main).value === "remove"; };
-  $$("[name=mode]", main).forEach((r) => (r.onchange = sync));
-  $("#add-sel", main).onclick = () => {
-    const sel = $$("#w-table tbody tr", main).filter((tr) => $("input", tr)?.checked).map((tr) => tr.dataset.w);
-    if (!sel.length) return toast("위 표에서 단어를 체크하세요", true);
-    $("#before", main).value = sel.join(", ");
+  /* 단어 변경: 표에서 체크한 단어는 변경할 단어 행으로 들어간다 */
+  const beforeRow = (value = "", first = false) => `<div class="keyw_area"><input type="text" name="keyword_before" value="${esc(value)}"
+    placeholder="변경할 단어를 위에서 선택하거나 입력하세요." aria-label="변경할 단어">${first
+      ? `<button type="button" class="btn m_violet" data-addb title="키워드추가"><i class="fas fa-plus"></i></button>`
+      : `<button type="button" class="btn m_grey" data-delb title="키워드삭제"><i class="fas fa-minus"></i></button>`}</div>`;
+  const befores = () => $$("input[name=keyword_before]", main).map((i) => i.value.trim()).filter(Boolean);
+  const resetBefores = () => { $("#before_list", main).innerHTML = beforeRow("", true); };
+  resetBefores();
+  const addBefore = (word) => {
+    const empty = $$("input[name=keyword_before]", main).find((i) => !i.value.trim());
+    if (empty) empty.value = word;
+    else $("#before_list", main).insertAdjacentHTML("beforeend", beforeRow(word));
   };
+  $("#before_list", main).addEventListener("click", (e) => {
+    if (e.target.closest("[data-addb]")) $("#before_list", main).insertAdjacentHTML("beforeend", beforeRow());
+    if (e.target.closest("[data-delb]")) e.target.closest(".keyw_area").remove();
+  });
+  $("#w_body", main).addEventListener("change", (e) => {
+    const b = e.target.dataset.b;
+    if (b === undefined) return;
+    if (e.target.checked) {
+      addBefore(b);
+      if (e.target.dataset.a && !$("#after", main).value.trim()) $("#after", main).value = e.target.dataset.a;
+    } else {
+      const input = $$("input[name=keyword_before]", main).find((i) => i.value.trim() === b);
+      if (input) { if (input.closest(".keyw_area").querySelector("[data-addb]")) input.value = ""; else input.closest(".keyw_area").remove(); }
+    }
+  });
+  const mode = () => $("input[name=mode]:checked", main).value;
+  $$("input[name=mode]", main).forEach((r) => (r.onchange = () => $$("[data-mode]", main).forEach((el) => (el.hidden = el.dataset.mode !== mode()))));
+
+  /* 수정내역 */
+  let log = (ver.changes || []).map((c) => ({ before: c.before, after: c.after || "", drop: !!c.drop, saved: true }));
   const drawLog = () => {
-    $("#log", main).innerHTML = `<thead><tr><th class="ck"><input type="checkbox" id="log-all" aria-label="전체 선택"></th><th>정제 전</th><th>정제 후</th></tr></thead>
-      <tbody>${changes.map((c, i) => `<tr><td class="ck"><input type="checkbox" data-i="${i}" aria-label="${esc(c[0])} 선택"></td><td>${esc(c[0])}</td><td>${c[1] ? esc(c[1]) : '<span class="note">(제거)</span>'}</td></tr>`).join("")
-        || `<tr><td colspan="3" class="empty">바꿀 단어를 추가하세요</td></tr>`}</tbody>`;
-    $("#log-all", main).onchange = (e) => $$("#log tbody input", main).forEach((b) => (b.checked = e.target.checked));
+    $("#log_body", main).innerHTML = log.map((c, i) => `<tr class="${c.saved ? "saved" : ""}"><td><input type="checkbox" data-i="${i}" aria-label="${esc(c.before)} 선택"></td>
+      <td>${esc(c.before)}</td><td>${c.drop ? '<span class="faint">(데이터 제거)</span>' : c.after ? esc(c.after) : '<span class="faint">(단어 제거)</span>'}</td></tr>`).join("");
+    $("#log_all", main).checked = false;
   };
-  const addPairs = (pairs) => {
-    const map = new Map(changes);
-    pairs.forEach(([b, a]) => b && b !== a && map.set(b, a));
-    changes = [...map];
+  const addLog = (entries) => {
+    for (const e of entries) {
+      log = log.filter((x) => x.saved || x.before !== e.before);
+      log.push(e);
+    }
     drawLog();
   };
   $("#push", main).onclick = () => {
-    const remove = $("[name=mode]:checked", main).value === "remove";
-    const befores = $("#before", main).value.split(",").map((w) => w.trim()).filter(Boolean);
-    const after = remove ? "" : $("#after", main).value.trim();
-    if (!befores.length) return toast("변경할 단어를 입력하세요", true);
-    if (!remove && !after) return toast("수정할 단어를 입력하세요 (지우려면 '제거')", true);
-    addPairs(befores.map((b) => [b, after]));
-    $("#before", main).value = $("#after", main).value = "";
+    const words = befores();
+    if (!words.length) return ui.alert("변경할 단어를 입력해주세요.");
+    if (mode() === "change") {
+      const after = $("#after", main).value.trim();
+      if (!after) return ui.alert("수정할 단어를 입력해주세요.");
+      addLog(words.filter((w) => w !== after).map((w) => ({ before: w, after, drop: false })));
+    } else {
+      const drop = $("#remove_doc", main).checked;
+      addLog(words.map((w) => ({ before: w, after: "", drop })));
+    }
+    resetBefores();
+    $("#after", main).value = "";
+    $$("#w_body input:checked", main).forEach((b) => (b.checked = false));
   };
-  $("#del-sel", main).onclick = () => {
-    const drop = new Set($$("#log tbody input:checked", main).map((b) => +b.dataset.i));
-    changes = changes.filter((_, i) => !drop.has(i));
+  $("#log_all", main).onchange = (e) => $$("#log_body input", main).forEach((b) => (b.checked = e.target.checked));
+  $("#del_log", main).onclick = () => {
+    const out = new Set($$("#log_body input:checked", main).map((b) => +b.dataset.i));
+    if (!out.size) return ui.alert("삭제할 수정내역을 선택해주세요.");
+    log = log.filter((_, i) => !out.has(i));
     drawLog();
   };
-  $("#dict-btn", main).onclick = () => dictModal(changes, addPairs);
+  $("#dict_btn", main).onclick = () => dictPopup(log.filter((c) => !c.saved), addLog);
 
   /* 저장 */
-  const save = (mode, btn) => {
-    if (!changes.length) return toast("수정내역이 비어 있습니다", true);
-    if (mode === "apply" && !confirm(`정제 버전 ${ver.v}에 바로 적용합니다. 되돌릴 수 없습니다.\n(새 버전으로 남기려면 [신규버전 생성])`)) return;
-    withBusy(btn, async () => {
-      const r = await api(`${base}/edit`, { json: { changes, mode } });
-      const n = r.changes.slice(-changes.length).reduce((s, c) => s + (c.count || 0), 0);
-      toast(`${mode === "apply" ? `버전 ${r.v}에 적용` : `새 버전 ${r.v} 생성`} · ${n.toLocaleString()}곳을 바꿨습니다`);
-      go("cleans", { ds: params.ds, v: r.v });
-    });
+  const save = async (how) => {
+    const fresh = log.filter((c) => !c.saved);
+    if (!fresh.length) return ui.alert("수정내역이 없습니다.");
+    if (how === "apply" && !(await ui.confirm("수정내역을 기존 버전에 적용하시겠습니까?\n변경 내용을 적용한 후에는 수정 전으로 되돌릴 수 없습니다."))) return;
+    const body = { changes: fresh.filter((c) => !c.drop).map((c) => [c.before, c.after]), drop: fresh.filter((c) => c.drop).map((c) => c.before), mode: how };
+    try {
+      const r = await api(`${base}/edit`, { json: body });
+      await ui.alert(how === "apply" ? "기존버전에 적용되었습니다." : "신규버전이 생성되었습니다.");
+      refreshOpener();
+      location.hash = `#/edit?ds=${meta.id}&v=${r.v}`;
+    } catch (e) {
+      ui.alert(e.message);
+    }
   };
-  $("#save-new", main).onclick = (e) => save("new", e.currentTarget);
-  $("#save-apply", main).onclick = (e) => save("apply", e.currentTarget);
+  $("#save_new", main).onclick = () => save("new");
+  $("#save_apply", main).onclick = () => save("apply");
 
-  sync(); drawLog(); loadDocs(); loadWords();
+  drawLog();
+  loadDocs(true);
+  loadWords();
 }
 
-async function dictModal(changes, addPairs) {
-  const groups = await api("/api/dict");
-  const { body, close } = openModal("사용자 사전", `
-    <div class="two-col">
-      <div><h4 class="sub-title">불러오기</h4><p class="note">그룹의 사용 중인 단어를 수정내역에 넣습니다.</p>
-        <select id="g-load">${groups.map((g) => `<option>${esc(g.name)}</option>`).join("") || "<option value=''>(그룹 없음)</option>"}</select>
-        <button class="btn violet" id="do-load">불러오기</button></div>
-      <div><h4 class="sub-title">등록하기</h4><p class="note">지금 수정내역 ${changes.length}개를 그룹에 저장합니다. 다음 전처리부터 [사용자 사전]으로 쓸 수 있습니다.</p>
-        <input id="g-save" list="g-list" placeholder="그룹 이름 (없으면 새로 만듦)"><datalist id="g-list">${groups.map((g) => `<option>${esc(g.name)}</option>`).join("")}</datalist>
-        <button class="btn cyan" id="do-save">등록하기</button></div>
-    </div>`);
-  $("#do-load", body).onclick = () => withBusy($("#do-load", body), async () => {
-    const name = $("#g-load", body).value;
-    if (!name) return toast("불러올 그룹이 없습니다", true);
-    const rows = (await api(`/api/dict/${encodeURIComponent(name)}`)).filter((r) => r.use);
-    addPairs(rows.map((r) => [r.before, r.after]));
-    toast(`${rows.length}개를 불러왔습니다`);
-    close();
-  });
-  $("#do-save", body).onclick = () => withBusy($("#do-save", body), async () => {
-    const name = $("#g-save", body).value.trim();
-    if (!name) return toast("그룹 이름을 입력하세요", true);
-    if (!changes.length) return toast("수정내역이 비어 있습니다", true);
-    const r = await api(`/api/dict/${encodeURIComponent(name)}/words`, { json: { words: changes } });
-    toast(`'${name}'에 ${r.added}개를 등록했습니다`);
-    close();
-  });
+// 사용자 사전: 불러오기(그룹의 사용 단어를 수정내역에) | 등록하기(새 사전으로 저장)
+async function dictPopup(fresh, addLog) {
+  const groups = await api("/api/dict").catch(() => []);
+  const l = layer({ title: "사용자 사전", buttons: [{ label: "취소", cls: "grey" }, { label: "적용", cls: "violet", value: "ok" }], html: `
+    <div class="tab02"><a data-t="load" class="on">불러오기</a><a data-t="create">등록하기</a></div>
+    <div class="selc_area" data-p="load"><select id="dict_sel" aria-label="사전 선택">${groups.map((g) => `<option value="${esc(g.name)}">${esc(g.name)} (${g.used}/${g.count})</option>`).join("")
+      || '<option value="">등록된 사전이 없습니다.</option>'}</select></div>
+    <div class="selc_area" data-p="create" hidden><span class="faint">※ [데이터 제거]의 경우 사용자 사전에 등록되지 않습니다.</span>
+      <input type="text" id="dict_name" placeholder="새 사전명을 입력해주세요" aria-label="새 사전명"></div>` });
+  let tab = "load";
+  $$(".tab02 a", l.body).forEach((a) => (a.onclick = () => {
+    tab = a.dataset.t;
+    $$(".tab02 a", l.body).forEach((x) => x.classList.toggle("on", x === a));
+    $$("[data-p]", l.body).forEach((p) => (p.hidden = p.dataset.p !== tab));
+  }));
+  const ok = $(".pop_foot .violet", l.el);
+  ok.onclick = async () => {
+    try {
+      if (tab === "load") {
+        const name = $("#dict_sel", l.body).value;
+        if (!name) return ui.alert("불러올 사전이 없습니다.");
+        const rows = (await api(`/api/dict/${encodeURIComponent(name)}`)).filter((r) => r.use);
+        addLog(rows.map((r) => ({ before: r.before, after: r.after || "", drop: false })));
+      } else {
+        const name = $("#dict_name", l.body).value.trim();
+        const words = fresh.filter((c) => !c.drop).map((c) => [c.before, c.after]);
+        if (!name) return ui.alert("새 사전명을 입력해주세요.");
+        if (!words.length) return ui.alert("등록할 수정내역이 없습니다.");
+        await api("/api/dict", { json: { name } });
+        await api(`/api/dict/${encodeURIComponent(name)}/words`, { json: { words } });
+        await ui.alert(`'${name}' 사전에 ${words.length}개 단어를 등록했습니다.`);
+      }
+      l.close();
+    } catch (e) {
+      ui.alert(e.message);
+    }
+  };
 }

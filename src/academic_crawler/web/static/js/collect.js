@@ -112,7 +112,7 @@ function portalPane() {
     <section class="boxcont tline"><h5>수집 단어</h5><div class="boxcont_body">
       <div class="kw_line"><div class="keyword_input">${keywordRow(true, "수집할 단어를 입력하세요.")}</div>
         <span class="tipbtn"><button type="button" class="btn grey">연산자<i class="fas fa-angle-down"></i></button><span class="tip">${OPERATOR_TIP}</span></span></div>
-      <span class="guide"><b>단어추가</b>를 사용하면 여러 단어를 <b>수집리스트</b> 하나로 한번에 수집할 수 있습니다. <em>(동일한 수집조건, 문서마다 수집 단어를 기록)</em></span></div></section>
+      <span class="guide"><b>단어추가</b>를 사용하면 여러개의 <b>수집리스트</b>를 한번에 생성할 수 있습니다. <em>(동일한 수집조건, 다른 수집 단어의 리스트로 생성)</em></span></div></section>
     <section class="boxcont"><h5>수집단위</h5><div class="boxcont_body">
       <span class="seg_t"><input type="radio" id="unit_n" name="use_unit" value="N" checked><label for="unit_n">사용안함</label><input type="radio" id="unit_y" name="use_unit" value="Y"><label for="unit_y">사용</label></span>
       <span class="unit_kind" hidden><span class="boxcont_radio">${[["Y", "년"], ["M", "월"], ["W", "주"], ["D", "일"]].map(([v, t], i) =>
