@@ -158,9 +158,9 @@ const NET = {
   cluster: { title: "클러스터링", desc: "네트워크 내의 소규모 그룹을 파악하기 위한 계층적 군집 분석(Hierarchical clustering)방식 입니다. 각 노드가 다른 노드들과 맺는 관계의 패턴을 계산하여 유사한 관계패턴을 갖는 노드들이 동일한 군집으로 분류됩니다." },
 };
 const METHODS = [["louvain", "루베인(Louvain)"], ["leiden", "레이든(Leiden)"], ["girvan_newman", "Girvan-Newman"], ["cnm", "Clauset-Newman-Moore"]];
-const NET_HEAD = { metric: "Network Measures", value: "Value", word: "단어", degree: "연결 중심성", weighted_degree: "가중 연결 중심성", closeness: "근접 중심성",
-  betweenness: "매개 중심성", eigenvector: "아이겐벡터 중심성", pagerank: "페이지 랭크", clustering: "클러스터링 계수", block: "군집", cluster: "군집",
-  path_no: "경로", path: "경로", steps: "길이", source: "시작", target: "도착" };
+const NET_HEAD = { metric: "Network Measures", value: "Value", word: "단어", degree: "연결 중심성", closeness: "근접 중심성", betweenness: "매개 중심성",
+  eigenvector: "아이겐벡터 중심성", pagerank: "페이지 랭크", clustering: "클러스터링 계수" };
+const NET_TAB_NAME = { attr: "전체 네트워크", centrality: "중심성", ego_attr: "에고네트워크 속성", ego_centrality: "에고네트워크 중심성" };
 export const CLUSTER_COLORS = ["#a47dd3", "#b7ddf5", "#bfead0", "#e2ea97", "#f9d5d2", "#ffbbe1", "#ffb3a3", "#daccf5", "#eec599", "#ab8d7e", "#95a3aa", "#db6a79", "#f09a5a", "#f3de77", "#73ae96", "#8589e0"];
 const goMode1 = () => { location.hash = `#/console?ds=${ctx.ds}&v=${ctx.v}&m=matrix&s=mode1`; };
 
@@ -204,64 +204,113 @@ async function netPage(sub, left, right, saved) {
     if (sub === "shortest" && p.source === p.target) return ui.alert("시작단어와 도착단어를 다르게 선택해주세요.");
     saveState({ params: p });
     res.loading("데이터를 불러오고 있습니다.");
-    // CONCOR·클러스터링 시각화는 노드 크기를 매개중심성으로도 그리므로 중심성도 함께 받는다
-    const kinds = sub === "concor" || sub === "cluster" ? `${sub},centrality` : sub;
+    // 시각화는 노드 크기를 매개중심성으로도 그리므로 중심성도 함께 받는다
+    const kinds = sub === "centrality" ? sub : `${sub},centrality`;
     const q = { kinds, words: words.join(","), method: p.method, blocks: p.blocks, ego: p.ego, source: p.source, target: p.target };
     let r;
     try { r = await api(`${base()}/network?${new URLSearchParams(q)}`); } catch (e) { return res.empty(e.message); }
     const freq = Object.fromEntries((t?.rows || []).map((x) => [String(x[0]), +x[1]]));
-    res.show((tab, body) => showNet(sub, tab, body, r, p, freq));
+    res.show((tab, body) => showNet(sub, tab, body, r, p, freq, saved));
   };
   $("#apply", left)?.addEventListener("click", run);
   if (words.length && saved.params) await run();
 }
 
-function graphOf(r) { return C.matrixGraph(r.matrix); }
-const clusterSet = { colors: [...CLUSTER_COLORS], edgeColor: "#BBBBBB", fontSize: 14, sizeBy: "freq" };
-function showNet(sub, tab, body, r, p, freq = {}) {
-  const show = (t, name) => { const v = tableView({ columns: t.columns.map((c) => NET_HEAD[c] || c), rows: t.rows }, { name }); body.innerHTML = v.html; v.bind(body); };
+// 시각화: TEXTOM 그림·설정 (서버 좌표, 노드 크기 = 빈도 또는 매개중심성)
+function graphOf(r, freq) {
+  const g = C.matrixGraph(r.matrix), c = r.centrality;
+  const between = c ? Object.fromEntries(c.rows.map((x) => [String(x[c.columns.indexOf("word")]), +x[c.columns.indexOf("betweenness")]])) : {};
+  const xy = Object.fromEntries((r.layout?.rows || []).map((x) => [String(x[0]), [+x[1], +x[2]]]));
+  return { links: g.links, nodes: g.nodes.map((n) => ({ name: n.name, value: freq[n.name] ?? n.value, between: between[n.name] ?? 0, x: xy[n.name]?.[0] ?? 0, y: xy[n.name]?.[1] ?? 0 })) };
+}
+const VIZ_DEF = {
+  attr: { nodeColor: "#35a299", sizeBy: "value", edgeColor: "#BBBBBB", fontColor: "#000000", fontSize: 14 },
+  shortest: { startColor: "#319f96", endColor: "#5b4a71", alterColor: "#9de8ed", sizeBy: "value", edgeColor: "#BBBBBB", pathColor: "#496976", fontColor: "#000000", fontSize: 14 },
+  sankey: { startColor: "#319f96", endColor: "#5b4a71", alterColor: "#9de8ed", edgeColor: "#BBBBBB", fontColor: "#000000", fontSize: 14 },
+  group: { groupColors: [...CLUSTER_COLORS], sizeBy: "value", edgeColor: "#BBBBBB", fontColor: "#000000", fontSize: 14 },
+  ego: { egoColor: "#000000", tiers: ["#463759", "#3a9890", "#a4eaef"], sizeBy: "value", egoFont: 14, tierFonts: [14, 14, 14] },
+};
+const EGO_SETS = [["#463759", "#3a9890", "#a4eaef"], ["#dc3eaa", "#77a2e7", "#a4a7ab"], ["#f75d45", "#fab725", "#a4a7ab"], ["#333333", "#808080", "#aeb1b5"]];
+const color = (k, v, i = "") => `<input type="color" data-k="${k}" ${i !== "" ? `data-i="${i}"` : ""} value="${v}" aria-label="색상">`;
+const sel = (k, v, items, i = "") => `<select data-k="${k}" ${i !== "" ? `data-i="${i}"` : ""}>${items.map(([x, t]) => `<option value="${x}" ${String(x) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+const FONT_SIZES = [[14, 14], [18, 18], [22, 22]];
+const SIZE_BY = [["value", "빈도 기준"], ["between", "매개중심성 기준"]];
+function vizSettings(kind, st, groups = []) {
+  const font = (label = "크기") => `<span class="sub_opt">색상 ${color("fontColor", st.fontColor)}</span><span class="sub_opt">${label} ${sel("fontSize", st.fontSize, FONT_SIZES)}</span>`;
+  const rows = {
+    attr: () => [["노드 설정", `<span class="sub_opt">색상 ${color("nodeColor", st.nodeColor)}</span><span class="sub_opt">크기 ${sel("sizeBy", st.sizeBy, SIZE_BY)}</span>`],
+      ["엣지 설정", `<span class="sub_opt">색상 ${color("edgeColor", st.edgeColor)}</span>`], ["글자 설정", font()]],
+    shortest: () => [["노드 설정", `<span class="sub_opt">시작 ${color("startColor", st.startColor)}</span><span class="sub_opt">도착 ${color("endColor", st.endColor)}</span>
+        <span class="sub_opt">경로 ${color("alterColor", st.alterColor)}</span><span class="sub_opt">크기 ${sel("sizeBy", st.sizeBy, SIZE_BY)}</span>`],
+      ["엣지 설정", `<span class="sub_opt">기본 ${color("edgeColor", st.edgeColor)}</span><span class="sub_opt">최단경로 ${color("pathColor", st.pathColor)}</span>`], ["글자 설정", font()]],
+    sankey: () => [["노드 설정", `<span class="sub_opt">시작 ${color("startColor", st.startColor)}</span><span class="sub_opt">도착 ${color("endColor", st.endColor)}</span><span class="sub_opt">타자 ${color("alterColor", st.alterColor)}</span>`],
+      ["엣지 설정", `<span class="sub_opt">색상 ${color("edgeColor", st.edgeColor)}</span>`], ["글자 설정", font("글자 크기")]],
+    group: () => [["노드 설정", `${groups.map((k, i) => `<span class="sub_opt">군집${k} ${color("groupColors", st.groupColors[i], i)}</span>`).join("")}<span class="sub_opt">크기 ${sel("sizeBy", st.sizeBy, SIZE_BY)}</span>`],
+      ["엣지 설정", `<span class="sub_opt">색상 ${color("edgeColor", st.edgeColor)}</span>`], ["글자 설정", font("글자 크기")]],
+    ego: () => [["노드 설정", `<span class="sub_opt">에고노드 ${color("egoColor", st.egoColor)}</span><span class="sub_opt">타자노드 ${["상", "중", "하"].map((t, i) => `${t} ${color("tiers", st.tiers[i], i)}`).join(" ")}</span>
+        <span class="presets">${EGO_SETS.map((set, i) => `<button type="button" data-preset="${i}" title="색 조합 ${i + 1}">${set.map((c) => `<i style="background:${c}"></i>`).join("")}</button>`).join("")}</span>
+        <span class="sub_opt">크기 ${sel("sizeBy", st.sizeBy, [...SIZE_BY, ["", "선택안함"]])}</span>`],
+      ["글자 설정", `<span class="sub_opt">에고노드 ${sel("egoFont", st.egoFont, FONT_SIZES)}</span><span class="sub_opt">타자노드 ${["상", "중", "하"].map((t, i) => `${t} ${sel("tierFonts", st.tierFonts[i], FONT_SIZES, i)}`).join(" ")}</span>`]],
+  }[kind]();
+  return `<div class="viz_set"><h4>시각화 설정 <button class="btn_icon" data-vreset title="재설정"><i class="fas fa-redo"></i></button></h4>${rows.map(([l, h]) => optRow(l, h)).join("")}</div>`;
+}
+// 차트 + 설정을 그리고 설정을 바꾸면 다시 그린다. 설정은 분석 상태 viz[slot] 에 남긴다.
+function vizView(body, kind, slot, saved, option, name, groups) {
+  const st = structuredClone({ ...VIZ_DEF[kind], ...(saved.viz?.[slot] || {}) });
+  const draw = () => {
+    chartView(body, option(st), name, vizSettings(kind, st, groups));
+  };
+  const save = () => saveState({ viz: { ...(saved.viz || {}), [slot]: st } });
+  body.onchange = (e) => {
+    const k = e.target.dataset.k;
+    if (!k) return;
+    const v = ["fontSize", "egoFont"].includes(k) ? +e.target.value : e.target.value;
+    if (e.target.dataset.i !== undefined) st[k][+e.target.dataset.i] = k === "tierFonts" ? +v : v; else st[k] = v;
+    saved.viz = { ...(saved.viz || {}), [slot]: st };
+    save(); draw();
+  };
+  body.onclick = (e) => {
+    if (e.target.closest("[data-vreset]")) { Object.assign(st, structuredClone(VIZ_DEF[kind])); save(); draw(); }
+    const pre = e.target.closest("[data-preset]");
+    if (pre) { st.tiers = [...EGO_SETS[+pre.dataset.preset]]; save(); draw(); }
+  };
+  draw();
+}
+
+function showNet(sub, tab, body, r, p, freq = {}, saved = {}) {
+  const show = (t, name, cell) => { const v = tableView({ columns: t.columns.map((c) => NET_HEAD[c] || c), rows: t.rows }, { name, cell }); body.innerHTML = v.html; v.bind(body); };
   const grpCol = sub === "concor" ? "block" : "cluster";
   if ((sub === "concor" || sub === "cluster") && tab === sub) {
     // TEXTOM: 군집 / 단어 2열, 군집 순
     const t = r[sub], wi = t.columns.indexOf("word"), ci = t.columns.indexOf(grpCol);
     return show({ columns: ["군집", "단어"], rows: t.rows.map((x) => [x[ci], x[wi]]).sort((a, b) => a[0] - b[0]) }, NET[sub].title);
   }
-  if (tab !== "viz" && tab !== "sankey") return show(r[tab], tab);
-  if (tab === "sankey") return chartView(body, C.sankey(r.sankey.rows.map((x) => ({ source: String(x[0]), target: String(x[1]), value: +x[2] }))), "생키 시각화");
-  const g = graphOf(r);
+  if (tab === "paths") return show(r.paths, "최단경로", (v) => esc(v).replaceAll("\n", "<br>"));
+  if (tab !== "viz" && tab !== "sankey") return show(r[tab], NET_TAB_NAME[tab] || tab);
+  const g = graphOf(r, freq);
+  if (tab === "sankey") {
+    const links = r.sankey.rows.map((x) => ({ source: String(x[0]), target: String(x[1]), value: +x[2] }));
+    return vizView(body, "sankey", "sankey", saved, (st) => C.textomSankey(links, p.source, p.target, st), "생키 시각화");
+  }
   if (sub === "concor" || sub === "cluster") {
     const t = r[sub], wi = t.columns.indexOf("word"), ci = t.columns.indexOf(grpCol);
-    const grp = Object.fromEntries(t.rows.map((x) => [String(x[wi]), x[ci]]));
-    const c = r.centrality, bi = c ? c.columns.indexOf("betweenness") : -1;
-    const between = c ? Object.fromEntries(c.rows.map((x) => [String(x[0]), +x[bi]])) : {};
+    const grp = Object.fromEntries(t.rows.map((x) => [String(x[wi]), String(x[ci])]));
     const groups = [...new Set(Object.values(grp))].sort((a, b) => a - b);
-    const draw = () => chartView(body, C.clusterNet({ ...g, nodes: g.nodes.map((n) => ({ ...n, value: freq[n.name] ?? n.value, group: grp[n.name], between: between[n.name] })) },
-      { ...clusterSet, sizeBy: clusterSet.sizeBy === "between" ? "between" : "value" }), `${NET[sub].title} 시각화`,
-      `<div class="viz_set"><h4>시각화 설정 <button class="btn_icon" data-creset title="기본값으로"><i class="fas fa-redo"></i></button></h4>
-        ${optRow("노드 설정", `${groups.map((k, i) => `<label class="color_in">군집${k} <input type="color" data-ci="${i}" value="${clusterSet.colors[i]}"></label>`).join("")}
-          크기 <select data-k="sizeBy"><option value="freq">빈도 기준</option><option value="between" ${clusterSet.sizeBy === "between" ? "selected" : ""}>매개중심성 기준</option></select>`)}
-        ${optRow("엣지 설정", `색상 <input type="color" data-k="edgeColor" value="${clusterSet.edgeColor}">`)}
-        ${optRow("글자 설정", `글자 크기 <select data-k="fontSize">${[14, 18, 22].map((n) => `<option ${n === clusterSet.fontSize ? "selected" : ""}>${n}</option>`).join("")}</select>`)}</div>`);
-    draw();
-    body.onchange = (e) => {
-      const t2 = e.target;
-      if (t2.dataset.ci !== undefined) clusterSet.colors[+t2.dataset.ci] = t2.value;
-      else if (t2.dataset.k) clusterSet[t2.dataset.k] = t2.dataset.k === "fontSize" ? +t2.value : t2.value;
-      draw();
-    };
-    body.onclick = (e) => { if (e.target.closest("[data-creset]")) { Object.assign(clusterSet, { colors: [...CLUSTER_COLORS], edgeColor: "#BBBBBB", fontSize: 14, sizeBy: "freq" }); draw(); } };
-    return;
+    const nodes = g.nodes.map((n) => ({ ...n, group: grp[n.name] }));
+    return vizView(body, "group", "network", saved, (st) => C.textomNet({ ...g, nodes }, { ...st, groups, groupColors: Object.fromEntries(groups.map((k, i) => [k, st.groupColors[i]])) }),
+      `${NET[sub].title} 시각화`, groups);
   }
   if (sub === "ego") {
-    const eg = C.matrixGraph(r.ego_matrix);
-    return chartView(body, C.network({ ...eg, nodes: eg.nodes.map((n) => ({ ...n, group: n.name === p.ego ? "에고" : "알터" })) }, { minEdge: 0 }), "에고네트워크",
-      '<p class="guide">※ 연결선 = 공출현 빈도, 연결선이 두꺼울수록 공출현 빈도가 높음을 의미함</p>');
+    return vizView(body, "ego", "network", saved, (st) => C.textomEgo(graphOf({ ...r, matrix: r.ego_matrix }, freq), p.ego, st), "에고네트워크");
   }
   if (sub === "shortest") {
-    const on = new Set(r.sankey.rows.flatMap((x) => [String(x[0]), String(x[1])]));
-    return chartView(body, C.network({ ...g, nodes: g.nodes.map((n) => ({ ...n, group: on.has(n.name) ? "경로" : "기타" })) }, { minEdge: 0 }), "최단경로");
+    const on = new Set(r.sankey.rows.map((x) => `${x[0]}\t${x[1]}`));
+    const pathOf = (l) => on.has(`${l.source}\t${l.target}`) || on.has(`${l.target}\t${l.source}`);
+    return vizView(body, "shortest", "network", saved, (st) => C.textomNet({
+      nodes: g.nodes.map((n) => ({ ...n, color: n.name === p.source ? st.startColor : n.name === p.target ? st.endColor : st.alterColor })),
+      links: g.links.map((l) => (pathOf(l) ? { ...l, color: st.pathColor } : l)) }, { ...st, hideOverlap: true }), "최단경로");
   }
-  return chartView(body, C.network(g, { minEdge: 0 }), `${NET[sub].title} 시각화`);
+  return vizView(body, "attr", "network", saved, (st) => C.textomNet(g, st), `${NET[sub].title} 시각화`);
 }
 
 export const networkPages = Object.fromEntries(Object.keys(NET).map((k) => [k, (l, r, s) => netPage(k, l, r, s)]));

@@ -112,7 +112,7 @@ def network_tables(token_docs: list[dict], kinds=NETWORK_KINDS, top: int = 30, w
     if bad := set(kinds) - set(NETWORK_KINDS):
         raise ValueError(f"알 수 없는 네트워크 분석: {', '.join(bad)} (가능: {', '.join(NETWORK_KINDS)})")
     m = analyze.matrix([d["tokens"] for d in token_docs if d["tokens"]], top, words)
-    out = {"matrix": m}
+    out = {"matrix": m, "layout": network.layout(m)}
     if "attr" in kinds:
         out["attr"] = network.attributes(m)
     if "centrality" in kinds:

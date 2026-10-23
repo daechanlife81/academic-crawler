@@ -24,76 +24,101 @@ def graph(m: pd.DataFrame) -> ig.Graph:
     return g
 
 
+def layout(m: pd.DataFrame) -> pd.DataFrame:
+    """노드 배치 좌표 (TEXTOM 처럼 서버에서 계산해 화면은 그대로 그린다). Fruchterman-Reingold, -1~1 로 맞춘다."""
+    g = graph(m)
+    if g.vcount() < 2:
+        return pd.DataFrame({"word": g.vs["name"], "x": [0.0] * g.vcount(), "y": [0.0] * g.vcount()})
+    random.seed(0)  # igraph 는 파이썬 random 을 쓴다 → 같은 입력이면 같은 배치
+    xy = np.array(g.layout_fruchterman_reingold(weights="weight" if g.ecount() else None).coords)
+    xy = (xy - xy.min(0)) / np.where(np.ptp(xy, 0) == 0, 1, np.ptp(xy, 0)) * 2 - 1
+    return pd.DataFrame({"word": g.vs["name"], "x": xy[:, 0].round(4), "y": xy[:, 1].round(4)})
+
+
 def _r(x) -> float:
     return round(float(x), 4) if x == x else 0.0  # NaN → 0
 
 
 def attributes(m: pd.DataFrame) -> pd.DataFrame:
-    """전체 네트워크 구조 통계."""
+    """전체 네트워크 구조 통계 (TEXTOM Network Measures 10행, 이름·순서 같음). 중앙집중도는 Freeman 식 (별 모양 = 1)."""
     g = graph(m)
     n, e = g.vcount(), g.ecount()
     deg = g.degree()
+    clo = [c if c == c else 0.0 for c in g.closeness(normalized=True)]
+    bet = g.betweenness(directed=False)
     rows = [
-        ("노드 수", n), ("연결선 수", e), ("밀도", _r(g.density()) if n > 1 else 0),
-        ("평균 연결정도", _r(np.mean(deg)) if n else 0),
-        ("평균 가중 연결정도", _r(np.mean(g.strength(weights="weight"))) if n else 0),
-        ("지름", g.diameter(directed=False) if e else 0),
-        ("평균 경로 길이", _r(g.average_path_length(directed=False)) if e else 0),
-        ("군집계수(전체)", _r(g.transitivity_undirected())),
-        ("군집계수(평균)", _r(g.transitivity_avglocal_undirected(mode="zero"))),
-        ("연결정도 중앙집중도", _r((max(deg) * n - sum(deg)) / ((n - 1) * (n - 2))) if n > 2 else 0),
-        ("컴포넌트 수", len(g.connected_components())),
+        ("Nodes", n), ("Total Edges", e),
+        ("Diameter", g.diameter(directed=False) if e else 0),
+        ("Average Degree", _r(np.mean(deg)) if n else 0),
+        ("Average Path Length", _r(g.average_path_length(directed=False)) if e else 0),
+        ("Degree Centralization", _r(sum(max(deg) - d for d in deg) / ((n - 1) * (n - 2))) if n > 2 else 0),
+        ("Closeness Centralization", _r(sum(max(clo) - c for c in clo) / ((n - 1) * (n - 2) / (2 * n - 3))) if n > 2 else 0),
+        ("Betweenness Centralization", _r(sum(max(bet) - b for b in bet) / ((n - 1) ** 2 * (n - 2) / 2)) if n > 2 else 0),
+        ("Connected Components", len(g.connected_components())),
+        ("Graph Density", _r(g.density()) if n > 1 else 0),
     ]
     return pd.DataFrame(rows, columns=["metric", "value"], dtype=object)
 
 
 def centrality(m: pd.DataFrame) -> pd.DataFrame:
-    """단어별 중심성: 연결정도(정규화)·가중 연결정도·근접·매개(정규화)·위세(고유벡터)."""
+    """단어별 중심성 (TEXTOM 6종): 연결(정규화) · 근접 · 매개(정규화) · 아이겐벡터 · 페이지 랭크 · 클러스터링 계수."""
     g = graph(m)
     n = g.vcount()
+    weighted = g.strength(weights="weight")
     df = pd.DataFrame({
         "word": g.vs["name"],
         "degree": [d / (n - 1) if n > 1 else 0 for d in g.degree()],
-        "weighted_degree": g.strength(weights="weight"),
         "closeness": [_r(c) for c in g.closeness(normalized=True)],
         "betweenness": g.betweenness(directed=False),
         "eigenvector": g.eigenvector_centrality(weights="weight", scale=True) if g.ecount() else [0] * n,
+        "pagerank": g.pagerank(weights="weight") if g.ecount() else [1 / n if n else 0] * n,
+        "clustering": g.transitivity_local_undirected(mode="zero"),
     })
     if n > 2:
         df["betweenness"] = df["betweenness"] / ((n - 1) * (n - 2) / 2)
-    return df.round(4).sort_values(["degree", "weighted_degree"], ascending=False, ignore_index=True)
+    order = sorted(range(n), key=lambda i: (-df.at[i, "degree"], -weighted[i]))  # 연결 많은 순, 같으면 공출현 합 순
+    return df.round(4).iloc[order].reset_index(drop=True)
 
 
 def ego(m: pd.DataFrame, word: str) -> dict[str, pd.DataFrame]:
-    """에고(중심) 단어와 그 이웃(알터)만 남긴 네트워크의 속성·중심성."""
+    """에고(중심) 단어와 그 이웃(알터)만 남긴 네트워크 (TEXTOM 표 그대로).
+    속성은 Burt·UCINET 에고 지표: Size = 알터 수, Ties = 알터끼리 연결 수, Pairs = 알터 쌍 수 Size(Size-1)/2,
+    Ego-Density = Ties/Pairs, Broker = 서로 이어지지 않은 알터 쌍 수, Ego Between = 에고 네트워크 안 에고의 매개중심성.
+    중심성은 에고 네트워크 안에서 알터마다 계산한다."""
     if word not in m.index:
         raise ValueError(f"에고 단어 '{word}' 이(가) 분석 단어에 없습니다.")
     nbr = [w for w in m.columns if w != word and m.at[word, w] > 0]
     sub = m.loc[[word, *nbr], [word, *nbr]]
-    attrs = attributes(sub)
-    ties = sub.loc[word, nbr]
-    extra = pd.DataFrame([("에고 단어", word), ("알터 수", len(nbr)), ("에고 연결 강도 합", int(ties.sum())),
-                          ("에고 평균 연결 강도", _r(ties.mean()) if nbr else 0)], columns=["metric", "value"], dtype=object)
-    return {"ego_attr": pd.concat([extra, attrs], ignore_index=True), "ego_centrality": centrality(sub), "ego_matrix": sub}
+    n = len(nbr)
+    ties = int((sub.loc[nbr, nbr].to_numpy() > 0).sum() // 2)
+    pairs = n * (n - 1) // 2
+    g = graph(sub)
+    attr = pd.DataFrame([(word, n, ties, pairs, _r(ties / pairs) if pairs else 0, pairs - ties,
+                          _r(g.betweenness(vertices=0, directed=False)) if n > 1 else 0)],
+                        columns=["에고(Ego)", "Size", "Ties", "Pairs", "Ego-Density", "Broker", "Ego Between"], dtype=object)
+    c = centrality(sub)
+    c = c[c["word"] != word]
+    cent = pd.DataFrame({"에고(Ego)": word, "타자(Alter)": c["word"], "연결정도": c["degree"], "근접": c["closeness"], "매개": c["betweenness"],
+                         "아이겐벡터": c["eigenvector"], "페이지 랭크": c["pagerank"], "클러스터링 계수": c["clustering"]}).reset_index(drop=True)
+    return {"ego_attr": attr, "ego_centrality": cent, "ego_matrix": sub}
 
 
 def shortest(m: pd.DataFrame, source: str, target: str) -> dict[str, pd.DataFrame]:
-    """두 단어 사이 모든 최단경로(거치는 단어 수 기준)와 생키 연결."""
+    """두 단어 사이 모든 최단경로 (TEXTOM 표: 시작단어 · 도착단어 · 최단경로 길이 · 최단경로 수 · 경로) 와 생키 연결."""
     for w in (source, target):
         if w not in m.index:
             raise ValueError(f"'{w}' 이(가) 분석 단어에 없습니다.")
     g = graph(m)
     paths = g.get_all_shortest_paths(g.vs.find(name=source).index, to=g.vs.find(name=target).index)
     if source == target or not paths:
-        raise ValueError(f"'{source}'에서 '{target}'(으)로 가는 경로가 없습니다.")
+        raise ValueError("최단경로 분석 결과가 없습니다.")
     names = g.vs["name"]
-    rows, links = [], {}
-    for k, p in enumerate(paths, 1):
-        w = [m.at[names[a], names[b]] for a, b in zip(p, p[1:])]
-        rows.append((k, " → ".join(names[i] for i in p), len(p) - 1, int(sum(w))))
+    links = {}
+    for p in paths:
         for a, b in zip(p, p[1:]):
             links[(names[a], names[b])] = int(m.at[names[a], names[b]])
-    return {"paths": pd.DataFrame(rows, columns=["path_no", "path", "steps", "weight_sum"]),
+    row = (source, target, len(paths[0]) - 1, len(paths), "\n".join(" → ".join(names[i] for i in p) for p in paths))
+    return {"paths": pd.DataFrame([row], columns=["시작단어", "도착단어", "최단경로 길이", "최단경로 수", "경로"]),
             "sankey": pd.DataFrame([(a, b, v) for (a, b), v in links.items()], columns=["source", "target", "weight"])}
 
 

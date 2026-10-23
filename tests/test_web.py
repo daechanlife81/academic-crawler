@@ -188,7 +188,7 @@ def test_network_route(client, tmp_path):
     r = client.get(f"/api/datasets/{ds}/versions/1/network?kinds=attr,centrality,concor,cluster,shortest&blocks=2&method=leiden"
                    f"&source=가격&target=농장").json()
     assert {"matrix", "attr", "centrality", "concor", "cluster", "cluster_info", "paths", "sankey"} <= set(r)
-    assert r["paths"]["rows"][0][1] == "가격 → 사과 → 농장"
+    assert r["paths"]["rows"][0][4] == "가격 → 사과 → 농장" and "layout" in r
     assert client.get(f"/api/datasets/{ds}/versions/1/network?kinds=shortest").status_code == 400
     assert client.get(f"/api/datasets/{ds}/versions/1/network/download?kinds=attr").content.startswith(b"PK")
 

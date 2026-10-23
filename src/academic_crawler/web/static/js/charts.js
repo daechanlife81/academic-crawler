@@ -362,24 +362,79 @@ export function emotionPie(rows, s = {}) {
   };
 }
 
-// TEXTOM CONCOR·클러스터링 네트워크: 군집 색 · 엣지 #BBBBBB · 노드 10–30px(빈도/매개중심성) · 엣지 굵기 1–10 · 투명도 0.1–1 · 곡선 0.3 · 범례 아래 "1","2"…
-export function clusterNet(g, s = {}) {
-  const groups = [...new Set(g.nodes.map((n) => String(n.group)))].sort((a, b) => +a - +b);
-  const size = (n) => n[s.sizeBy === "between" ? "between" : "value"] || 0;
-  const maxV = Math.max(...g.nodes.map(size), 1), minV = Math.min(...g.nodes.map(size), 0);
-  const maxL = Math.max(...g.links.map((l) => l.value), 1), minL = Math.min(...g.links.map((l) => l.value), 0);
-  const lin = (v, lo, hi, a, b) => (hi > lo ? a + ((v - lo) / (hi - lo)) * (b - a) : (a + b) / 2);
+// TEXTOM 네트워크 그림 (console_network_*.html 의 get_analyze_graph 를 옮김)
+const lin = (v, lo, hi, a, b) => (hi > lo ? a + ((v - lo) * (b - a)) / (hi - lo) : a);
+const range = (xs) => [Math.min(...xs), Math.max(...xs)];
+
+// 전체 네트워크 · 최단경로 · CONCOR · 클러스터링: 서버 좌표(x×300, y×100)로 그린다 (layout 'none').
+// nodes [{name, value, between, x, y, color?, group?}], links [{source, target, value, color?}]
+// s: sizeBy value|between, nodeColor, edgeColor, fontColor, fontSize, groups ["1",…] + groupColors {군집: 색}, hideOverlap
+export function textomNet(g, s = {}) {
+  const key = s.sizeBy === "between" ? "between" : "value";
+  const [lo, hi] = range(g.nodes.map((n) => +n[key] || 0)), [elo, ehi] = range(g.links.map((l) => +l.value));
+  const groups = s.groups;
   return {
-    tooltip: { formatter: (p) => (p.dataType === "edge" ? `${p.data.source} — ${p.data.target}: ${label(p.data.value)}` : `${p.name} (군집 ${p.data.group})`) },
-    legend: { bottom: 4, data: groups, textStyle: { fontFamily: FONT } },
+    tooltip: { formatter: "{b}" },
+    legend: groups ? [{ top: "bottom", data: groups, textStyle: { fontFamily: FONT } }] : undefined,
     series: [{
-      type: "graph", layout: "force", roam: true, draggable: true, top: 20, bottom: 50, force: { repulsion: 260, edgeLength: [80, 200], gravity: 0.08 },
-      categories: groups.map((k, i) => ({ name: k, itemStyle: { color: s.colors?.[i] || (s.palette || [])[i] } })),
-      label: { show: true, position: "right", fontFamily: FONT, fontSize: s.fontSize ?? 14, color: "#000", textBorderColor: "#fff", textBorderWidth: 2 },
-      labelLayout: { moveOverlap: "shiftY" },
-      data: g.nodes.map((n) => ({ name: n.name, group: String(n.group), category: groups.indexOf(String(n.group)), symbolSize: lin(size(n), minV, maxV, 10, 30) })),
-      links: g.links.map((l) => ({ ...l, lineStyle: { color: s.edgeColor || "#BBBBBB", width: lin(l.value, minL, maxL, 1, 10), opacity: lin(l.value, minL, maxL, 0.1, 1), curveness: 0.3 } })),
-      emphasis: { focus: "adjacency" },
+      type: "graph", layout: "none", roam: true, draggable: true, top: 30, bottom: groups ? 50 : 30, left: 40, right: 90,
+      lineStyle: { color: s.edgeColor || "#BBBBBB", curveness: 0.3 },
+      categories: groups?.map((k) => ({ name: k, itemStyle: { color: s.groupColors?.[k] } })),
+      label: { show: true, position: "right", fontFamily: FONT, fontSize: +(s.fontSize || 14), color: s.fontColor || "#000000", textBorderColor: "#fff", textBorderWidth: 2 },
+      labelLayout: groups ? { hideOverlap: false, moveOverlap: "shiftXY" } : { hideOverlap: !!s.hideOverlap },
+      data: g.nodes.map((n) => ({ name: n.name, x: n.x * 300, y: n.y * 100, symbolSize: lin(+n[key] || 0, lo, hi, 10, 30),
+        ...(groups ? { category: groups.indexOf(String(n.group)) } : { itemStyle: { color: n.color || s.nodeColor || "#35a299" } }) })),
+      links: g.links.map((l) => ({ source: l.source, target: l.target, value: l.value,
+        lineStyle: { width: lin(l.value, elo, ehi, 1, 10), opacity: l.color ? 1 : ehi > elo ? lin(l.value, elo, ehi, 0.1, 1) : 0.5, ...(l.color ? { color: l.color } : {}) } })),
     }],
+  };
+}
+
+// 에고네트워크: 알약 모양 노드 안에 글자, 노드를 크기 순으로 3등분해 상·중·하 색·글자 크기, 에고-알터 선은 알터 색, 굵기 1–10, force 배치.
+// s: sizeBy value|between|"" (""면 크기 고정), egoColor, tiers [상, 중, 하], egoFont, tierFonts [상, 중, 하]
+const PILL = "path://M184 243.454C184 232.157 193.157 223 204.454 223L1074.55 223C1085.84 223 1095 232.157 1095 243.454L1095 476.546C1095 487.843 1085.84 497 1074.55 497L204.454 497C193.157 497 184 487.843 184 476.546Z";
+let measure;
+const textWidth = (text, size) => {  // TEXTOM getTextWidth: 글자 폭(최소 20) + 10
+  measure ??= document.createElement("canvas").getContext("2d");
+  measure.font = `${size}px sans-serif`;
+  return Math.max(measure.measureText(text).width, 20) + 10;
+};
+export function textomEgo(g, ego, s = {}) {
+  const key = s.sizeBy || "value", tiers = s.tiers || ["#463759", "#3a9890", "#a4eaef"], fonts = s.tierFonts || [14, 14, 14];
+  const nodes = [...g.nodes].sort((a, b) => (+b[key] || 0) - (+a[key] || 0));
+  const [lo, hi] = range(nodes.map((n) => +n[key] || 0)), seg = Math.floor(nodes.length / 3);
+  const links = g.links.filter((l) => l.source === ego || l.target === ego).map((l) => ({ ...l, lineStyle: {} }));
+  const [elo, ehi] = range(links.map((l) => +l.value));
+  const egoColor = s.egoColor || "#000000", rgb = [1, 3, 5].map((i) => parseInt(egoColor.slice(i, i + 2), 16));
+  const data = nodes.map((n, i) => {
+    if (n.name === ego) {
+      const f = +(s.egoFont || 14);
+      return { name: n.name, symbol: "path://M120 0 Q200 0 280 0 C360 0 400 30 400 60 C400 90 360 120 280 120 Q200 120 120 120 C40 120 0 90 0 60 C0 30 40 0 120 0 Z",
+        itemStyle: { color: egoColor, borderColor: `rgba(${rgb.join(", ")}, 0.3)`, borderWidth: 15 }, label: { fontWeight: 900, fontSize: f }, symbolSize: [textWidth(n.name, f), 35] };
+    }
+    const t = i < seg ? 0 : i < seg * 2 ? 1 : 2, f = +fonts[t];
+    const edge = links.find((l) => l.source === n.name || l.target === n.name);
+    if (edge) edge.lineStyle.color = tiers[t];
+    return { name: n.name, itemStyle: { color: tiers[t] }, label: { fontSize: f },
+      symbolSize: [textWidth(n.name, f), s.sizeBy === "" || hi === lo ? 25 : 25 + ((+n[key] || 0) - lo) * (50 - 25) / (hi - lo)] };
+  });
+  links.forEach((l) => (l.lineStyle.width = lin(l.value, elo, ehi, 1, 10)));
+  return {
+    tooltip: {},
+    series: [{ type: "graph", data, links, layout: "force", label: { show: true, position: "inside", fontFamily: FONT }, roam: true, draggable: true,
+      // TEXTOM 코드 값(repulsion 75 · gravity 1)은 ECharts 5 에서 알터가 한쪽에 뭉친다. 매뉴얼 그림(에고 둘레로 별 모양)에 맞춰 넓힌다
+      force: { initLayout: "circular", repulsion: 260, gravity: 0.1, friction: 0.1, edgeLength: [80, 150] }, emphasis: { focus: "adjacency", lineStyle: { width: 10 } }, symbol: PILL }],
+  };
+}
+
+// 최단경로 생키: 시작·도착·타자 색, 선 색, 글자 색·크기
+export function textomSankey(links, source, target, s = {}) {
+  const names = [...new Set(links.flatMap((l) => [l.source, l.target]))];
+  const color = (n) => (n === source ? s.startColor || "#319f96" : n === target ? s.endColor || "#5b4a71" : s.alterColor || "#9de8ed");
+  return {
+    tooltip: { formatter: "{b}" },
+    series: [{ type: "sankey", right: "5%", data: names.map((n) => ({ name: n, itemStyle: { color: color(n) } })), links,
+      lineStyle: { color: s.edgeColor || "#BBBBBB" },
+      label: { fontFamily: FONT, fontSize: +(s.fontSize || 14), color: s.fontColor || "#000000", textBorderColor: "#fff", textBorderWidth: 2 } }],
   };
 }
