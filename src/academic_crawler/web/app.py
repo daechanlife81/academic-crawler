@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from ..export import write_tables
 from ..local import dictionary
 from ..local.edit import apply_edits, suggest
-from ..local.pipeline import ALL_KINDS, analyze_tables, columns_of, read_table
+from ..local.pipeline import ALL_KINDS, analyze_tables, columns_of, network_tables, read_table
 from ..local.refine import clean_text, parse_synonyms, parse_wordlist, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
@@ -472,6 +472,39 @@ def version_download(ds_id: str, v: int, q: TableQuery = Depends()):
     out = OUT / "downloads" / f"{ds_id}_v{v}_{tag}.xlsx"
     write_tables(tables, out)
     return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_{tag}.xlsx")
+
+
+class NetworkQuery(BaseModel):
+    kinds: str = "attr"
+    top: int = Field(30, ge=2, le=200)
+    words: str = ""
+    ego: str = ""
+    source: str = ""
+    target: str = ""
+    blocks: int = Field(4, ge=2, le=16)
+    method: str = Field("louvain", pattern="^(louvain|leiden|girvan_newman|cnm)$")
+
+
+def _network(ds_id: str, v: int, q: NetworkQuery) -> dict[str, pd.DataFrame]:
+    words = _words(q.words)
+    if words and not 2 <= len(words) <= 200:
+        raise ValueError("분석단어는 2개~200개 사이로 선택하세요.")
+    return network_tables(store().tokens(ds_id, v), q.kinds.split(","), q.top, words or None, q.ego or None,
+                          q.source or None, q.target or None, q.blocks, q.method)
+
+
+@app.get("/api/datasets/{ds_id}/versions/{v}/network")
+def version_network(ds_id: str, v: int, q: NetworkQuery = Depends()):
+    return {k: table_json(t, limit=len(t)) for k, t in _network(ds_id, v, q).items()}
+
+
+@app.get("/api/datasets/{ds_id}/versions/{v}/network/download")
+def version_network_download(ds_id: str, v: int, q: NetworkQuery = Depends()):
+    meta = store().get(ds_id)
+    tag = q.kinds.replace(",", "_")
+    out = OUT / "downloads" / f"{ds_id}_v{v}_network_{tag}.xlsx"
+    write_tables(_network(ds_id, v, q), out)
+    return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_네트워크_{tag}.xlsx")
 
 
 @app.post("/api/wordfile")
