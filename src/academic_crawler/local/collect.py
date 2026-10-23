@@ -1,4 +1,4 @@
-"""공식 검색 API 수집기: 네이버 검색 API, 카카오(다음) 검색 API, YouTube Data API v3.
+"""공식 검색 API 수집기: 네이버 검색 API(NAVER API HUB), 카카오(다음) 검색 API, YouTube Data API v3.
 
 키가 없는 소스는 경고 후 건너뛴다. 날짜 범위를 지원하지 않는 API(네이버·카카오)는 결과를 받아서 날짜로 거른다.
 """
@@ -46,10 +46,11 @@ def _naver_date(item: dict) -> date | None:
 
 def _naver(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) -> list[dict]:
     cid, secret = _env("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET")
-    headers = {"X-Naver-Client-Id": cid, "X-Naver-Client-Secret": secret}
+    headers = {"X-NCP-APIGW-API-KEY-ID": cid, "X-NCP-APIGW-API-KEY": secret}
     out = []
     for offset in range(1, min(limit, 1000) + 1, 100):  # API 한계: start <= 1000, display <= 100
-        r = http.get(f"https://openapi.naver.com/v1/search/{NAVER[kind]}.json", headers=headers,
+        # 2026-07 부터 개발자센터(openapi.naver.com) 신규 신청 중단 → 네이버 클라우드 NAVER API HUB 키 사용
+        r = http.get(f"https://naverapihub.apigw.ntruss.com/search/v1/{NAVER[kind]}", headers=headers,
                      params={"query": keyword, "display": 100, "start": offset, "sort": "date" if kind == "news" else "sim"})
         r.raise_for_status()
         items = r.json().get("items", [])

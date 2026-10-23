@@ -11,12 +11,12 @@ def test_naver_filters_by_date_and_skips_missing_keys(monkeypatch):
     monkeypatch.setenv("NAVER_CLIENT_ID", "id")
     monkeypatch.setenv("NAVER_CLIENT_SECRET", "secret")
     monkeypatch.delenv("KAKAO_REST_KEY", raising=False)
-    route = respx.get("https://openapi.naver.com/v1/search/blog.json").mock(return_value=httpx.Response(200, json={"items": [
+    route = respx.get("https://naverapihub.apigw.ntruss.com/search/v1/blog").mock(return_value=httpx.Response(200, json={"items": [
         {"title": "<b>사과</b> 리뷰", "description": "맛있다", "link": "https://blog.naver.com/a/1", "postdate": "20261001"},
         {"title": "옛날 글", "description": "x", "link": "https://blog.naver.com/a/2", "postdate": "20200101"},
     ]}))
     docs = collect("사과", ["naver:blog", "daum:blog"], limit=10, start=date(2026, 1, 1))
-    assert route.calls.last.request.headers["X-Naver-Client-Id"] == "id"
+    assert route.calls.last.request.headers["X-NCP-APIGW-API-KEY-ID"] == "id"
     assert [d["url"] for d in docs] == ["https://blog.naver.com/a/1"]
     assert docs[0] | {} == docs[0] and docs[0]["date"] == "2026-10-01" and docs[0]["keyword"] == "사과"
 
