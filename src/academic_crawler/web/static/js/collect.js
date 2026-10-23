@@ -199,8 +199,7 @@ async function submitPortal(pane) {
 /* ── 학술(KCI) ── */
 function academicPane() {
   const year = today().getFullYear();
-  return `<p class="notice_line" id="kci_notice" hidden><i class="fas fa-info-circle"></i> KCI Open API 키(KCI_API_KEY)가 없습니다.
-      open.kci.go.kr 에 로그인해 키를 신청하고 .env 에 넣은 뒤 서버를 다시 켜면 수집할 수 있습니다 (README 참고).</p>
+  return `<p class="notice_line" id="kci_notice" hidden></p>
     <section class="boxcont tline"><h5>수집 단어</h5><div class="boxcont_body">
       <div class="keyword_input">${keywordRow(true, "수집 단어를 입력하세요.")}</div>
       <span class="guide">학술(KCI) 데이터는 단어마다 최대 1,000건까지 수집할 수 있습니다. 논문명·키워드·초록에서 찾습니다.</span></div></section>
@@ -209,12 +208,23 @@ function academicPane() {
         <em>~</em><a title="연도"><i class="fas fa-calendar-alt"></i></a><input type="number" id="year_end" min="1950" max="${year}" placeholder="종료 연도" aria-label="종료 연도"></div></div></section>`;
 }
 
+// 키가 없으면 안내를 띄운다. .env 에 신청일(KCI_KEY_REQUESTED)을 적어 두었으면 '신청 중'으로 보인다
 function setupAcademic(pane, sources) {
-  $("#kci_notice", pane).hidden = !!sources.find((s) => s.id === "kci:article")?.has_key;
+  const kci = sources.find((s) => s.id === "kci:article") || {}, notice = $("#kci_notice", pane);
+  notice.hidden = !!kci.has_key;
+  pane.dataset.kci = kci.has_key ? "" : kci.requested ? "pending" : "none";
+  notice.innerHTML = kci.requested
+    ? `<i class="fas fa-hourglass-half"></i> KCI Open API 인증키 <b>신청 중</b>입니다 (${esc(kci.requested)} 신청 · 발급 대기).
+      승인 메일을 받으면 발급된 키를 .env 의 KCI_API_KEY 에 넣고 서버를 다시 켜면 수집할 수 있습니다.`
+    : `<i class="fas fa-info-circle"></i> KCI Open API 키(KCI_API_KEY)가 없습니다. KCI 포털(www.kci.go.kr)의 KCI 데이터 제공 &gt; OPEN API 에서
+      인증키를 신청하고, 발급되면 .env 에 넣은 뒤 서버를 다시 켜면 수집할 수 있습니다 (README 참고).`;
 }
 
 async function submitAcademic(pane) {
-  if (!$("#kci_notice", pane).hidden) return fail("KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.");
+  if (!$("#kci_notice", pane).hidden) {
+    return fail(pane.dataset.kci === "pending" ? "KCI Open API 인증키가 아직 발급되지 않아 학술 데이터를 수집할 수 없습니다."
+      : "KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.");
+  }
   const keywords = keywordsOf(pane);
   if (!keywords.length) return fail("키워드를 입력해주세요");
   if (new Set(keywords).size !== keywords.length) return fail("중복된 키워드가 있습니다.");
