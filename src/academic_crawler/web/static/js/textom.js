@@ -1,5 +1,5 @@
 // TEXTOM 계정: TEXTOM 서버의 수집 등록·수집리스트·정제리스트. 정제 데이터는 [로컬로 가져오기]로 분석 콘솔에서 쓴다.
-import { $, $$, api, esc, toast, withBusy, downloadUrl } from "./util.js";
+import { $, $$, api, esc, toast, withBusy, downloadUrl, ui } from "./util.js";
 import { go } from "./app.js";
 
 const list = { collect: { page: 1 }, clean: { page: 1 } };
@@ -114,12 +114,12 @@ async function loadCleans() {
   }
 }
 
-function submitCollect(e) {
+async function submitCollect(e) {
   e.preventDefault();
   const f = new FormData(e.target);
   const body = { keywords: f.get("keywords").split(",").map((k) => k.trim()).filter(Boolean), start: f.get("start"), end: f.get("end"), channels: f.getAll("ch") };
   if (!body.channels.length) return toast("채널을 하나 이상 고르세요", true);
-  if (!confirm(`TEXTOM에 수집을 등록합니다.\n키워드: ${body.keywords.join(", ")}\n기간: ${body.start} ~ ${body.end}\n채널: ${body.channels.join(", ")}\n\n계정 수집 용량을 사용합니다.`)) return;
+  if (!(await ui.confirm(`TEXTOM에 수집을 등록합니다.\n키워드: ${body.keywords.join(", ")}\n기간: ${body.start} ~ ${body.end}\n채널: ${body.channels.join(", ")}\n\n계정 수집 용량을 사용합니다.`))) return;
   withBusy(e.submitter, async () => {
     await api("/api/textom/collect", { json: body });
     toast("수집을 등록했습니다. 완료되면 상태가 '완료'로 바뀝니다.");
@@ -128,7 +128,7 @@ function submitCollect(e) {
   });
 }
 
-function onCollectClick(e) {
+async function onCollectClick(e) {
   const btn = e.target.closest("button");
   if (!btn) return;
   if (btn.dataset.detail) {
@@ -141,7 +141,7 @@ function onCollectClick(e) {
     });
   }
   if (btn.dataset.refine) {
-    if (!confirm(`'${btn.dataset.title}' 수집 데이터를 TEXTOM에서 전처리합니다.\n(명사 형태소 분석 + 완전일치 중복 제거)\n\n정제리스트에 새 버전이 생깁니다.`)) return;
+    if (!(await ui.confirm(`'${btn.dataset.title}' 수집 데이터를 TEXTOM에서 전처리합니다.\n(명사 형태소 분석 + 완전일치 중복 제거)\n\n정제리스트에 새 버전이 생깁니다.`))) return;
     withBusy(btn, async () => {
       await api("/api/textom/refine", { json: { idx: +btn.dataset.refine } });
       toast("전처리를 등록했습니다. 몇 분 뒤 정제리스트에 새 버전이 나타납니다.");

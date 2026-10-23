@@ -1,5 +1,6 @@
-// 셸: 사이드바 메뉴, hash 라우터, TEXTOM 세션 표시
+// 셸: TEXTOM 처럼 왼쪽 메뉴(접기 가능)·상단 제목·오른쪽 메뉴, hash 라우터, 새 창 전용 화면(bare)
 import { $, $$, api, toast } from "./util.js";
+import * as dashboard from "./dashboard.js";
 import * as collect from "./collect.js";
 import * as datasets from "./datasets.js";
 import * as refine from "./refine.js";
@@ -10,15 +11,17 @@ import * as edit from "./edit.js";
 import * as dict from "./dict.js";
 import * as custom from "./custom.js";
 
+// group: 왼쪽 메뉴 대분류, bare: 사이드바·헤더 없는 새 창 화면
 const ROUTES = {
-  collect: { title: "데이터 수집", page: collect },
-  collects: { title: "수집리스트", page: datasets },
-  refine: { title: "데이터 전처리", page: refine },
-  cleans: { title: "정제리스트", page: cleans },
-  edit: { title: "키워드 정제", page: edit, menu: "cleans" },
-  dict: { title: "사용자사전", page: dict },
-  custom: { title: "커스터마이징", page: custom },
+  dashboard: { title: "대시보드", page: dashboard },
+  collect: { title: "데이터 수집", page: collect, group: "collect" },
+  collects: { title: "수집리스트", page: datasets, group: "collect" },
+  refine: { title: "데이터 전처리", page: refine, group: "refine" },
+  cleans: { title: "정제리스트", page: cleans, group: "refine" },
+  edit: { title: "키워드 정제", page: edit, group: "refine", menu: "cleans" },
   analyze: { title: "데이터 분석 콘솔", page: analyze },
+  custom: { title: "커스터마이징", page: custom },
+  dict: { title: "사용자사전", page: dict },
   textom: { title: "TEXTOM 계정", page: textom },
 };
 
@@ -31,27 +34,63 @@ let current = null;
 function render() {
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
   const name = ROUTES[path] ? path : "collect";
+  const route = ROUTES[name];
   const params = Object.fromEntries(new URLSearchParams(query || ""));
   current?.leave?.();
-  current = ROUTES[name].page;
-  $("#page-title").textContent = ROUTES[name].title;
-  document.title = `${ROUTES[name].title} · acrawl`;
-  $$("#lnb a[data-route]").forEach((a) => a.classList.toggle("on", a.dataset.route === (ROUTES[name].menu || name)));
-  document.body.classList.remove("lnb-open");
+  current = route.page;
+  $("#header_name").textContent = route.title;
+  document.title = `${route.title} · acrawl`;
+  document.body.classList.toggle("bare", Boolean(route.bare));
+  const active = route.menu || name;
+  $$("#gnb a[data-route]").forEach((a) => a.classList.toggle("on", a.dataset.route === active));
+  $$("#gnb a[data-group]").forEach((a) => a.classList.toggle("on", a.dataset.group === route.group));
+  $("#util_menu").hidden = true;
   const main = $("#main");
   main.innerHTML = "";
   main.dataset.page = name;
-  Promise.resolve(current.render(main, params)).catch((e) => toast(e.message, true));
-  window.scrollTo(0, 0);
+  main.scrollTop = 0;
+  Promise.resolve(current.render(main, params)).catch((e) => toast(e.message, true)).finally(() => attachAside(main));
+  attachAside(main);
 }
 
-window.addEventListener("hashchange", render);
-$("#menu-btn").onclick = () => document.body.classList.toggle("lnb-open");
-$("#lnb-dim").onclick = () => document.body.classList.remove("lnb-open");
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#modal [data-close]")?.click(); });
+/* ── 오른쪽 패널 접기 (TEXTOM #btn_aside · aside_blind), 상태 기억 ── */
+const ASIDE_KEY = "acrawl.aside_blind";
+function attachAside(main) {
+  const box = main.querySelector(":scope > .split, :scope > .with-aside");
+  if (!box || box.querySelector(":scope > .btn_aside")) return;
+  try { box.classList.toggle("aside_blind", localStorage.getItem(ASIDE_KEY) === "1"); } catch { /* 무시 */ }
+  const btn = document.createElement("button");
+  btn.className = "btn_aside";
+  btn.title = "오른쪽 패널 접기/펼치기";
+  btn.innerHTML = '<i class="fas fa-angle-right"></i>';
+  btn.onclick = () => {
+    box.classList.toggle("aside_blind");
+    try { localStorage.setItem(ASIDE_KEY, box.classList.contains("aside_blind") ? "1" : "0"); } catch { /* 무시 */ }
+  };
+  box.append(btn);
+}
 
+/* ── 왼쪽 메뉴 접기 (TEXTOM gnb_blind), 상태 기억 ── */
+const wrap = $("#wrap");
+const GNB_KEY = "acrawl.gnb_blind";
+try { wrap.classList.toggle("gnb_blind", localStorage.getItem(GNB_KEY) === "1"); } catch { /* 저장소를 못 쓰면 펼친 채로 */ }
+$("#btn_gnb").onclick = () => {
+  wrap.classList.toggle("gnb_blind");
+  try { localStorage.setItem(GNB_KEY, wrap.classList.contains("gnb_blind") ? "1" : "0"); } catch { /* 무시 */ }
+};
+
+/* ── 오른쪽 위 메뉴 (TEXTOM 계정 메뉴 자리: 사용자사전 · TEXTOM 계정) ── */
+const menu = $("#util_menu");
+$("#util_btn").onclick = (e) => {
+  e.stopPropagation();
+  menu.hidden = !menu.hidden;
+  $("#util_btn").setAttribute("aria-expanded", String(!menu.hidden));
+};
+document.addEventListener("click", (e) => { if (!menu.hidden && !e.target.closest(".util")) menu.hidden = true; });
+
+window.addEventListener("hashchange", render);
 api("/api/textom/session").then(
-  (s) => { const p = $("#session-pill"); p.textContent = `TEXTOM ${s.user_id}`; p.className = "pill ok"; },
-  () => { const p = $("#session-pill"); p.textContent = "TEXTOM 미연결"; p.className = "pill off"; },
+  (s) => { const el = $("#session_state"); el.textContent = `${s.user_id} 연결됨`; el.className = "ok"; },
+  () => { $("#session_state").textContent = "미연결"; },
 );
 render();

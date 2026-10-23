@@ -55,7 +55,9 @@ def columns_of(path: Path) -> list[str]:
 def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 2, words: list[str] | None = None,
                    rows: list[str] | None = None, cols: list[str] | None = None, coef: str = "cosine",
                    unit: str = "M", trend: bool = False) -> dict[str, pd.DataFrame]:
-    """words: 매트릭스·계수·시계열 단어, rows/cols: 2-mode 행·열 단어, coef: 계수 종류, unit: 시계열 기간단위."""
+    """words: 매트릭스·계수·시계열 단어, rows/cols: 2-mode 행·열 단어, coef: 계수 종류, unit: 시계열 기간단위.
+    tokens 가 빈 문서(중복으로 비운 행 등)는 분석에서 뺀다."""
+    token_docs = [d for d in token_docs if d["tokens"]]
     tokens = [d["tokens"] for d in token_docs]
     selected = lambda: words or analyze.freq(tokens)["word"].head(top).tolist()  # noqa: E731
     fns = {"freq": lambda: analyze.freq(tokens), "tfidf": lambda: analyze.tfidf(tokens),
@@ -81,7 +83,7 @@ def network_tables(token_docs: list[dict], kinds=NETWORK_KINDS, top: int = 30, w
     from . import network
     if bad := set(kinds) - set(NETWORK_KINDS):
         raise ValueError(f"알 수 없는 네트워크 분석: {', '.join(bad)} (가능: {', '.join(NETWORK_KINDS)})")
-    m = analyze.matrix([d["tokens"] for d in token_docs], top, words)
+    m = analyze.matrix([d["tokens"] for d in token_docs if d["tokens"]], top, words)
     out = {"matrix": m}
     if "attr" in kinds:
         out["attr"] = network.attributes(m)

@@ -364,7 +364,7 @@ def local_senti(mode: str = typer.Argument(..., help="doc (문서분류) | word 
                 out: Path = typer.Option(Path("out/senti.xlsx"), "-o")):
     """감성분석. Jev 는 문서·단어를 TypeSafe API 로 보낸다 (소액 과금, 실행 전 예상 비용 표시)."""
     from .local import senti
-    docs = _read_jsonl(tokens)
+    docs = [d for d in _read_jsonl(tokens) if d["tokens"]]  # 빈 행(중복으로 비운 문서)은 분석하지 않는다
     if mode not in ("doc", "word") or method not in ("jev", "bayes", "electra"):
         raise typer.BadParameter("mode 는 doc|word, --method 는 jev|bayes|electra")
     progress = lambda m: typer.echo(m, err=True)  # noqa: E731
