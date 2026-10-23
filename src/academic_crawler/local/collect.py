@@ -1,4 +1,5 @@
-"""공식 검색 API 수집기: 네이버 검색 API(NAVER API HUB), 카카오(다음) 검색 API, YouTube Data API v3, Google News RSS.
+"""공식 검색 API 수집기: 네이버 검색 API(NAVER API HUB), 카카오(다음) 검색 API, YouTube Data API v3, Google News RSS,
+Serper 검색 API(구글 웹문서·구글페이스북, 유료 크레딧).
 
 키가 없는 소스는 경고 후 건너뛴다. 날짜 범위를 지원하지 않는 API(네이버·카카오)는 결과를 받아서 날짜로 거른다.
 기간을 주면 최신순, 안 주면 정확도순으로 받는다 (정확도순 결과는 날짜가 흩어져 기간 필터에 대부분 버려지므로).
@@ -6,33 +7,39 @@
 TEXTOM 연산자("" 정확히 일치, +포함, -제외, | 하나 이상)는 TEXTOM 처럼 네이버·구글에만 적용한다.
 NAVER API HUB 는 | 만 알아듣고 "" · + · - 는 무시하므로(2026-10 실측) -단어와 "구절"은 받은 문서(제목 + 요약)에서 거른다.
 + 는 거르지 않는다 (요약이 짧아 맞는 문서까지 빠진다).
-수집단위(일·주·월·년)는 날짜를 지정할 수 있는 YouTube·구글 뉴스에서만 요청을 기간별로 나눈다.
+수집단위(일·주·월·년)는 날짜를 지정할 수 있는 YouTube·구글(뉴스·웹문서·페이스북)에서만 요청을 기간별로 나눈다.
 """
 
 import html
 import logging
+import math
 import os
 import re
 import time
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
 import httpx
 from bs4 import BeautifulSoup
 
+from . import limits
+
 log = logging.getLogger(__name__)
 
 NAVER = {"blog": "blog", "news": "news", "cafe": "cafearticle", "kin": "kin", "web": "webkr"}
 DAUM = {"blog": "blog", "cafe": "cafe", "web": "web", "video": "vclip"}
-SOURCES = [*(f"naver:{k}" for k in NAVER), *(f"daum:{k}" for k in DAUM), "google:news", "youtube"]
+# Serper 로 받는 구글 채널 → 검색어 뒤에 붙일 조건 (구글페이스북 = 구글에서 찾은 페이스북 문서)
+SERPER = {"google:web": "", "google:facebook": " site:facebook.com"}
+SERPER_URL = "https://google.serper.dev"
+SOURCES = [*(f"naver:{k}" for k in NAVER), *(f"daum:{k}" for k in DAUM), "google:web", "google:news", "google:facebook", "youtube"]
 # TEXTOM 채널 중 공식 경로가 없어 수집할 수 없는 것 (화면에는 비활성으로 보인다)
-UNAVAILABLE = {
-    "daum:news": "카카오(다음) 검색 API 에 뉴스 검색이 없습니다.",
-    "google:web": "Google Custom Search API 가 신규 가입을 받지 않고 2027-01-01 에 종료됩니다.",
-    "google:facebook": "Google Custom Search API 가 신규 가입을 받지 않고 2027-01-01 에 종료됩니다.",
-}
+UNAVAILABLE = {"daum:news": "카카오(다음) 검색 API 에 뉴스 검색이 없습니다. 빅카인즈 뉴스 엑셀을 보유데이터로 올리거나 네이버·구글 뉴스 채널을 쓰세요."}
 UNITS = ("D", "W", "M", "Y")
+# 채널(없으면 포털)마다 .env 키 이름. 화면에는 있는지 없는지만 알린다
+KEYS = {"naver": ("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"), "daum": ("KAKAO_REST_KEY",), "youtube": ("YOUTUBE_API_KEY",),
+        "google:news": (), "google:web": ("SERPER_API_KEY",), "google:facebook": ("SERPER_API_KEY",), "kci": ("KCI_API_KEY",)}
 
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/154 Safari/537.36"}
 
@@ -41,11 +48,20 @@ class MissingKey(RuntimeError):
     pass
 
 
+class SerperError(RuntimeError):
+    pass
+
+
 def _env(*names: str) -> list[str]:
     values = [os.environ.get(n, "") for n in names]
     if not all(values):
         raise MissingKey(", ".join(n for n, v in zip(names, values) if not v))
     return values
+
+
+def has_key(channel: str) -> bool:
+    names = KEYS[channel] if channel in KEYS else KEYS[channel.partition(":")[0]]
+    return all(os.environ.get(n) for n in names)
 
 
 def _in_range(d: date | None, start: date | None, end: date | None) -> bool:
@@ -96,13 +112,13 @@ def _naver_date(item: dict) -> date | None:
 
 
 def _naver(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) -> list[dict]:
-    cid, secret = _env("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET")
+    cid, secret = _env(*KEYS["naver"])
     headers = {"X-NCP-APIGW-API-KEY-ID": cid, "X-NCP-APIGW-API-KEY": secret}
-    out = []
-    for offset in range(1, min(limit, 1000) + 1, 100):  # API 한계: start <= 1000, display <= 100
+    page, out = limits.NAVER["page"], []
+    for offset in range(1, min(limit, limits.NAVER["max"]) + 1, page):  # API 한계: start <= 1000, display <= 100
         # 2026-07 부터 개발자센터(openapi.naver.com) 신규 신청 중단 → 네이버 클라우드 NAVER API HUB 키 사용
         r = http.get(f"https://naverapihub.apigw.ntruss.com/search/v1/{NAVER[kind]}", headers=headers,
-                     params={"query": keyword, "display": 100, "start": offset, "sort": "date" if start or end else "sim"})
+                     params={"query": keyword, "display": page, "start": offset, "sort": "date" if start or end else "sim"})
         r.raise_for_status()
         items = r.json().get("items", [])
         for it in items:
@@ -110,14 +126,15 @@ def _naver(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) 
             if _in_range(d, start, end):
                 out.append({"source": f"naver:{kind}", "title": it.get("title", ""), "content": it.get("description", ""),
                             "url": it.get("originallink") or it.get("link", ""), "date": d.isoformat() if d else ""})
-        if len(items) < 100 or len(out) >= limit:
+        if len(items) < page or len(out) >= limit:
             break
     return out[:limit]
 
 
 def _daum(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) -> list[dict]:
-    (key,) = _env("KAKAO_REST_KEY")
-    size, pages = (30, 15) if kind == "video" else (50, 50)  # API 한계: vclip page <= 15, 나머지 page <= 50
+    (key,) = _env(*KEYS["daum"])
+    lim = limits.DAUM  # API 한계: vclip page <= 15, 나머지 page <= 50
+    size, pages = (lim["video_page"], lim["video_pages"]) if kind == "video" else (lim["page"], lim["pages"])
     out = []
     for page in range(1, pages + 1):
         r = http.get(f"https://dapi.kakao.com/v2/search/{DAUM[kind]}", headers={"Authorization": f"KakaoAK {key}"},
@@ -134,27 +151,52 @@ def _daum(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) -
     return out[:limit]
 
 
-def _youtube(http: httpx.Client, keyword: str, limit: int, start, end) -> list[dict]:
-    (key,) = _env("YOUTUBE_API_KEY")
-    params = {"part": "snippet", "q": keyword, "type": "video", "maxResults": 50, "key": key, "regionCode": "KR",
-              "relevanceLanguage": "ko"}
-    if start:
-        params["publishedAfter"] = f"{start.isoformat()}T00:00:00Z"
-    if end:
-        params["publishedBefore"] = f"{end.isoformat()}T23:59:59Z"
+def _youtube_limit(limit: int | None, unit: str | None) -> int:
+    """기간마다 받을 YouTube 건수. 수집단위가 있으면 검색 1회(50건), 없으면 10회(500건)."""
+    return limit or (limits.YOUTUBE["page"] if unit else limits.YOUTUBE["page"] * limits.YOUTUBE["pages"])
+
+
+def _youtube_quota(r: httpx.Response) -> bool:
+    """하루 검색 한도를 넘어 YouTube 가 거절했는지 (403 quotaExceeded·dailyLimitExceeded)."""
+    if r.status_code != 403:
+        return False
+    try:
+        errors = r.json().get("error", {}).get("errors", [])
+    except ValueError:
+        return False
+    return any(e.get("reason") in ("quotaExceeded", "dailyLimitExceeded") for e in errors)
+
+
+def _youtube(http: httpx.Client, keyword: str, limit: int, start, end, unit) -> list[dict]:
+    """YouTube 검색. 수집단위를 쓰면 기간마다 limit 건까지 받는다.
+    하루 검색 한도를 넘으면 경고하고 그때까지 받은 문서를 돌려준다 (다른 채널 수집은 이어진다)."""
+    (key,) = _env(*KEYS["youtube"])
     out = []
-    while len(out) < limit:
-        r = http.get("https://www.googleapis.com/youtube/v3/search", params=params)
-        r.raise_for_status()
-        body = r.json()
-        for it in body.get("items", []):
-            sn = it["snippet"]
-            out.append({"source": "youtube", "title": sn["title"], "content": sn.get("description", ""),
-                        "url": f"https://www.youtube.com/watch?v={it['id']['videoId']}", "date": sn["publishedAt"][:10]})
-        if not body.get("nextPageToken"):
-            break
-        params["pageToken"] = body["nextPageToken"]
-    return out[:limit]
+    for s, e in periods(start, end, unit):
+        params = {"part": "snippet", "q": keyword, "type": "video", "maxResults": limits.YOUTUBE["page"], "key": key,
+                  "regionCode": "KR", "relevanceLanguage": "ko"}
+        if s:
+            params["publishedAfter"] = f"{s.isoformat()}T00:00:00Z"
+        if e:
+            params["publishedBefore"] = f"{e.isoformat()}T23:59:59Z"
+        got = []
+        while len(got) < limit:
+            r = http.get("https://www.googleapis.com/youtube/v3/search", params=params)
+            if _youtube_quota(r):
+                log.warning("YouTube 하루 검색 한도(%d회)를 넘어 수집을 멈춥니다 (%d건까지 받음)",
+                            limits.YOUTUBE["day_searches"], len(out) + len(got[:limit]))
+                return out + got[:limit]
+            r.raise_for_status()
+            body = r.json()
+            for it in body.get("items", []):
+                sn = it["snippet"]
+                got.append({"source": "youtube", "title": sn["title"], "content": sn.get("description", ""),
+                            "url": f"https://www.youtube.com/watch?v={it['id']['videoId']}", "date": sn["publishedAt"][:10]})
+            if not body.get("nextPageToken"):
+                break
+            params["pageToken"] = body["nextPageToken"]
+        out += got[:limit]
+    return out
 
 
 def _google_news(http: httpx.Client, query: str, limit: int, start, end) -> list[dict]:
@@ -177,6 +219,110 @@ def _google_news(http: httpx.Client, query: str, limit: int, start, end) -> list
             out.append({"source": "google:news", "title": title, "content": title, "url": it.findtext("link", ""),
                         "date": d.isoformat() if d else ""})
     return out[:limit]
+
+
+def _serper_tbs(start: date | None, end: date | None) -> str | None:
+    """구글 기간 지정 tbs (cdr:1,cd_min:M/D/YYYY,cd_max:M/D/YYYY). 기간이 없으면 None."""
+    bounds = [f"{k}:{d.month}/{d.day}/{d.year}" for k, d in (("cd_min", start), ("cd_max", end)) if d]
+    return ",".join(["cdr:1", *bounds]) if bounds else None
+
+
+_AGO = {"분": 0, "시간": 0, "일": 1, "주": 7, "개월": 30, "년": 365, "minute": 0, "hour": 0, "day": 1, "week": 7, "month": 30, "year": 365}
+
+
+def _serper_date(text: str, today: date) -> date | None:
+    """구글 결과 날짜: '2024. 10. 1.', '2024-10-01', '2024년 10월 1일', 'Oct 1, 2024', '1 Oct 2024' 또는
+    '3일 전', '어제', '2 days ago' 같은 상대 날짜 (주 7일, 달 30일, 년 365일로 어림). 모르면 None."""
+    t = (text or "").strip().lower()
+    if t in ("어제", "yesterday"):
+        return today - timedelta(days=1)
+    if m := re.fullmatch(r"(\d+)\s*(분|시간|일|주|개월|년)\s*전", t) or re.fullmatch(r"(\d+)\s+(minute|hour|day|week|month|year)s?\s+ago", t):
+        return today - timedelta(days=int(m[1]) * _AGO[m[2]])
+    if m := re.fullmatch(r"(\d{4})\s*[.\-년]\s*(\d{1,2})\s*[.\-월]\s*(\d{1,2})\s*[.일]?", t):
+        with suppress(ValueError):  # 13월 같은 없는 날짜
+            return date(int(m[1]), int(m[2]), int(m[3]))
+        return None
+    for fmt in ("%b %d, %Y", "%d %b %Y"):
+        with suppress(ValueError):
+            return datetime.strptime(t, fmt).date()
+    return None
+
+
+def serper_pages(limit: int | None) -> int:
+    """기간마다 요청할 Serper 쪽 수 (1쪽 = 10건 = 크레딧 1개). limit 이 없으면 최대 10쪽."""
+    if not limit:
+        return limits.SERPER["pages"]
+    return min(limits.SERPER["pages"], max(1, math.ceil(limit / limits.SERPER["page"])))
+
+
+def _serper_refused(r: httpx.Response) -> str | None:
+    """크레딧이 떨어졌거나 키가 틀려 Serper 가 거절한 이유 (한국어). 거절이 아니면 None."""
+    if r.is_success:
+        return None
+    try:
+        msg = str(r.json().get("message", "")).lower()
+    except ValueError:
+        msg = ""
+    if "credit" in msg:
+        return "Serper 크레딧이 모자랍니다."
+    if r.status_code in (401, 403) or "unauthorized" in msg or "api key" in msg:
+        return "Serper API 키가 맞지 않습니다."
+    return None
+
+
+def _serper(http: httpx.Client, src: str, query: str, limit: int | None, start, end, unit) -> list[dict]:
+    """구글 웹문서·구글페이스북 (Serper 검색 API, 요청 1회 = 크레딧 1개 = 10건). 수집단위를 쓰면 기간마다 받는다.
+    날짜는 구글이 tbs 로 이미 걸렀고 상대 날짜는 어림값이라 기간으로 다시 거르지 않는다.
+    크레딧이 떨어지거나 키가 틀리면 경고하고 그때까지 받은 문서를 돌려준다."""
+    (key,) = _env(*KEYS[src])
+    size, pages, today = limits.SERPER["page"], serper_pages(limit), date.today()
+    out: dict[str, dict] = {}
+    for s, e in periods(start, end, unit):
+        body = {"q": query + SERPER[src], "gl": "kr", "hl": "ko", "num": size}
+        if tbs := _serper_tbs(s, e):
+            body["tbs"] = tbs
+        got = []
+        for page in range(1, pages + 1):
+            r = http.post(f"{SERPER_URL}/search", headers={"X-API-KEY": key}, json={**body, "page": page})
+            if refused := _serper_refused(r):
+                break
+            r.raise_for_status()
+            items = r.json().get("organic", [])
+            for it in items:
+                d = _serper_date(it.get("date", ""), today)
+                got.append({"source": src, "title": it.get("title", ""), "content": it.get("snippet", ""),
+                            "url": it.get("link", ""), "date": d.isoformat() if d else ""})
+            if len(items) < size:
+                break
+        for doc in got[:limit or None]:  # 기간 경계에서 겹칠 수 있어 링크로 중복을 없앤다
+            out.setdefault(doc["url"], doc)
+        if refused:
+            log.warning("%s 수집을 멈춥니다 (%d건까지 받음): %s", src, len(out), refused)
+            break
+    return list(out.values())
+
+
+def serper_balance() -> int:
+    """Serper 남은 크레딧 (GET /account 는 크레딧이 들지 않는다). 키가 없으면 MissingKey, 실패하면 SerperError (키는 메시지에 없다)."""
+    (key,) = _env(*KEYS["google:web"])
+    try:
+        r = httpx.get(f"{SERPER_URL}/account", headers={"X-API-KEY": key}, timeout=5)
+        if not r.is_success:
+            raise SerperError(_serper_refused(r) or f"Serper 응답 오류입니다 (HTTP {r.status_code}).")
+        return int(r.json()["balance"])
+    except httpx.HTTPError as e:
+        raise SerperError("Serper 에 연결하지 못했습니다.") from e
+    except (KeyError, TypeError, ValueError) as e:
+        raise SerperError("Serper 응답을 읽지 못했습니다.") from e
+
+
+def estimate(n_keywords: int, sources: list[str], start: date | None, end: date | None, unit: str | None,
+             limit: int | None = None) -> dict:
+    """수집 전에 알리는 최대 사용량 (요청하지 않고 계산). 짧은 쪽에서 멈추므로 실제로는 더 적게 든다."""
+    n, chosen = len(periods(start, end, unit)), set(sources)
+    youtube = math.ceil(_youtube_limit(limit, unit) / limits.YOUTUBE["page"]) if "youtube" in chosen else 0
+    return {"serper_credits": n_keywords * len(chosen & SERPER.keys()) * n * serper_pages(limit),
+            "youtube_searches": n_keywords * n * youtube}
 
 
 def fetch_full_text(http: httpx.Client, url: str) -> str:
@@ -211,15 +357,16 @@ def collect(keyword: str | list[str], sources: list[str], limit: int | None = No
                         log.warning("%s 건너뜀: %s", src, UNAVAILABLE[src])
                         continue
                     if portal == "naver" and kind in NAVER:
-                        got = [d for d in _naver(http, kind, q["naver"], limit or 1000, start, end) if _matches(d, q)]
+                        got = [d for d in _naver(http, kind, q["naver"], limit or limits.NAVER["max"], start, end) if _matches(d, q)]
                     elif portal == "daum" and kind in DAUM:
-                        got = _daum(http, kind, q["plain"], limit or 2500, start, end)
-                    elif portal == "youtube":  # 수집단위를 쓰면 기간마다 검색 1회(50건, 할당량 100)
-                        got = [d for s, e in periods(start, end, unit)
-                               for d in _youtube(http, q["plain"], limit or (50 if unit else 500), s, e)]
+                        got = _daum(http, kind, q["plain"], limit or limits.DAUM["page"] * limits.DAUM["pages"], start, end)
+                    elif portal == "youtube":  # 수집단위를 쓰면 기간마다 검색 1회(50건)
+                        got = _youtube(http, q["plain"], _youtube_limit(limit, unit), start, end, unit)
                     elif src == "google:news":  # 기간 경계에서 겹칠 수 있어 링크로 중복을 없앤다
                         got = list({d["url"]: d for s, e in periods(start, end, unit)
                                     for d in _google_news(http, q["raw"], limit or 1000, s, e)}.values())
+                    elif src in SERPER:
+                        got = _serper(http, src, q["raw"], limit, start, end, unit)
                     else:
                         raise ValueError(f"알 수 없는 소스: {src} (가능: {', '.join(SOURCES)})")
                 except MissingKey as e:
@@ -232,7 +379,7 @@ def collect(keyword: str | list[str], sources: list[str], limit: int | None = No
             docs += got_kw
         if full_text:
             for doc in docs:
-                if doc["source"] in ("youtube", "google:news"):
+                if doc["source"] in ("youtube", "google:news", "google:facebook"):  # 페이스북은 로그인 화면이 나온다
                     continue
                 time.sleep(delay)
                 try:
@@ -248,7 +395,7 @@ def counts(keyword: str) -> list[dict]:
     with httpx.Client(timeout=20) as http:
         for kind, path in NAVER.items():
             try:
-                cid, secret = _env("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET")
+                cid, secret = _env(*KEYS["naver"])
                 r = http.get(f"https://naverapihub.apigw.ntruss.com/search/v1/{path}", params={"query": q["naver"], "display": 1},
                              headers={"X-NCP-APIGW-API-KEY-ID": cid, "X-NCP-APIGW-API-KEY": secret})
                 r.raise_for_status()
@@ -258,7 +405,7 @@ def counts(keyword: str) -> list[dict]:
             out.append({"source": f"naver:{kind}", "total": total})
         for kind, path in DAUM.items():
             try:
-                (key,) = _env("KAKAO_REST_KEY")
+                (key,) = _env(*KEYS["daum"])
                 r = http.get(f"https://dapi.kakao.com/v2/search/{path}", params={"query": q["plain"], "size": 1},
                              headers={"Authorization": f"KakaoAK {key}"})
                 r.raise_for_status()

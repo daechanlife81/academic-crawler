@@ -15,6 +15,7 @@ import typer
 from dotenv import load_dotenv
 
 from .export import write_tables
+from .local import limits
 
 app = typer.Typer(no_args_is_help=True, help=__doc__)
 textom = typer.Typer(no_args_is_help=True, help="TEXTOM 계정 자동화 (브라우저 로그인 세션 사용)")
@@ -175,13 +176,24 @@ def _write_jsonl(rows: list[dict], path: Path):
 
 
 def _local_collect(keywords, source, limit, start, end, full_text, unit=None) -> list[dict]:
-    from .local.collect import UNITS, collect
+    from .local.collect import SERPER, UNITS, SerperError, collect, estimate, has_key, serper_balance
     if len(keywords) > 5 or len(set(keywords)) != len(keywords):
         raise typer.BadParameter("수집 단어는 중복 없이 최대 5개까지 줄 수 있습니다.")
     if unit and unit not in UNITS:
         raise typer.BadParameter(f"--unit 은 {', '.join(UNITS)} 중 하나 (일·주·월·년)")
-    docs = collect(keywords, [s.strip() for s in source.split(",")], limit,
-                   date.fromisoformat(start) if start else None, date.fromisoformat(end) if end else None, full_text, unit=unit)
+    sources = [s.strip() for s in source.split(",")]
+    start, end = (date.fromisoformat(start) if start else None), (date.fromisoformat(end) if end else None)
+    # 묻지 않고 알리기만 한다 (스크립트·에이전트가 그대로 돌 수 있게)
+    serper = any(s in SERPER and has_key(s) for s in sources)
+    if serper:
+        credits = estimate(len(keywords), sources, start, end, unit, limit)["serper_credits"]
+        typer.echo(f"구글 웹문서·구글페이스북: Serper 크레딧 최대 {credits:,}개 사용 예정")
+    docs = collect(keywords, sources, limit, start, end, full_text, unit=unit)
+    if serper:
+        try:
+            typer.echo(f"Serper 남은 크레딧 {serper_balance():,}개 (방금 쓴 크레딧은 몇 초 뒤에 반영됩니다)")
+        except SerperError as e:
+            typer.secho(f"Serper 남은 크레딧을 확인하지 못했습니다. {e}", fg="yellow", err=True)
     if not docs:
         typer.secho("수집된 문서가 없습니다. .env 의 API 키와 소스를 확인하세요.", fg="red", err=True)
         raise typer.Exit(1)
@@ -219,9 +231,11 @@ def _local_analyze(token_docs, kinds, top, n, **kw) -> dict[str, pd.DataFrame]:
 KEYWORD = typer.Option(..., "--keyword", "-k", help="수집 단어. 여러 번 주면 한 수집리스트로 모은다 (최대 5개). "
                        'TEXTOM 연산자 "" + - | 는 네이버·구글에 적용')
 SOURCE = typer.Option("naver:blog,naver:news",
-                      help="naver:{blog,news,cafe,kin,web} daum:{blog,cafe,web,video} google:news youtube")
-LIMIT = typer.Option(None, help="소스별 최대 문서 수 (기본: API 최대치까지, TEXTOM 과 같음)")
-UNIT = typer.Option(None, help="수집단위 D|W|M|Y (일·주·월·년). 기간을 나눠 요청한다 (구글 뉴스·YouTube)")
+                      help="naver:{blog,news,cafe,kin,web} daum:{blog,cafe,web,video} google:{news,web,facebook} youtube "
+                           f"(google:web·google:facebook 은 Serper 크레딧: 요청 1회 {limits.SERPER['page']}건 = 1크레딧)")
+LIMIT = typer.Option(None, help="소스별 최대 문서 수 (기본: API 최대치까지, TEXTOM 과 같음). 구글 웹문서·구글페이스북은 기간마다 최대 "
+                     f"{limits.SERPER['page'] * limits.SERPER['pages']}건 (크레딧 {limits.SERPER['pages']}개)")
+UNIT = typer.Option(None, help="수집단위 D|W|M|Y (일·주·월·년). 기간을 나눠 요청한다 (구글·YouTube)")
 POS = typer.Option("noun", help="noun,verb,adjective,foreign,number")
 STOP = typer.Option(None, help="불용어 파일 (한 줄에 하나)")
 SYN = typer.Option(None, help="유의어 파일 (대표어,유의어,...)")
@@ -239,11 +253,11 @@ def local_collect(keyword: list[str] = KEYWORD, source: str = SOURCE, limit: int
     typer.echo(f"{len(docs)}건 → {out}")
 
 
-@local.command("academic")
+@local.command("academic", help=f"KCI 학술 논문 수집 (논문명·키워드·초록 검색, 단어마다 최대 {limits.KCI['max']:,}건) → jsonl. "
+               ".env 에 KCI_API_KEY 필요.")
 def local_academic(keyword: list[str] = typer.Option(..., "--keyword", "-k", help="수집 단어 (여러 번, 최대 5개)"),
                    start_year: int = typer.Option(..., help="시작 연도"), end_year: int = typer.Option(..., help="종료 연도"),
                    out: Path = typer.Option(Path("data/academic.jsonl"), "-o")):
-    """KCI 학술 논문 수집 (논문명·키워드·초록 검색, 단어마다 최대 1,000건) → jsonl. .env 에 KCI_API_KEY 필요."""
     from .local import academic
     from .local.collect import MissingKey
     try:

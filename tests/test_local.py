@@ -121,8 +121,8 @@ def test_series_textom_channels_zero_fill_and_trend():
     assert s["날짜"].tolist() == ["2026-01", "2026-02", "2026-03"]
     assert s["네이버(블로그)"].tolist() == [1, 0, 2] and s["구글(뉴스)"].tolist() == [0, 0, 2]
     assert "trend" not in s.attrs
-    assert [analyze.channel_label(c) for c in ("daum:cafe", "kci:article", "naver:kin", "upload")] == [
-        "다음(카페)", "KCI(논문)", "네이버(지식IN)", "upload"]
+    assert [analyze.channel_label(c) for c in ("daum:cafe", "kci:article", "naver:kin", "bigkinds:news", "upload")] == [
+        "다음(카페)", "KCI(논문)", "네이버(지식IN)", "빅카인즈(뉴스)", "upload"]
     assert analyze.series(docs, "D")["날짜"].iloc[:2].tolist() == ["2026-01-03", "2026-01-04"]  # 일 단위도 빈 날짜 채움
 
     w = analyze.series(docs, "M", ["a", "b"], trend=True)

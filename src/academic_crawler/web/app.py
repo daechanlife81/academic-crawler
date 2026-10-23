@@ -6,6 +6,7 @@ import re
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ..export import write_tables
-from ..local import dictionary
+from ..local import dictionary, limits
 from ..local.edit import apply_edits, suggest
 from ..local.pipeline import (ALL_KINDS, CUSTOM_TYPES, analyze_tables, columns_of, custom_example, network_tables,
                               read_rows, read_table)
@@ -148,8 +149,6 @@ def job_ldavis(job_id: str, download: bool = False):
 
 # ── 수집: 독립 수집 / 보유데이터(파일) → 수집리스트(데이터셋) ─────────────
 
-SOURCE_KEYS = {"naver": ("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"), "daum": ("KAKAO_REST_KEY",), "youtube": ("YOUTUBE_API_KEY",),
-               "google": (), "kci": ("KCI_API_KEY",)}
 # TEXTOM 수집단위별 최대 기간 (단위 없음은 3년)
 UNIT_LIMITS = {
     "D": (lambda s, e: (e - s).days > 60, "일 단위수집은 60일 이하로 생성 가능합니다."),
@@ -163,12 +162,30 @@ UNIT_TAIL = " 분석과정에서 함께 분석이 가능하니 수집과정에�
 @app.get("/api/sources")
 def sources():
     """채널별 키 유무 (값은 내보내지 않는다). unavailable: 공식 API 가 없어 수집할 수 없는 TEXTOM 채널.
-    KCI 는 키를 신청해 두었으면 신청일(KCI_KEY_REQUESTED)을 함께 돌려준다 → 수집 화면에 '신청 중'으로 보인다."""
-    from ..local.collect import SOURCES, UNAVAILABLE
-    has = lambda s: all(os.environ.get(k) for k in SOURCE_KEYS[s.split(":")[0]])  # noqa: E731
-    return ([{"id": s, "has_key": has(s)} for s in SOURCES]
-            + [{"id": "kci:article", "has_key": has("kci:article"), "requested": os.environ.get("KCI_KEY_REQUESTED", "").strip()}]
+    KCI 는 키를 신청해 두었으면 신청일(KCI_KEY_REQUESTED)을 함께 돌려준다 → 수집 화면에 '신청 중'으로 보인다.
+    serper: Serper 크레딧을 쓰는 채널 (크레딧이 떨어지면 화면에서 막는다)."""
+    from ..local.collect import SERPER, SOURCES, UNAVAILABLE, has_key
+    return ([{"id": s, "has_key": has_key(s), **({"serper": True} if s in SERPER else {})} for s in SOURCES]
+            + [{"id": "kci:article", "has_key": has_key("kci:article"), "requested": os.environ.get("KCI_KEY_REQUESTED", "").strip()}]
             + [{"id": s, "has_key": False, "unavailable": note} for s, note in UNAVAILABLE.items()])
+
+
+@app.get("/api/limits")
+def api_limits():
+    """API 한도 수치 (수집 화면 안내가 이 값으로 그려진다)."""
+    return limits.payload()
+
+
+@app.get("/api/serper/balance")
+def serper_credits():
+    """포털/채널 탭의 Serper 남은 크레딧. 키가 없으면 요청하지 않는다. 실패해도 200 으로 이유만 돌려준다 (키는 넣지 않는다)."""
+    from ..local.collect import MissingKey, SerperError, serper_balance
+    try:
+        return {"state": "ok", "balance": serper_balance()}
+    except MissingKey:
+        return {"state": "no_key"}
+    except SerperError as e:
+        return {"state": "error", "message": str(e)}
 
 
 def _keywords(words: list[str]) -> list[str]:
@@ -203,8 +220,8 @@ def _collect_job(progress, req: LocalCollect, keyword: str):
     return {"dataset": meta["id"]}
 
 
-@app.post("/api/collect")
-def local_collect(req: LocalCollect):
+def _validate_collect(req: LocalCollect) -> list[str]:
+    """수집 조건 검사. 통과하면 수집 단어 목록."""
     keywords = _keywords(req.keywords)
     if req.end < req.start:
         raise ValueError("종료일자는 시작일자보다 커야합니다.")
@@ -214,8 +231,26 @@ def local_collect(req: LocalCollect):
             raise ValueError(msg + UNIT_TAIL)
     elif req.end.toordinal() - req.start.toordinal() > 3 * 366:
         raise ValueError("수집기간은 최대 3년까지 설정 가능합니다.")
+    return keywords
+
+
+@app.post("/api/collect")
+def local_collect(req: LocalCollect):
+    keywords = _validate_collect(req)
     # TEXTOM 단어추가: 같은 수집조건으로 단어마다 수집리스트를 따로 만든다
     return {"jobs": [submit(kw, _collect_job, req, kw, kind="collect")["job_id"] for kw in keywords]}
+
+
+@app.post("/api/collect/estimate")
+def collect_estimate(req: LocalCollect):
+    """수집리스트생성 확인창: Serper 크레딧·YouTube 검색 최대 횟수. Serper 채널을 골랐고 키가 있으면 남은 크레딧도 (실패하면 null)."""
+    from ..local.collect import MissingKey, SerperError, estimate, serper_balance
+    est = estimate(len(_validate_collect(req)), req.sources, req.start, req.end, req.unit)
+    balance = None
+    if est["serper_credits"]:
+        with suppress(MissingKey, SerperError):
+            balance = serper_balance()
+    return {**est, "serper_balance": balance}
 
 
 @app.get("/api/collect/counts")

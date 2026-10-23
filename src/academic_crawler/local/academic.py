@@ -10,13 +10,13 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from .collect import _env
+from . import limits
+from .collect import KEYS, _env
 
 log = logging.getLogger(__name__)
 
 URL = "https://open.kci.go.kr/po/openapi/openApiSearch.kci"
 FIELDS = ("title", "keyword", "abstract")  # 논문명 · 키워드 · 초록
-MAX_DOCS = 1000
 
 
 class KciError(RuntimeError):
@@ -56,23 +56,23 @@ def parse(xml: bytes) -> tuple[int, list[dict]]:
     return total, docs
 
 
-def collect(keywords: list[str], start_year: int, end_year: int, limit: int = MAX_DOCS) -> list[dict]:
-    (key,) = _env("KCI_API_KEY")
-    out = []
+def collect(keywords: list[str], start_year: int, end_year: int, limit: int = limits.KCI["max"]) -> list[dict]:
+    (key,) = _env(*KEYS["kci"])
+    page_size, out = limits.KCI["page"], []
     with httpx.Client(timeout=30) as http:
         for kw in keywords:
             seen: dict[str, dict] = {}
             for field in FIELDS:
-                for page in range(1, limit // 100 + 1):
+                for page in range(1, limit // page_size + 1):
                     # 활용가이드: title 은 필수 파라미터다. 키워드·초록 검색도 빈 title 을 함께 보낸다
                     # (title 만 비고 다른 조건이 없을 때가 '검색 조건이 없습니다' 오류)
-                    r = http.get(URL, params={"apiCode": "articleSearch", "key": key, "title": "", field: kw, "page": page, "displayCount": 100,
-                                              "dateFrom": f"{start_year}01", "dateTo": f"{end_year}12"})
+                    r = http.get(URL, params={"apiCode": "articleSearch", "key": key, "title": "", field: kw, "page": page,
+                                              "displayCount": page_size, "dateFrom": f"{start_year}01", "dateTo": f"{end_year}12"})
                     r.raise_for_status()
                     total, docs = parse(r.content)
                     for d in docs:
                         seen.setdefault(d["id"] or d["url"], d)
-                    if page * 100 >= total or len(seen) >= limit:
+                    if page * page_size >= total or len(seen) >= limit:
                         break
                 if len(seen) >= limit:
                     break
