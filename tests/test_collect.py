@@ -114,4 +114,7 @@ def test_kci_collect_unions_fields_and_dedups(monkeypatch):
     assert route.call_count == 3  # 논문명·키워드·초록, 결과가 한 쪽이라 쪽마다 1회
     params = route.calls[0].request.url.params
     assert params["title"] == "디지털웰빙" and params["dateFrom"] == "202001" and params["dateTo"] == "202612"
+    # 키워드·초록 검색에도 필수 파라미터 title 을 빈 값으로 보낸다
+    assert [(c.request.url.params["title"], c.request.url.params.get("keyword"), c.request.url.params.get("abstract")) for c in route.calls[1:]] \
+        == [("", "디지털웰빙", None), ("", None, "디지털웰빙")]
     assert [d["id"] for d in docs] == ["ART003090001", "ART002990002"] and docs[0]["keyword"] == "디지털웰빙"
