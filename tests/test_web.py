@@ -236,3 +236,18 @@ def test_custom_files(client, tmp_path):
         t = client.post("/api/tablefile", files={"file": (f"{kind}.xlsx", r.content)}).json()
         assert len(t["columns"]) >= 2 and t["rows"], kind
     assert client.get("/api/custom/example/nope").status_code == 404
+
+
+def test_jobs_list_and_analysis_routes(client, tmp_path):
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    job = wait(client, client.post(f"/api/datasets/{ds}/refine", json={}).json()["job_id"])
+    listed = client.get("/api/jobs?kind=refine").json()
+    assert listed[0]["id"] == job["id"] and listed[0]["ds"] == ds and "result" not in listed[0]
+    url = f"/api/datasets/{ds}/versions/1/analysis"
+    assert client.get(f"{url}/word_freq").json() == {}
+    assert client.put(f"{url}/word_freq", json={"words": ["사과"]}).json()["words"] == ["사과"]
+    assert client.get(f"{url}/word_freq").json()["words"] == ["사과"]
+    assert client.get(f"{url}/nope").status_code == 404
+    assert client.get(f"/api/datasets/{ds}").json()["size"] > 0

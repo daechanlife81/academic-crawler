@@ -3,10 +3,14 @@
 <root>/<id>/meta.json            데이터명·출처·건수·기간·채널별 건수
 <root>/<id>/raw.jsonl            원문 docs {no, source, title, content, url, date}
 <root>/<id>/versions/<v>.jsonl   정제 docs (원문 + text + tokens)
-<root>/<id>/versions/<v>.json    전처리 옵션·변경단어·메모
+<root>/<id>/versions/<v>.json    전처리 옵션·변경단어·메모 (count = 전체 행, docs = 분석 대상 행)
+<root>/<id>/versions/<v>/analysis/<sub>.json   분석 콘솔 메뉴별 마지막 선택·파라미터·결과
+
+정제 docs 에서 tokens 가 빈 행(중복으로 비운 문서, 키워드 정제에서 제거한 문서)은 번호를 지키려고 남겨 두되 분석에서는 뺀다.
 """
 
 import json
+import os
 import re
 import shutil
 import uuid
@@ -71,6 +75,7 @@ class Store:
     def get(self, ds_id: str) -> dict:
         d = self._dir(ds_id)
         meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        meta["size"] = (d / "raw.jsonl").stat().st_size  # 수집 용량 (bytes)
         meta["versions"] = [json.loads(p.read_text(encoding="utf-8"))
                             for p in sorted((d / "versions").glob("*.json"), key=lambda p: int(p.stem))]
         return meta
@@ -96,7 +101,8 @@ class Store:
 
     def _save_version(self, ds_id: str, v: int, token_docs: list[dict], info: dict) -> dict:
         vdir = self._dir(ds_id) / "versions"
-        meta = {"v": v, "created": _now(), "count": len(token_docs), "changes": [], "memo": "", **info}
+        meta = {"v": v, "created": _now(), "count": len(token_docs), "docs": sum(bool(d["tokens"]) for d in token_docs),
+                "changes": [], "memo": "", **info}
         _write_jsonl(vdir / f"{v}.jsonl", token_docs)
         (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
         return meta
@@ -104,11 +110,13 @@ class Store:
     def update_version(self, ds_id: str, v: int, token_docs: list[dict], **info) -> dict:
         """기존 버전에 덮어쓴다 (키워드 정제 '기존버전 적용'). info 의 changes 는 이어 붙인다."""
         meta = self.version(ds_id, v)
-        meta.update(count=len(token_docs), updated=_now(), **{k: v_ for k, v_ in info.items() if k != "changes"})
+        meta.update(count=len(token_docs), docs=sum(bool(d["tokens"]) for d in token_docs), updated=_now(),
+                    **{k: v_ for k, v_ in info.items() if k != "changes"})
         meta["changes"] = meta.get("changes", []) + info.get("changes", [])
         vdir = self._dir(ds_id) / "versions"
         _write_jsonl(vdir / f"{v}.jsonl", token_docs)
         (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        shutil.rmtree(vdir / str(v), ignore_errors=True)  # 바뀐 버전의 분석 상태는 버린다
         return meta
 
     def version(self, ds_id: str, v: int) -> dict:
@@ -117,11 +125,38 @@ class Store:
             raise KeyError(f"정제 버전을 찾을 수 없습니다: {v}")
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def tokens(self, ds_id: str, v: int) -> list[dict]:
+    def rows(self, ds_id: str, v: int) -> list[dict]:
+        """정제 버전의 모든 행 (빈 행 포함, 번호 순서). 다운로드·업로드·미리보기·키워드 정제용."""
         self.version(ds_id, v)
         return _read_jsonl(self._dir(ds_id) / "versions" / f"{v}.jsonl")
 
+    def tokens(self, ds_id: str, v: int) -> list[dict]:
+        """분석 대상 행만 (tokens 가 빈 행은 뺀다)."""
+        return [d for d in self.rows(ds_id, v) if d["tokens"]]
+
     def delete_version(self, ds_id: str, v: int) -> None:
         self.version(ds_id, v)
+        vdir = self._dir(ds_id) / "versions"
         for ext in ("json", "jsonl"):
-            (self._dir(ds_id) / "versions" / f"{v}.{ext}").unlink()
+            (vdir / f"{v}.{ext}").unlink()
+        shutil.rmtree(vdir / str(v), ignore_errors=True)
+
+    # ── 분석 콘솔 상태 (메뉴별 마지막 선택·파라미터·결과) ─────────
+
+    def _analysis_path(self, ds_id: str, v: int, sub: str) -> Path:
+        self.version(ds_id, v)
+        return self._dir(ds_id) / "versions" / str(v) / "analysis" / f"{sub}.json"
+
+    def analysis(self, ds_id: str, v: int, sub: str) -> dict:
+        path = self._analysis_path(ds_id, v, sub)
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def save_analysis(self, ds_id: str, v: int, sub: str, patch: dict) -> dict:
+        """얕은 병합 후 원자적으로 쓴다 (임시 파일 → 바꿔치기)."""
+        path = self._analysis_path(ds_id, v, sub)
+        state = {**self.analysis(ds_id, v, sub), **patch, "saved": _now()}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+        return state

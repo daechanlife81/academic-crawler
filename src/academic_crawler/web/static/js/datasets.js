@@ -127,13 +127,15 @@ async function showDetail(main, id) {
   box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-export function pager(el, page, pages, onPage, total) {
-  if (pages <= 1) { el.innerHTML = total !== undefined ? `<span>총 ${total.toLocaleString()}건</span>` : ""; return; }
-  const from = Math.max(1, Math.min(page - 2, pages - 4)), to = Math.min(pages, from + 4);
+// TEXTOM .paging: « ‹ 1 2 3 › » (번호는 테두리 없음, 현재 쪽은 보라 밑줄). total 은 받지만 표시하지 않는다.
+export function pager(el, page, pages, onPage) {
+  pages = Math.max(1, pages || 1);
+  const from = Math.max(1, Math.min(page - 4, pages - 9)), to = Math.min(pages, from + 9);
   const nums = Array.from({ length: to - from + 1 }, (_, i) => from + i);
-  el.innerHTML = `<button data-p="1" ${page === 1 ? "disabled" : ""} aria-label="처음">«</button><button data-p="${page - 1}" ${page === 1 ? "disabled" : ""} aria-label="이전">‹</button>
-    ${nums.map((n) => `<button data-p="${n}" class="${n === page ? "on" : ""}">${n}</button>`).join("")}
-    <button data-p="${page + 1}" ${page === pages ? "disabled" : ""} aria-label="다음">›</button><button data-p="${pages}" ${page === pages ? "disabled" : ""} aria-label="끝">»</button>
-    ${total !== undefined ? `<span>총 ${total.toLocaleString()}건</span>` : ""}`;
-  $$("button", el).forEach((b) => (b.onclick = () => onPage(+b.dataset.p)));
+  el.innerHTML = `<button class="pg-edge" data-p="1" ${page <= 1 ? "disabled" : ""} aria-label="처음"><i class="fas fa-angle-double-left"></i></button>
+    <button class="pg-edge" data-p="${page - 1}" ${page <= 1 ? "disabled" : ""} aria-label="이전"><i class="fas fa-angle-left"></i></button>
+    <span class="pg-num">${nums.map((n) => `<button data-p="${n}" class="${n === page ? "on" : ""}">${n}</button>`).join("")}</span>
+    <button class="pg-edge" data-p="${page + 1}" ${page >= pages ? "disabled" : ""} aria-label="다음"><i class="fas fa-angle-right"></i></button>
+    <button class="pg-edge" data-p="${pages}" ${page >= pages ? "disabled" : ""} aria-label="끝"><i class="fas fa-angle-double-right"></i></button>`;
+  el.querySelectorAll("button").forEach((b) => (b.onclick = () => onPage(+b.dataset.p)));
 }

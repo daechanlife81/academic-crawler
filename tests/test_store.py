@@ -24,3 +24,22 @@ def test_store_dataset_and_versions(tmp_path):
         st.get("../../etc")
     with pytest.raises(ValueError):
         st.create("빈", "local", [])
+
+
+def test_rows_tokens_docs_size_and_analysis_state(tmp_path):
+    st = Store(tmp_path)
+    meta = st.create("사과", "local", [{"title": "a", "content": "b"}, {"title": "c", "content": "d"}])
+    assert st.get(meta["id"])["size"] > 0
+    v = st.add_version(meta["id"], [{"no": 1, "tokens": ["사과"]}, {"no": 2, "tokens": []}], {})
+    assert (v["count"], v["docs"]) == (2, 1)  # 빈 행은 번호를 지키려고 남기되 분석 대상 수에서 뺀다
+    assert len(st.rows(meta["id"], 1)) == 2 and [d["no"] for d in st.tokens(meta["id"], 1)] == [1]
+    assert st.analysis(meta["id"], 1, "word_freq") == {}
+    st.save_analysis(meta["id"], 1, "word_freq", {"words": ["사과"]})
+    state = st.save_analysis(meta["id"], 1, "word_freq", {"viz": {"type": "bar"}})
+    assert state["words"] == ["사과"] and state["viz"] == {"type": "bar"} and "saved" in state
+    st.update_version(meta["id"], 1, [{"no": 1, "tokens": ["배"]}, {"no": 2, "tokens": []}])
+    assert st.analysis(meta["id"], 1, "word_freq") == {}  # 버전이 바뀌면 분석 상태를 버린다
+    st.save_analysis(meta["id"], 1, "word_freq", {"words": ["배"]})
+    st.delete_version(meta["id"], 1)
+    st.add_version(meta["id"], [{"no": 1, "tokens": ["감"]}], {})
+    assert st.analysis(meta["id"], 1, "word_freq") == {}  # 번호를 다시 써도 예전 상태가 남지 않는다

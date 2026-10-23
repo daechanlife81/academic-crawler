@@ -6,7 +6,7 @@ import re
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -97,11 +97,19 @@ def _run_job(job_id: str, fn, args):
         job.update(state="error", message=str(e) or type(e).__name__)
 
 
-def submit(title: str, fn, *args) -> dict:
+def submit(title: str, fn, *args, kind: str = "", ds: str = "") -> dict:
+    """kind·ds 는 수집리스트·정제리스트·대시보드에 '수집중/정제중' 행을 보여 주는 데 쓴다."""
     job_id = uuid.uuid4().hex[:12]
-    JOBS[job_id] = {"id": job_id, "title": title, "state": "running", "message": "대기 중"}
+    JOBS[job_id] = {"id": job_id, "title": title, "state": "running", "message": "대기 중", "kind": kind, "ds": ds,
+                    "created": datetime.now().isoformat(timespec="seconds")}
     executor.submit(_run_job, job_id, fn, args)
     return {"job_id": job_id}
+
+
+@app.get("/api/jobs")
+def jobs_list(kind: str = ""):
+    rows = [{k: v for k, v in j.items() if k not in ("file", "result")} for j in JOBS.values() if not kind or j["kind"] == kind]
+    return sorted(rows, key=lambda j: j["created"], reverse=True)[:50]
 
 
 @app.get("/api/jobs/{job_id}")
@@ -153,7 +161,7 @@ def _collect_job(progress, req: LocalCollect):
 
 @app.post("/api/collect")
 def local_collect(req: LocalCollect):
-    return submit(f"수집_{req.keyword}", _collect_job, req)
+    return submit(req.keyword, _collect_job, req, kind="collect")
 
 
 @app.post("/api/upload")
@@ -228,7 +236,7 @@ def dataset_delete(ds_id: str):
 
 @app.get("/api/datasets/{ds_id}/docs")
 def dataset_docs(ds_id: str, q: str = "", page: int = 1, size: int = Query(50, ge=1, le=200), v: int | None = None):
-    docs = store().tokens(ds_id, v) if v else store().docs(ds_id)
+    docs = store().rows(ds_id, v) if v else store().docs(ds_id)
     if q:
         docs = [d for d in docs if q in d["title"] or q in d["content"]]
     rows = docs[(page - 1) * size: page * size]
@@ -282,13 +290,36 @@ def _refine_job(progress, ds_id: str, opt: RefineOptions):
 @app.post("/api/datasets/{ds_id}/refine")
 def dataset_refine(ds_id: str, opt: RefineOptions):
     name = store().get(ds_id)["name"]
-    return submit(f"전처리_{name}", _refine_job, ds_id, opt)
+    return submit(f"전처리_{name}", _refine_job, ds_id, opt, kind="refine", ds=ds_id)
 
 
 @app.delete("/api/datasets/{ds_id}/versions/{v}")
 def version_delete(ds_id: str, v: int):
     store().delete_version(ds_id, v)
     return {"ok": True}
+
+
+# ── 분석 콘솔 상태 (메뉴별 마지막 선택·파라미터·결과) ─────────────────
+
+CONSOLE_SUBS = {f"{m}_{s}" for m, subs in {"word": ("freq", "ngram", "tfidf", "series"), "topic": ("perf", "lda"),
+                "matrix": ("mode1", "mode2"), "network": ("attr", "centrality", "ego", "shortest", "concor", "cluster"),
+                "qap": ("corr", "reg"), "senti": ("doc", "word")}.items() for s in subs}
+
+
+def _console_sub(sub: str) -> str:
+    if sub not in CONSOLE_SUBS:
+        raise HTTPException(404, "알 수 없는 분석 메뉴")
+    return sub
+
+
+@app.get("/api/datasets/{ds_id}/versions/{v}/analysis/{sub}")
+def analysis_get(ds_id: str, v: int, sub: str):
+    return store().analysis(ds_id, v, _console_sub(sub))
+
+
+@app.put("/api/datasets/{ds_id}/versions/{v}/analysis/{sub}")
+def analysis_put(ds_id: str, v: int, sub: str, patch: dict):
+    return store().save_analysis(ds_id, v, _console_sub(sub), patch)
 
 
 # ── 키워드 정제 (바로편집) · 정제 업로드 ─────────────────────────────────
@@ -303,7 +334,7 @@ class Edit(BaseModel):
 def version_edit(ds_id: str, v: int, req: Edit):
     st = store()
     base = st.version(ds_id, v)
-    docs, changes = apply_edits(st.tokens(ds_id, v), [(b.strip(), a.strip()) for b, a in req.changes if b.strip()])
+    docs, changes = apply_edits(st.rows(ds_id, v), [(b.strip(), a.strip()) for b, a in req.changes if b.strip()])
     if req.mode == "apply":
         return st.update_version(ds_id, v, docs, changes=changes, **({"memo": req.memo} if req.memo else {}))
     return st.add_version(ds_id, docs, {"options": base.get("options", {}), "from": v,
@@ -319,7 +350,7 @@ def version_suggest(ds_id: str, v: int, n: int = Query(2, ge=2, le=4), top: int 
 async def version_upload(ds_id: str, v: int, file: UploadFile = File(...)):
     """정제 업로드: [다운로드]로 받은 정제데이터 xlsx 를 고쳐 올리면 새 버전이 된다 (번호가 같아야 함)."""
     st = store()
-    base = {d["no"]: d for d in st.tokens(ds_id, v)}
+    base = {d["no"]: d for d in st.rows(ds_id, v)}
     path = OUT / "uploads" / f"refined_{uuid.uuid4().hex[:12]}.xlsx"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(await file.read())
@@ -536,7 +567,7 @@ def _topic_job(progress, ds_id: str, v: int, req: TopicReq):
 def version_topic(ds_id: str, v: int, req: TopicReq):
     store().version(ds_id, v)
     name = store().get(ds_id)["name"].strip('"')
-    return submit(f"{name}_v{v}_{'최적토픽' if req.mode == 'perf' else 'LDA'}", _topic_job, ds_id, v, req)
+    return submit(f"{name}_v{v}_{'최적토픽' if req.mode == 'perf' else 'LDA'}", _topic_job, ds_id, v, req, kind="topic", ds=ds_id)
 
 
 def _qap_job(progress, mode: str, paths: list[tuple[str, Path]], kind: str, permutations: int):
@@ -634,7 +665,7 @@ async def senti_doc(ds_id: str, v: int, method: str = Form(...), file: UploadFil
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(await file.read())
     name = {"jev": "Jev", "bayes": "베이지안", "electra": "ELECTRA"}[method]
-    return submit(f"감성분석_{name}", _senti_doc_job, ds_id, v, method, path)
+    return submit(f"감성분석_{name}", _senti_doc_job, ds_id, v, method, path, kind="senti", ds=ds_id)
 
 
 class SentiWord(BaseModel):
@@ -649,7 +680,7 @@ def _senti_word_job(progress, ds_id: str, v: int, top: int):
 @app.post("/api/datasets/{ds_id}/versions/{v}/senti/word")
 def senti_word(ds_id: str, v: int, req: SentiWord):
     store().version(ds_id, v)
-    return submit("감성어휘", _senti_word_job, ds_id, v, req.top)
+    return submit("감성어휘", _senti_word_job, ds_id, v, req.top, kind="senti", ds=ds_id)
 
 
 # ── 커스터마이징 ────────────────────────────────────────────────────────
@@ -693,7 +724,7 @@ async def wordfile(file: UploadFile = File(...)):
 def version_refined(ds_id: str, v: int):
     """정제 데이터 다운로드 (TEXTOM 정제데이터 xlsx 형식: 번호·제목·본문·채널·url·날짜·정제데이터)."""
     meta = store().get(ds_id)
-    rows = store().tokens(ds_id, v)
+    rows = store().rows(ds_id, v)
     df = pd.DataFrame({"번호": [r["no"] for r in rows], "제목": [r["title"] for r in rows], "본문": [r["content"] for r in rows],
                        "채널": [r["source"] for r in rows], "url": [r["url"] for r in rows], "날짜": [r["date"] for r in rows],
                        "정제데이터": [" ".join(r["tokens"]) for r in rows]})
