@@ -62,8 +62,8 @@ def test_upload_import_then_refine_and_analyze(client, tmp_path):
 
 
 def test_upload_rejects_other_types(client):
-    r = client.post("/api/upload", files={"file": ("a.txt", b"x")})
-    assert r.status_code == 400
+    r = client.post("/api/upload", files={"file": ("a.pdf", b"x")})
+    assert r.status_code == 400 and "txt" in r.json()["detail"]
 
 
 def test_textom_session_error_is_409(client):
@@ -251,3 +251,60 @@ def test_jobs_list_and_analysis_routes(client, tmp_path):
     assert client.get(f"{url}/word_freq").json()["words"] == ["사과"]
     assert client.get(f"{url}/nope").status_code == 404
     assert client.get(f"/api/datasets/{ds}").json()["size"] > 0
+
+
+def test_collect_validation_and_multi_keyword_dataset(client, monkeypatch):
+    import academic_crawler.local.collect as lc
+    body = {"keywords": ["사과"], "sources": ["naver:news"], "start": "2026-01-01", "end": "2026-03-31"}
+    assert client.post("/api/collect", json={**body, "keywords": ["사과", "사과 "]}).json()["detail"] == "중복된 키워드가 있습니다."
+    assert client.post("/api/collect", json={**body, "keywords": list("가나다라마바")}).json()["detail"] == "최대 5개까지 등록 가능"
+    r = client.post("/api/collect", json={**body, "unit": "D"})
+    assert r.status_code == 400 and r.json()["detail"].startswith("일 단위수집은 60일 이하로")
+    assert client.post("/api/collect", json={**body, "end": "2025-12-31"}).json()["detail"] == "종료일자는 시작일자보다 커야합니다."
+    seen = {}
+
+    def fake(keywords, sources, limit, start, end, full_text, unit=None):
+        seen.update(keywords=keywords, unit=unit, limit=limit)
+        return [{"source": "naver:news", "title": f"{k} 기사", "content": "x", "url": f"u{k}", "date": "2026-02-01", "keyword": k}
+                for k in keywords]
+    monkeypatch.setattr(lc, "collect", fake)
+    job = wait(client, client.post("/api/collect", json={**body, "keywords": ["사과", "배"], "unit": "M"}).json()["job_id"])
+    meta = client.get(f"/api/datasets/{job['result']['dataset']}").json()
+    assert meta["name"] == "사과│배" and seen == {"keywords": ["사과", "배"], "unit": "M", "limit": None}
+    assert meta["info"]["unit"] == "M" and meta["info"]["keywords"] == ["사과", "배"]
+    docs = client.get(f"/api/datasets/{meta['id']}/docs?src=naver:news").json()
+    assert [d["keyword"] for d in docs["rows"]] == ["사과", "배"]
+    chans = client.get(f"/api/datasets/{meta['id']}/channels").json()
+    assert chans[0]["source"] == "naver:news" and chans[0]["count"] == 2 and chans[0]["size"] > 0
+    assert client.get("/api/jobs?kind=collect").json()[0]["title"] == "사과│배"
+
+
+def test_academic_collect_and_sources(client, monkeypatch):
+    from academic_crawler.local import academic
+    monkeypatch.setattr(academic, "collect", lambda kws, s, e: [
+        {"source": "kci:article", "title": "논문", "content": "국문 초록", "abstract_en": "English", "url": "k1",
+         "date": "2024-06-01", "keyword": kws[0]}])
+    job = wait(client, client.post("/api/collect/academic", json={"keywords": ["웰빙"], "start_year": 2020, "end_year": 2026}).json()["job_id"])
+    meta = client.get(f"/api/datasets/{job['result']['dataset']}").json()
+    assert meta["origin"] == "academic" and client.get(f"/api/datasets/{meta['id']}/docs").json()["rows"][0]["abstract_en"] == "English"
+    rows = {r["id"]: r for r in client.get("/api/sources").json()}
+    assert rows["google:news"]["has_key"] and "kci:article" in rows and rows["daum:news"]["unavailable"]
+
+
+def test_counts_and_positional_upload(client, monkeypatch, tmp_path):
+    import academic_crawler.local.collect as lc
+    monkeypatch.setattr(lc, "counts", lambda w: [{"source": "naver:blog", "total": 12}])
+    out = client.get("/api/collect/counts", params={"keyword": "사과, 배"}).json()
+    assert [o["keyword"] for o in out] == ["사과", "배"] and out[0]["rows"][0]["total"] == 12
+    assert client.get("/api/collect/counts", params={"keyword": "a,b,c,d,e,f"}).status_code == 400
+    path = tmp_path / "mine.csv"
+    pd.DataFrame({"헤드": ["제목1", "제목2"], "내용": ["본문1", "본문2"], "출처": ["news", ""], "일자": ["2022-01-31", "x"]}).to_csv(
+        path, index=False, encoding="cp949")
+    up = client.post("/api/upload", files={"file": ("mine.csv", path.read_bytes())}).json()
+    meta = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "mine"}).json()
+    rows = client.get(f"/api/datasets/{meta['id']}/docs").json()["rows"]
+    assert [(r["title"], r["content"], r["source"], r["date"]) for r in rows] == [
+        ("제목1", "본문1", "news", "2022-01-31"), ("제목2", "본문2", "upload", "")]
+    up = client.post("/api/upload", files={"file": ("lines.txt", "첫 문서\n\n둘째 문서\n".encode())}).json()
+    meta = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "lines"}).json()
+    assert meta["count"] == 2

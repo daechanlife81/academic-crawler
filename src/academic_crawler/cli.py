@@ -174,10 +174,14 @@ def _write_jsonl(rows: list[dict], path: Path):
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
 
-def _local_collect(keyword, source, limit, start, end, full_text) -> list[dict]:
-    from .local.collect import collect
-    docs = collect(keyword, [s.strip() for s in source.split(",")], limit,
-                   date.fromisoformat(start) if start else None, date.fromisoformat(end) if end else None, full_text)
+def _local_collect(keywords, source, limit, start, end, full_text, unit=None) -> list[dict]:
+    from .local.collect import UNITS, collect
+    if len(keywords) > 5 or len(set(keywords)) != len(keywords):
+        raise typer.BadParameter("수집 단어는 중복 없이 최대 5개까지 줄 수 있습니다.")
+    if unit and unit not in UNITS:
+        raise typer.BadParameter(f"--unit 은 {', '.join(UNITS)} 중 하나 (일·주·월·년)")
+    docs = collect(keywords, [s.strip() for s in source.split(",")], limit,
+                   date.fromisoformat(start) if start else None, date.fromisoformat(end) if end else None, full_text, unit=unit)
     if not docs:
         typer.secho("수집된 문서가 없습니다. .env 의 API 키와 소스를 확인하세요.", fg="red", err=True)
         raise typer.Exit(1)
@@ -212,8 +216,12 @@ def _local_analyze(token_docs, kinds, top, n, **kw) -> dict[str, pd.DataFrame]:
         raise typer.BadParameter(str(e)) from e
 
 
-KEYWORD = typer.Option(..., "--keyword", "-k")
-SOURCE = typer.Option("naver:blog,naver:news", help="naver:{blog,news,cafe,kin,web} daum:{blog,cafe,web,video} youtube")
+KEYWORD = typer.Option(..., "--keyword", "-k", help="수집 단어. 여러 번 주면 한 수집리스트로 모은다 (최대 5개). "
+                       'TEXTOM 연산자 "" + - | 는 네이버·구글에 적용')
+SOURCE = typer.Option("naver:blog,naver:news",
+                      help="naver:{blog,news,cafe,kin,web} daum:{blog,cafe,web,video} google:news youtube")
+LIMIT = typer.Option(None, help="소스별 최대 문서 수 (기본: API 최대치까지, TEXTOM 과 같음)")
+UNIT = typer.Option(None, help="수집단위 D|W|M|Y (일·주·월·년). 기간을 나눠 요청한다 (구글 뉴스·YouTube)")
 POS = typer.Option("noun", help="noun,verb,adjective,foreign,number")
 STOP = typer.Option(None, help="불용어 파일 (한 줄에 하나)")
 SYN = typer.Option(None, help="유의어 파일 (대표어,유의어,...)")
@@ -222,11 +230,27 @@ DICT = typer.Option([], "--dict", help="사용자사전 그룹 (여러 번 줄 �
 
 
 @local.command("collect")
-def local_collect(keyword: str = KEYWORD, source: str = SOURCE, limit: int = typer.Option(100, help="소스별 최대 문서 수"),
-                  start: str = None, end: str = None, full_text: bool = typer.Option(False, help="원문 페이지 본문까지 수집"),
+def local_collect(keyword: list[str] = KEYWORD, source: str = SOURCE, limit: int = LIMIT, start: str = None, end: str = None,
+                  unit: str = UNIT, full_text: bool = typer.Option(False, help="원문 페이지 본문까지 수집"),
                   out: Path = typer.Option(Path("data/raw.jsonl"), "-o")):
     """공식 검색 API 로 문서 수집 → jsonl."""
-    docs = _local_collect(keyword, source, limit, start, end, full_text)
+    docs = _local_collect(keyword, source, limit, start, end, full_text, unit)
+    _write_jsonl(docs, out)
+    typer.echo(f"{len(docs)}건 → {out}")
+
+
+@local.command("academic")
+def local_academic(keyword: list[str] = typer.Option(..., "--keyword", "-k", help="수집 단어 (여러 번, 최대 5개)"),
+                   start_year: int = typer.Option(..., help="시작 연도"), end_year: int = typer.Option(..., help="종료 연도"),
+                   out: Path = typer.Option(Path("data/academic.jsonl"), "-o")):
+    """KCI 학술 논문 수집 (논문명·키워드·초록 검색, 단어마다 최대 1,000건) → jsonl. .env 에 KCI_API_KEY 필요."""
+    from .local import academic
+    from .local.collect import MissingKey
+    try:
+        docs = academic.collect(keyword, start_year, end_year)
+    except (MissingKey, academic.KciError) as e:
+        typer.secho(f"KCI 수집 실패: {e}", fg="red", err=True)
+        raise typer.Exit(1) from e
     _write_jsonl(docs, out)
     typer.echo(f"{len(docs)}건 → {out}")
 
@@ -434,17 +458,17 @@ def local_viz(kind: str = typer.Argument(..., help="wordcloud|bar|ego|pie|line|n
 
 
 @local.command("run")
-def local_run(keyword: str = KEYWORD, source: str = SOURCE, limit: int = 100, start: str = None, end: str = None,
-              full_text: bool = False, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,
+def local_run(keyword: list[str] = KEYWORD, source: str = SOURCE, limit: int = LIMIT, start: str = None, end: str = None,
+              unit: str = UNIT, full_text: bool = False, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,
               min_len: int = 2, kind: str = "freq,tfidf,ngram,matrix", top: int = 50, n: int = 2,
               out: Path = typer.Option(None, "-o", help="기본: out/<키워드>.xlsx")):
     """수집 → 정제 → 분석 → 내보내기 한 번에."""
-    docs = _local_collect(keyword, source, limit, start, end, full_text)
+    docs = _local_collect(keyword, source, limit, start, end, full_text, unit)
     token_docs = _local_refine(docs, pos, stopwords, synonyms, user_words, min_len, True)
     tables = _local_analyze(token_docs, _kinds(kind), top, n)
     from .local.pipeline import documents_table
     tables["documents"] = documents_table(token_docs)
-    out = out or Path("out") / f"{keyword}.xlsx"
+    out = out or Path("out") / f"{'│'.join(keyword)}.xlsx"
     typer.echo(f"{len(docs)}건 수집, {len(token_docs)}건 분석 → {write_tables(tables, out)}")
     if "freq" in tables:
         _print(tables["freq"], 15)

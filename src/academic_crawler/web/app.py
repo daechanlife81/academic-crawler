@@ -129,46 +129,115 @@ def job_download(job_id: str):
 
 # ── 수집: 독립 수집 / 보유데이터(파일) → 수집리스트(데이터셋) ─────────────
 
-SOURCE_KEYS = {"naver": ("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"), "daum": ("KAKAO_REST_KEY",), "youtube": ("YOUTUBE_API_KEY",)}
+SOURCE_KEYS = {"naver": ("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"), "daum": ("KAKAO_REST_KEY",), "youtube": ("YOUTUBE_API_KEY",),
+               "google": (), "kci": ("KCI_API_KEY",)}
+# TEXTOM 수집단위별 최대 기간 (단위 없음은 3년)
+UNIT_LIMITS = {
+    "D": (lambda s, e: (e - s).days > 60, "일 단위수집은 60일 이하로 생성 가능합니다."),
+    "W": (lambda s, e: (e.year - s.year) * 12 + e.month - s.month > 6, "주 단위수집은 6개월 이하로 생성 가능합니다."),
+    "M": (lambda s, e: (e.year - s.year) * 12 + e.month - s.month > 36, "월 단위수집은 36개월 이하로 생성 가능합니다."),
+    "Y": (lambda s, e: e.year - s.year > 10, "년 단위수집은 10년 이하로 생성 가능합니다."),
+}
+UNIT_TAIL = " 분석과정에서 함께 분석이 가능하니 수집과정에서는 별개로 수집을 진행해주세요."
 
 
 @app.get("/api/sources")
 def sources():
-    from ..local.collect import SOURCES
-    return [{"id": s, "has_key": all(os.environ.get(k) for k in SOURCE_KEYS[s.split(":")[0]])} for s in SOURCES]
+    """채널별 키 유무 (값은 내보내지 않는다). unavailable: 공식 API 가 없어 수집할 수 없는 TEXTOM 채널."""
+    from ..local.collect import SOURCES, UNAVAILABLE
+    has = lambda s: all(os.environ.get(k) for k in SOURCE_KEYS[s.split(":")[0]])  # noqa: E731
+    return ([{"id": s, "has_key": has(s)} for s in [*SOURCES, "kci:article"]]
+            + [{"id": s, "has_key": False, "unavailable": note} for s, note in UNAVAILABLE.items()])
+
+
+def _keywords(words: list[str]) -> list[str]:
+    words = [w.strip() for w in words if w.strip()]
+    if not words:
+        raise ValueError("키워드를 입력해주세요")
+    if len(words) > 5:
+        raise ValueError("최대 5개까지 등록 가능")
+    if len(set(words)) != len(words):
+        raise ValueError("중복된 키워드가 있습니다.")
+    return words
 
 
 class LocalCollect(BaseModel):
-    keyword: str = Field(min_length=1)
+    keywords: list[str] = Field(min_length=1)
     sources: list[str] = Field(min_length=1)
-    limit: int = Field(100, ge=1, le=1000)
-    start: date | None = None
-    end: date | None = None
+    start: date
+    end: date
+    unit: str | None = Field(None, pattern="^[DWMY]$")
     full_text: bool = False
 
 
-def _collect_job(progress, req: LocalCollect):
+def _collect_job(progress, req: LocalCollect, keywords: list[str]):
     from ..local.collect import collect
     progress("수집 중")
-    docs = collect(req.keyword, req.sources, req.limit, req.start, req.end, req.full_text)
+    docs = collect(keywords, req.sources, None, req.start, req.end, req.full_text, unit=req.unit)
     if not docs:
-        raise ValueError("수집된 문서가 없습니다. API 키와 소스를 확인하세요.")
-    meta = store().create(f'"{req.keyword}"', "local", docs, {
-        "keyword": req.keyword, "sources": req.sources, "limit": req.limit, "full_text": req.full_text,
-        "start": req.start.isoformat() if req.start else "", "end": req.end.isoformat() if req.end else ""})
+        raise ValueError("수집된 문서가 없습니다. API 키와 채널을 확인하세요.")
+    meta = store().create("│".join(keywords), "local", docs, {
+        "keywords": keywords, "sources": req.sources, "unit": req.unit, "full_text": req.full_text,
+        "start": req.start.isoformat(), "end": req.end.isoformat()})
     return {"dataset": meta["id"]}
 
 
 @app.post("/api/collect")
 def local_collect(req: LocalCollect):
-    return submit(req.keyword, _collect_job, req, kind="collect")
+    keywords = _keywords(req.keywords)
+    if req.end < req.start:
+        raise ValueError("종료일자는 시작일자보다 커야합니다.")
+    if req.unit:
+        too_long, msg = UNIT_LIMITS[req.unit]
+        if too_long(req.start, req.end):
+            raise ValueError(msg + UNIT_TAIL)
+    elif req.end.toordinal() - req.start.toordinal() > 3 * 366:
+        raise ValueError("수집기간은 최대 3년까지 설정 가능합니다.")
+    return submit("│".join(keywords), _collect_job, req, keywords, kind="collect")
+
+
+@app.get("/api/collect/counts")
+def collect_counts(keyword: str):
+    """단어 검색량 자리: 쉼표로 나눈 단어(최대 5개)마다 채널별 검색 결과 수."""
+    from ..local.collect import counts
+    words = [w.strip() for w in keyword.split(",") if w.strip()]
+    if not words:
+        raise ValueError("키워드를 입력 해 주세요.")
+    if len(words) > 5:
+        raise ValueError("네이버 API 제한으로 인해, 5개 이하의 키워드만 동시에 미리보기가 가능합니다.")
+    return [{"keyword": w, "rows": counts(w)} for w in words]
+
+
+class AcademicCollect(BaseModel):
+    keywords: list[str] = Field(min_length=1)
+    start_year: int = Field(ge=1900, le=2100)
+    end_year: int = Field(ge=1900, le=2100)
+
+
+def _academic_job(progress, req: AcademicCollect, keywords: list[str]):
+    from ..local import academic
+    progress("KCI 논문 수집 중")
+    docs = academic.collect(keywords, req.start_year, req.end_year)
+    if not docs:
+        raise ValueError("수집된 논문이 없습니다.")
+    meta = store().create("│".join(keywords), "academic", docs, {
+        "keywords": keywords, "sources": ["kci:article"], "start": f"{req.start_year}-01-01", "end": f"{req.end_year}-12-31"})
+    return {"dataset": meta["id"]}
+
+
+@app.post("/api/collect/academic")
+def academic_collect(req: AcademicCollect):
+    keywords = _keywords(req.keywords)
+    if req.end_year < req.start_year:
+        raise ValueError("종료일자는 시작일자보다 커야합니다.")
+    return submit("│".join(keywords), _academic_job, req, keywords, kind="academic")
 
 
 @app.post("/api/upload")
 async def upload(file: UploadFile = File(...)):
     ext = Path(file.filename or "").suffix.lower()
-    if ext not in (".xlsx", ".csv"):
-        raise ValueError("xlsx 또는 csv 파일만 올릴 수 있습니다.")
+    if ext not in (".xlsx", ".csv", ".txt"):
+        raise ValueError("xlsx,csv,txt 확장자 파일만 사용 가능합니다.")
     upload_id = uuid.uuid4().hex[:12]
     path = OUT / "uploads" / f"{upload_id}{ext}"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,11 +248,23 @@ async def upload(file: UploadFile = File(...)):
     return {"upload_id": upload_id, "filename": file.filename, "columns": cols, "detected": detected}
 
 
+@app.get("/api/upload/example")
+def upload_example():
+    """보유데이터 예시파일 (A 제목, B 본문, C 채널, D 날짜)."""
+    path = OUT / "uploads" / "보유데이터_예시.xlsx"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"제목": ["디지털 웰빙 확산", "청소년 디지털 디톡스"],
+                      "본문": ["스마트폰 사용 시간을 줄이려는 사람이 늘고 있다.", "방학을 맞아 학교들이 디지털 디톡스 프로그램을 연다."],
+                      "채널": ["news", "blog"], "날짜": ["2026-01-31", "2026-01-31"]}).to_excel(path, index=False)
+    return FileResponse(path, filename=path.name)
+
+
 class UploadImport(BaseModel):
     upload_id: str = Field(pattern=r"^[0-9a-f]{12}$")
     name: str = Field(min_length=1)
     title_col: str | None = None
-    content_col: str
+    content_col: str | None = None  # 없으면 TEXTOM 보유데이터 규칙(제목/본문 머리글, 아니면 A·B·C·D 위치)
 
 
 def _import_docs(name: str, origin: str, docs: list[dict], info: dict) -> dict:
@@ -202,7 +283,7 @@ def upload_import(req: UploadImport):
     path = next((OUT / "uploads").glob(f"{req.upload_id}.*"), None)
     if path is None:
         raise HTTPException(404, "업로드한 파일을 찾을 수 없습니다.")
-    docs = read_table(path, req.title_col or None, req.content_col)
+    docs = read_table(path, req.title_col or None, req.content_col or None)
     return _import_docs(req.name, "upload", docs, {"file": path.name, "title_col": req.title_col, "content_col": req.content_col})
 
 
@@ -234,9 +315,18 @@ def dataset_delete(ds_id: str):
     return {"ok": True}
 
 
+@app.get("/api/datasets/{ds_id}/channels")
+def dataset_channels(ds_id: str):
+    """수집리스트 '데이터 선택' 표: 채널(섹션)별 수집량과 용량."""
+    return store().channel_sizes(ds_id)
+
+
 @app.get("/api/datasets/{ds_id}/docs")
-def dataset_docs(ds_id: str, q: str = "", page: int = 1, size: int = Query(50, ge=1, le=200), v: int | None = None):
+def dataset_docs(ds_id: str, q: str = "", page: int = 1, size: int = Query(50, ge=1, le=200), v: int | None = None,
+                 src: str = ""):
     docs = store().rows(ds_id, v) if v else store().docs(ds_id)
+    if src:
+        docs = [d for d in docs if d["source"] == src]
     if q:
         docs = [d for d in docs if q in d["title"] or q in d["content"]]
     rows = docs[(page - 1) * size: page * size]

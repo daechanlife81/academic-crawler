@@ -10,6 +10,7 @@ import * as textom from "./textom.js";
 import * as edit from "./edit.js";
 import * as dict from "./dict.js";
 import * as custom from "./custom.js";
+import * as preview from "./preview.js";
 
 // group: 왼쪽 메뉴 대분류, bare: 사이드바·헤더 없는 새 창 화면
 const ROUTES = {
@@ -23,6 +24,7 @@ const ROUTES = {
   custom: { title: "커스터마이징", page: custom },
   dict: { title: "사용자사전", page: dict },
   textom: { title: "TEXTOM 계정", page: textom },
+  preview: { title: "데이터 미리보기", page: preview, bare: true },
 };
 
 export function go(route, params = {}) {
@@ -33,7 +35,7 @@ export function go(route, params = {}) {
 let current = null;
 function render() {
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
-  const name = ROUTES[path] ? path : "collect";
+  const name = ROUTES[path] ? path : "dashboard";
   const route = ROUTES[name];
   const params = Object.fromEntries(new URLSearchParams(query || ""));
   current?.leave?.();

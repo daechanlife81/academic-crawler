@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaData>
+  <inputData>
+    <key>invalidkey000</key>
+    <apiCode>articleSearch</apiCode>
+    <title><![CDATA[디지털]]></title>
+    <page>1</page>
+    <displayCount>10</displayCount>
+  </inputData>
+  <outputData>
+    <result>
+      <resultMsg>등록되지 않은 key 입니다.</resultMsg>
+    </result>
+  </outputData>
+</MetaData>

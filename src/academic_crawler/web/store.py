@@ -1,7 +1,7 @@
 """웹 데이터셋 저장소. TEXTOM 의 수집리스트·정제리스트처럼 원문과 정제 버전을 파일로 둔다.
 
 <root>/<id>/meta.json            데이터명·출처·건수·기간·채널별 건수
-<root>/<id>/raw.jsonl            원문 docs {no, source, title, content, url, date}
+<root>/<id>/raw.jsonl            원문 docs {no, source, title, content, url, date, keyword?, abstract_en?}
 <root>/<id>/versions/<v>.jsonl   정제 docs (원문 + text + tokens)
 <root>/<id>/versions/<v>.json    전처리 옵션·변경단어·메모 (count = 전체 행, docs = 분석 대상 행)
 <root>/<id>/versions/<v>/analysis/<sub>.json   분석 콘솔 메뉴별 마지막 선택·파라미터·결과
@@ -56,8 +56,11 @@ class Store:
         d = self.root / ds_id
         # 검색 API 의 <b> 강조 태그·HTML 엔티티는 지우고 저장한다
         rows = [{"no": i, "source": doc.get("source", ""), "title": clean_text(doc.get("title", "")),
-                 "content": clean_text(doc.get("content", "")),
-                 "url": doc.get("url", ""), "date": doc.get("date", "") or ""} for i, doc in enumerate(docs, 1)]
+                 "content": clean_text(doc.get("content", "")), "url": doc.get("url", ""), "date": doc.get("date", "") or "",
+                 # 여러 단어로 모은 수집리스트의 수집 단어, 학술 논문의 다국어 초록
+                 **({"keyword": doc["keyword"]} if doc.get("keyword") else {}),
+                 **({"abstract_en": clean_text(doc["abstract_en"])} if doc.get("abstract_en") else {})}
+                for i, doc in enumerate(docs, 1)]
         dates = sorted(r["date"] for r in rows if r["date"])
         meta = {"id": ds_id, "name": name, "origin": origin, "created": _now(), "count": len(rows),
                 "period": [dates[0], dates[-1]] if dates else None,
@@ -82,6 +85,17 @@ class Store:
 
     def docs(self, ds_id: str) -> list[dict]:
         return _read_jsonl(self._dir(ds_id) / "raw.jsonl")
+
+    def channel_sizes(self, ds_id: str) -> list[dict]:
+        """채널(source)별 문서 수와 용량(raw.jsonl 줄 바이트 합)."""
+        out: dict[str, dict] = {}
+        with (self._dir(ds_id) / "raw.jsonl").open("rb") as f:
+            for line in f:
+                if line.strip():
+                    row = out.setdefault(json.loads(line)["source"], {"count": 0, "size": 0})
+                    row["count"] += 1
+                    row["size"] += len(line)
+        return [{"source": k, **v} for k, v in out.items()]
 
     def rename(self, ds_id: str, name: str) -> None:
         path = self._dir(ds_id) / "meta.json"
