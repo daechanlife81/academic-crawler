@@ -119,8 +119,17 @@ legend { font-weight: 600; font-size: 13px; color: var(--ink-2); margin-bottom: 
 .chips label:has(input:checked), .channel-group label:has(input:checked) {
   border-color: var(--seal); background: color-mix(in srgb, var(--seal) 9%, var(--paper));
 }
-.chips label.disabled { opacity: .5; cursor: not-allowed; }
-.chips label .tag { font: 500 10px var(--mono); color: var(--ink-3); }
+.chips label.disabled, .channel-group label.disabled { opacity: .5; cursor: not-allowed; }
+.chips label .tag, .channel-group label .tag { font: 500 10px var(--mono); color: var(--ink-3); }
+.portal { position: relative; cursor: help; text-decoration: underline dotted var(--ink-3); text-underline-offset: 4px; }
+.portal:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 3px; }
+.portal::after {
+  content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 8px); z-index: 20; width: min(340px, 80vw);
+  padding: 10px 12px; border-radius: 8px; background: var(--ink); color: var(--paper); box-shadow: var(--shadow);
+  font: 400 12.5px/1.6 var(--sans); white-space: pre-line; opacity: 0; transform: translateY(-3px);
+  pointer-events: none; transition: opacity .12s, transform .12s;
+}
+.portal:hover::after, .portal:focus::after { opacity: 1; transform: none; }
 .channels { display: grid; gap: 10px; }
 .channel-group { align-items: center; }
 .channel-group b { font: 600 13px var(--sans); width: 52px; color: var(--ink); }
