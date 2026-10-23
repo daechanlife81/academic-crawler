@@ -17,10 +17,17 @@ dependencies = [
     "uvicorn>=0.54.0",
     "python-multipart>=0.0.32",
     "python-igraph>=1.0.0",
+    "typesafe-sdk>=0.7.5",
 ]
 
 [project.scripts]
 acrawl = "academic_crawler.cli:app"
+
+[project.optional-dependencies]
+electra = [
+    "torch>=2.6",
+    "transformers>=4.50",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "respx>=0.21"]

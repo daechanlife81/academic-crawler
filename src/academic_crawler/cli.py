@@ -355,6 +355,84 @@ def local_qap(mode: str = typer.Argument(..., help="corr | reg (reg 는 첫 파�
     typer.echo(f"저장: {write_tables(tables, out)}")
 
 
+@local.command("senti")
+def local_senti(mode: str = typer.Argument(..., help="doc (문서분류) | word (감성어휘)"), tokens: Path = typer.Argument(...),
+                method: str = typer.Option("jev", help="doc 분류 방법: jev | bayes | electra"),
+                train: Path = typer.Option(None, help="bayes·electra 학습데이터 (원문, 감성 열)"),
+                top: int = typer.Option(300, help="word: 판정할 빈도 상위 단어 수"),
+                yes: bool = typer.Option(False, "--yes", "-y", help="Jev 비용 확인 없이 실행"),
+                out: Path = typer.Option(Path("out/senti.xlsx"), "-o")):
+    """감성분석. Jev 는 문서·단어를 TypeSafe API 로 보낸다 (소액 과금, 실행 전 예상 비용 표시)."""
+    from .local import senti
+    docs = _read_jsonl(tokens)
+    if mode not in ("doc", "word") or method not in ("jev", "bayes", "electra"):
+        raise typer.BadParameter("mode 는 doc|word, --method 는 jev|bayes|electra")
+    progress = lambda m: typer.echo(m, err=True)  # noqa: E731
+    try:
+        if mode == "word" or method == "jev":
+            est = senti.estimate_words(docs, top) if mode == "word" else senti.estimate([senti.doc_text(d) for d in docs])
+            typer.echo(f"Jev(TypeSafe)로 {est['requests']:,}건 전송 · 입력 약 {est['tokens']:,} 토큰 · 예상 ${est['usd']}")
+            if est["requests"] and not yes and not typer.confirm("진행할까요?"):
+                raise typer.Exit(1)
+            tables = senti.jev_words(docs, top, progress) if mode == "word" else senti.jev_docs(docs, progress)
+        else:
+            if not train:
+                raise typer.BadParameter("--train 라벨 파일이 필요합니다 (원문, 감성 열)")
+            fn = senti.bayes_docs if method == "bayes" else senti.electra_docs
+            tables = fn(docs, senti.read_labels(train), progress)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    for k in ("senti_metrics", "senti_summary", "senti_word_summary"):
+        if k in tables:
+            _print(tables[k], 20)
+    typer.echo(f"저장: {write_tables(tables, out)}")
+
+
+VIZ_HTML = """<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<link href="https://fonts.googleapis.com/css2?family=Nanum+Gothic:wght@400;700;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts-wordcloud@2.1.0/dist/echarts-wordcloud.min.js"></script>
+<style>html,body{{margin:0;height:100%;background:#fff}}#c{{width:100vw;height:100vh}}</style></head>
+<body><div id="c"></div>
+<script type="module">
+{charts}
+const chart = echarts.init(document.getElementById("c"));
+chart.setOption(custom({kind}, {table}, {settings}));
+addEventListener("resize", () => chart.resize());
+</script></body></html>
+"""
+
+
+@local.command("viz")
+def local_viz(kind: str = typer.Argument(..., help="wordcloud|bar|ego|pie|line|ngramnet|wordtree|treemap|matrix|network"),
+              file: Path = typer.Argument(..., help="시각화 파일 xlsx·csv (웹 커스터마이징 예시파일과 같은 형식)"),
+              title: str = typer.Option(None), palette: str = typer.Option(None, help="기본|보라|청록|따뜻함|흑백"),
+              count: int = typer.Option(None, help="표시할 개수"), root: str = typer.Option(None, help="wordtree 루트 단어"),
+              ego: str = typer.Option(None, help="ego 에고 단어"), layout: str = typer.Option(None, help="force|circular"),
+              shape: str = typer.Option(None, help="wordcloud 모양 circle|cardioid|diamond|triangle|pentagon|star|square"),
+              out: Path = typer.Option(Path("out/chart.html"), "-o")):
+    """커스터마이징 시각화를 단독 HTML 로 저장 (브라우저로 열고 우클릭 → 이미지 저장)."""
+    from .local.pipeline import CUSTOM_TYPES, read_any
+    if kind not in CUSTOM_TYPES:
+        raise typer.BadParameter(f"가능: {', '.join(CUSTOM_TYPES)}")
+    try:
+        df = read_any(file)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
+    split = json.loads(df.to_json(orient="split", index=False, force_ascii=False))
+    table = {"columns": [str(c) for c in split["columns"]], "rows": split["data"]}
+    settings = {k: v for k, v in dict(title=title, palette=palette, count=count, root=root, ego=ego, layout=layout, shape=shape).items()
+                if v is not None}
+    charts = (Path(__file__).parent / "web" / "static" / "js" / "charts.js").read_text(encoding="utf-8")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(VIZ_HTML.format(title=title or f"acrawl {kind}", charts=charts, kind=json.dumps(kind),
+                                   table=json.dumps(table, ensure_ascii=False), settings=json.dumps(settings, ensure_ascii=False)),
+                   encoding="utf-8")
+    typer.echo(f"저장: {out}")
+
+
 @local.command("run")
 def local_run(keyword: str = KEYWORD, source: str = SOURCE, limit: int = 100, start: str = None, end: str = None,
               full_text: bool = False, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,

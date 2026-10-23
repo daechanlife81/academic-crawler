@@ -51,8 +51,20 @@ TEXTOM과 같은 흐름·메뉴로 만들었다. 왼쪽 메뉴 순서대로 쓴�
    - QAP 가설검정: 같은 단어로 만든 1-Mode 매트릭스 xlsx 2~3개를 올린다.
      - 상관분석: 피어슨·자카드·유클리디안, Permutation.
      - 회귀분석: MRQAP. 첫 파일이 종속 매트릭스다.
+   - 감성분석:
+     - 문서분류 (긍정·중립·부정):
+       - Jev (TypeSafe, TEXTOM GPT-4o-mini 자리). 라벨이 필요 없다. 실행 전에 예상 비용을 보여 준다.
+       - Bayesian Classifier: 라벨 100~1,000건, 80/20 평가.
+       - KoELECTRA (TEXTOM ELECTRA 자리): 라벨 20~1,000건으로 미세조정한다.
+       - 원문파일을 받아 감성 열을 채운 뒤 학습데이터로 올린다.
+     - 감성어휘: 빈도 상위 단어의 10감성(호감·흥미·기쁨·거부감·두려움·슬픔·놀람·분노·통증)과 강도를 Jev로 판정한다. 판정 결과는 `out/cache` 에 남아 다음에는 비용이 들지 않는다.
+       TEXTOM 자체 감성사전은 쓸 수 없어 판정 방식이 다르다.
+7. **커스터마이징**: 시각화 10종을 그린다.
+   - 종류: 워드클라우드·바차트·에고네트워크·파이차트·라인차트·N-gram 네트워크·1-way 워드트리·트리맵·매트릭스·네트워크.
+   - 입력: 시각화 파일(예시파일 형식)을 올리거나, 콘솔 시각화의 [커스터마이징] 버튼으로 결과를 바로 보낸다.
+   - 시각화 설정을 바꾸고 PNG로 내려받는다.
    - 시각화 설정을 바꿀 수 있고, PNG·xlsx로 내려받는다.
-7. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
+8. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
 
 서버는 `127.0.0.1` 에만 열린다 (TEXTOM 로그인 세션을 빌려 쓰므로 다른 기기에 열지 않는다).
 TEXTOM 수집 등록·전처리는 확인창을 거친다. 데이터는 `out/web/datasets/` 에 원문과 정제 버전별 파일로 남는다.
@@ -63,7 +75,10 @@ TEXTOM 수집 등록·전처리는 확인창을 거친다. 데이터는 `out/web
 uv sync
 cp .env.example .env   # 키 채우기
 uv run acrawl --help
+uv sync --extra electra   # (선택) 감성분석 KoELECTRA 를 쓸 때만. torch 설치, 약 2GB
 ```
+
+감성분석의 Jev 는 `TYPESAFE_API_KEY` 를 쓴다. 환경변수에 없으면 `~/.config/jev/typesafe.env` 에서 읽는다. 키는 서버에서만 쓰고 화면이나 로그에 내보내지 않는다.
 
 ## textom 트랙
 
@@ -123,6 +138,16 @@ acrawl local topic data/tokens.jsonl --k 8 -o out/topic.xlsx          # LDA (--a
 acrawl local topic data/tokens.jsonl --perf 2-15 -o out/perf.xlsx     # 최적 토픽 성능
 acrawl local qap corr out/m_2025.xlsx out/m_2026.xlsx --kind pearson --permutations 3000 -o out/qap.xlsx
 acrawl local qap reg out/y.xlsx out/x1.xlsx out/x2.xlsx -o out/mrqap.xlsx   # 첫 파일 = 종속
+
+# 감성분석 (Jev 는 실행 전에 예상 비용을 묻는다. -y 로 생략)
+acrawl local senti doc data/tokens.jsonl --method jev -o out/senti.xlsx
+acrawl local senti doc data/tokens.jsonl --method bayes --train labels.xlsx -o out/senti_nb.xlsx   # 원문·감성 열
+acrawl local senti doc data/tokens.jsonl --method electra --train labels.xlsx                     # uv sync --extra electra
+acrawl local senti word data/tokens.jsonl --top 300 -o out/senti_words.xlsx
+
+# 커스터마이징 시각화 → 단독 HTML
+acrawl local viz wordcloud out/freq.xlsx --count 150 --palette 청록 --title "디지털웰빙" -o out/cloud.html
+acrawl local viz wordtree out/bigram.xlsx --root 디지털 -o out/tree.html
 ```
 
 데이터 전처리 옵션 (TEXTOM과 같은 항목):

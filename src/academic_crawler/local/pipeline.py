@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from . import analyze
@@ -100,3 +101,37 @@ def network_tables(token_docs: list[dict], kinds=NETWORK_KINDS, top: int = 30, w
         out["cluster_info"] = pd.DataFrame([("분석모델", network.METHODS[method]), ("군집 수", int(df["cluster"].max())),
                                             ("모듈성", q)], columns=["metric", "value"], dtype=object)
     return out
+
+
+# ── 커스터마이징 (시각화 파일) ──────────────────────────────────────────
+
+CUSTOM_TYPES = ("wordcloud", "bar", "ego", "pie", "line", "ngramnet", "wordtree", "treemap", "matrix", "network")
+
+
+def read_any(path: Path) -> pd.DataFrame:
+    """시각화 파일 (xlsx·csv 첫 시트, 첫 행 = 머리글)."""
+    path = Path(path)
+    df = pd.read_csv(path, encoding="utf-8-sig") if path.suffix.lower() == ".csv" else pd.read_excel(path)
+    if df.empty or len(df.columns) < 2:
+        raise ValueError("시각화 파일은 머리글 아래에 2열 이상의 데이터가 있어야 합니다. 예시파일을 참고하세요.")
+    return df
+
+
+def custom_example(kind: str) -> pd.DataFrame:
+    """커스터마이징 예시파일 (TEXTOM 예시파일 자리)."""
+    words = ["디지털", "웰빙", "스마트폰", "시간", "건강", "사용", "교육", "기능", "청소년", "디톡스"]
+    freq = [876, 586, 243, 225, 180, 115, 96, 98, 90, 80]
+    if kind in ("wordcloud", "bar", "pie", "treemap"):
+        return pd.DataFrame({"단어": words, "빈도": freq})
+    if kind == "line":
+        return pd.DataFrame({"기간": ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"],
+                             "디지털": [30, 42, 51, 66, 80], "웰빙": [20, 25, 40, 38, 52]})
+    if kind in ("ngramnet", "wordtree"):
+        return pd.DataFrame({"N-gram": ["디지털 웰빙", "디지털 디톡스", "디지털 웰빙 기능", "스마트폰 사용", "스마트폰 사용 시간",
+                                        "디지털 기기", "사용 시간", "웰빙 기능"], "빈도": [396, 82, 58, 102, 60, 71, 207, 95]})
+    if kind in ("matrix", "network", "ego"):
+        m = np.random.default_rng(0).integers(0, 30, (6, 6))
+        m = m + m.T
+        np.fill_diagonal(m, 0)
+        return pd.DataFrame(m, index=pd.Index(words[:6], name="word"), columns=words[:6]).reset_index()
+    raise ValueError(f"알 수 없는 시각화: {kind}")

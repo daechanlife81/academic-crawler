@@ -306,7 +306,8 @@ main[data-page="analyze"] { max-width: none; padding-top: 0; }
   .form-table .row { grid-template-columns: 1fr; }
   .form-table .th { padding: 8px 12px; }
   .two-col { grid-template-columns: 1fr; }
-  .box-tabs > * { min-width: 0; flex: 1; padding: 8px 6px; font-size: 13.5px; }
+  .box-tabs { flex-wrap: nowrap; overflow-x: auto; }
+  .box-tabs > * { min-width: 0; flex: 1 0 auto; padding: 8px 12px; font-size: 13.5px; white-space: nowrap; }
   .panel.right > .seg, .panel.right > .chart-box, .panel.right > .viz-settings, .panel.right > #m-body { margin-left: 12px; margin-right: 12px; }
   .chart, .chart-box { height: 340px; min-height: 340px; }
   .pill { display: none; }
@@ -414,3 +415,27 @@ td.nowrap { white-space: nowrap; }
 #t-body, #q-body { margin: 0 24px; }
 #t-body .matrix-wrap + .matrix-wrap { margin-top: 14px; }
 @media (max-width: 900px) { .ldavis { grid-template-columns: 1fr; } #t-body, #q-body { margin: 0 12px; } }
+
+/* ── 6단계: 감성분석·커스터마이징 ── */
+#s-body { margin: 0 24px; }
+#s-body .chart { margin: 10px 0; }
+.err-note { color: var(--err) !important; }
+.err-note code { background: #fbeaea; padding: 1px 5px; border-radius: 3px; }
+#sm-tabs button { font-size: 13px; }
+@media (max-width: 900px) { #s-body { margin: 0 12px; } }
+.custom-grid { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 22px; align-items: start; }
+.custom-types { display: flex; flex-direction: column; padding: 10px; gap: 4px; position: sticky; top: 80px; }
+.custom-types button { text-align: left; padding: 11px 14px; border: 0; background: none; cursor: pointer; border-radius: 3px; font-size: 14.5px; }
+.custom-types button:hover { background: #f4f1fa; }
+.custom-types button.on { background: var(--violet); color: #fff; font-weight: 700; }
+.chart.tall { height: 560px; }
+.custom-grid .chart-box { min-height: 560px; }
+@media (max-width: 900px) {
+  .custom-grid { grid-template-columns: 1fr; }
+  .custom-types { position: static; flex-direction: row; flex-wrap: wrap; }
+  .custom-types button { flex: 1 1 40%; }
+  .chart.tall, .custom-grid .chart-box { height: 380px; min-height: 380px; }
+}
+.senti-docs td { vertical-align: top; }
+.senti-docs td.doc-cell { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; border-left: 1px solid var(--line-2); }
+.senti-tag { display: inline-block; padding: 1px 8px; border-radius: 10px; color: #fff; font-size: 12px; white-space: nowrap; }
