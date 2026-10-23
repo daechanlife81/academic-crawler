@@ -5,7 +5,8 @@ import * as collect from "./collect.js";
 import * as datasets from "./datasets.js";
 import * as refine from "./refine.js";
 import * as cleans from "./cleans.js";
-import * as analyze from "./console.js";
+import * as analyze from "./analyze.js";
+import * as consolePage from "./console.js";
 import * as textom from "./textom.js";
 import * as edit from "./edit.js";
 import * as dict from "./dict.js";
@@ -20,7 +21,8 @@ const ROUTES = {
   refine: { title: "데이터 전처리", page: refine, group: "refine" },
   cleans: { title: "정제리스트", page: cleans, group: "refine" },
   edit: { title: "키워드 정제", page: edit, bare: true },
-  analyze: { title: "데이터 분석 콘솔", page: analyze },
+  analyze: { title: "데이터 분석", page: analyze },
+  console: { title: "데이터 분석 콘솔", page: consolePage, bare: true },
   custom: { title: "커스터마이징", page: custom },
   dict: { title: "사용자사전", page: dict },
   textom: { title: "TEXTOM 계정", page: textom },

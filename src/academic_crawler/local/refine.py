@@ -124,18 +124,20 @@ def refine(docs: list[dict], columns=("title", "content"), pos=("noun",), dedup=
     dedup_columns = tuple(dedup_columns or columns)
     seen, out, cats, final = {c: set() for c in dedup_columns}, [], {}, {}
     for doc in docs:
-        if rules and not spam_keep(" ".join(str(doc.get(c, "")) for c in spam_columns), rules):
-            out.append({**doc, "text": "", "tokens": []})
-            continue
+        excluded = bool(rules) and not spam_keep(" ".join(str(doc.get(c, "")) for c in spam_columns), rules)
         text = " ".join(clean_text(doc.get(c, "")) for c in columns)
-        if dedup:
+        if dedup and not excluded:
             # 고른 컬럼마다 따로 본다: 어느 컬럼이든 앞 문서와 값이 같으면 중복 (빈 값은 비교하지 않음)
             values = {c: clean_text(doc.get(c, "")) for c in dedup_columns}
             if any(val and val in seen[c] for c, val in values.items()):
-                out.append({**doc, "text": "", "tokens": []})
-                continue
-            for c, val in values.items():
-                seen[c].add(val)
+                excluded = True
+            else:
+                for c, val in values.items():
+                    seen[c].add(val)
+        # 빠진 문서도 품사별 단어 수에는 센다 (TEXTOM: 품사 기준 단어 개수는 원문을 기준으로 계산)
+        if excluded and stats is None:
+            out.append({**doc, "text": "", "tokens": []})
+            continue
         for before, after in phrases:
             text = text.replace(before, after)
         if not morph:
@@ -151,7 +153,7 @@ def refine(docs: list[dict], columns=("title", "content"), pos=("noun",), dedup=
             if m and m not in stopwords:
                 kept.append(m)
                 final.setdefault(m, cats.get(t, "etc"))
-        out.append({**doc, "text": text, "tokens": kept})
+        out.append({**doc, "text": "", "tokens": []} if excluded else {**doc, "text": text, "tokens": kept})
     if stats is not None:
         counts = Counter(final.values())
         stats["pos_counts"] = {c: counts.get(c, 0) for c in POS_CATS}

@@ -13,42 +13,62 @@ const FONT = "Nanum Gothic, Apple SD Gothic Neo, sans-serif";
 const pal = (s) => PALETTES[s?.palette] || PALETTES.기본;
 const label = (v) => (typeof v === "number" && !Number.isInteger(v) ? v.toFixed(3) : Number(v).toLocaleString());
 
+// TEXTOM 워드클라우드 기본값·선택지
+export const WC_SHAPES = { circle: "기본", triangle: "삼각형", square: "사각형", diamond: "다이아몬드형", pentagon: "오각형", star: "별형" };
+export const WC_FONTS = { 기본: FONT, 나눔스퀘어라운드: "NanumSquareRound", 나눔고딕: "Nanum Gothic", 에이투지체: "A2Z, sans-serif",
+  "Cafe24 PRO SLIM": "Cafe24ProSlim, sans-serif", 김정철명조: "KimjungchulMyungjo, serif" };
+export const WC_PRESETS = [["#411676", "#17c8d5", "#a1a1a1"], ["#dc3eaa", "#77a2e7", "#a4a7ab"], ["#f75d45", "#fab725", "#a4a7ab"], ["#333333", "#808080", "#aeb1b5"]];
+
 export function wordcloud(data, s = {}) {
-  const colors = pal(s);
-  return {
-    tooltip: { formatter: (p) => `${p.name}: ${label(p.value)}` },
-    series: [{
-      type: "wordCloud", shape: s.shape || "circle", gridSize: s.gap ?? 6, sizeRange: [s.minSize ?? 12, s.maxSize ?? 60],
-      rotationRange: s.rotate ? [-90, 90] : [0, 0], rotationStep: 45, width: "96%", height: "96%", drawOutOfBound: false,
-      textStyle: { fontFamily: FONT, fontWeight: 800, color: (p) => colors[p.dataIndex % colors.length] },
-      emphasis: { textStyle: { shadowBlur: 6, shadowColor: "#0003" } },
-      data,
-    }],
+  const colors = pal(s), tiers = s.colors;  // tiers = [상, 중, 하] (빈도 순위 3등분)
+  const n = data.length, rank = new Map([...data].sort((a, b) => b.value - a.value).map((d, i) => [d.name, i]));
+  const tierColor = (name) => tiers[Math.min(2, Math.floor((rank.get(name) ?? 0) / Math.max(1, Math.ceil(n / 3))))];
+  const series = {
+    type: "wordCloud", shape: s.shape || "circle", gridSize: s.gap ?? 6, sizeRange: [s.minSize ?? 12, s.maxSize ?? 60],
+    rotationRange: s.rotate ? [-90, 90] : [0, 0], rotationStep: 45, left: "center", top: "center",
+    width: s.width ? `${s.width}` : "96%", height: s.height ? `${s.height}` : "96%", drawOutOfBound: false,
+    textStyle: { fontFamily: WC_FONTS[s.font] || FONT, fontWeight: { 1: 400, 2: 700, 3: 900 }[s.weight] || 800,
+      color: (p) => (tiers ? tierColor(p.name) : colors[p.dataIndex % colors.length]) },
+    emphasis: { textStyle: { shadowBlur: 6, shadowColor: "#0003" } },
+    data,
   };
+  if (s.maskImage) { series.maskImage = s.maskImage; series.keepAspect = true; }
+  const o = { tooltip: { formatter: (p) => `${p.name}: ${label(p.value)}` }, series: [series] };
+  if (s.maskImage && s.outline) o.graphic = [{ type: "image", left: "center", top: "center", z: -1, style: { image: s.maskImage, opacity: 0.15, width: 300 } }];
+  return o;
 }
 
 export function bubble(data, s = {}) {
   const colors = pal(s), max = Math.max(...data.map((d) => d.value), 1);
+  const style = (c, i) => s.shape === "empty" ? { color: "#fff", borderColor: c, borderWidth: 2 }
+    : s.shape === "3d" ? { color: { type: "radial", x: 0.35, y: 0.35, r: 0.8, colorStops: [{ offset: 0, color: "#fff" }, { offset: 1, color: c }] } }
+    : { color: c, opacity: 0.92 };
   return {
     tooltip: { formatter: (p) => `${p.name}: ${label(p.value)}` },
     series: [{
       type: "graph", layout: "force", roam: true, force: { repulsion: s.repulsion ?? 140, gravity: 0.2, edgeLength: 10 },
-      label: { show: true, fontFamily: FONT, fontWeight: 700, color: "#fff", fontSize: s.fontSize ?? 12, overflow: "truncate" },
+      label: { show: true, fontFamily: FONT, fontWeight: 700, color: s.shape === "empty" ? (s.color || colors[0]) : s.shape === "3d" ? "#333" : "#fff", fontSize: s.fontSize ?? 12, overflow: "truncate" },
       data: data.map((d, i) => ({ ...d, symbolSize: (s.minSize ?? 24) + ((s.maxSize ?? 110) - (s.minSize ?? 24)) * Math.sqrt(d.value / max),
-        itemStyle: { color: colors[i % colors.length], opacity: 0.92 } })),
+        itemStyle: style(s.color || colors[i % colors.length], i) })),
     }],
   };
 }
 
 export function bar(data, s = {}) {
-  const colors = pal(s), horizontal = s.horizontal ?? true, rows = horizontal ? data.slice().reverse() : data;
+  const colors = pal(s), horizontal = s.horizontal ?? true;
+  const sorted = s.order === "asc" ? data.slice().sort((a, b) => a.value - b.value) : s.order === "desc" ? data.slice().sort((a, b) => b.value - a.value) : data;
+  const rows = horizontal ? sorted.slice().reverse() : sorted;
   const cat = { type: "category", data: rows.map((d) => d.name), axisLabel: { fontFamily: FONT, interval: 0, fontSize: s.fontSize ?? 12, rotate: horizontal ? 0 : 40 }, axisTick: { show: false } };
   const val = { type: "value", splitLine: { lineStyle: { color: "#eee" } }, axisLabel: { fontFamily: FONT, show: s.valueAxis !== false } };
+  const grad = s.gradient && { type: "linear", x: 0, y: horizontal ? 0 : 1, x2: horizontal ? 1 : 0, y2: 0, colorStops: [{ offset: 0, color: s.gradient[0] }, { offset: 1, color: s.gradient[1] }] };
+  const radius = s.radius === "square" ? 0 : s.radius === "round" ? (horizontal ? [0, 20, 20, 0] : [20, 20, 0, 0]) : 0;
   return {
-    grid: { left: 10, right: 50, top: 16, bottom: 10, containLabel: true },
+    grid: { left: 10, right: 50, top: s.legend === "top" ? 36 : 16, bottom: s.legend === "bottom" ? 36 : 10, containLabel: true },
     tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
+    legend: s.legend ? { [s.legend]: 4, data: [s.seriesName || "빈도"], textStyle: { fontFamily: FONT } } : undefined,
     xAxis: horizontal ? val : cat, yAxis: horizontal ? cat : val,
-    series: [{ type: "bar", barMaxWidth: 28, data: rows.map((d, i) => ({ value: d.value, itemStyle: { color: s.multi ? colors[i % colors.length] : colors[0] } })),
+    series: [{ name: s.seriesName || "빈도", type: "bar", barMaxWidth: { 1: 14, 2: 24, 3: 40 }[s.thickness] || 28,
+      data: rows.map((d, i) => ({ value: d.value, itemStyle: { borderRadius: radius, color: grad || (s.multi ? colors[i % colors.length] : colors[0]) } })),
       label: { show: s.labels ?? true, position: horizontal ? "right" : "top", fontSize: 11, formatter: (p) => label(p.value) } }],
   };
 }
@@ -74,9 +94,11 @@ export function network(g, s = {}) {
       force: { repulsion: s.repulsion ?? (g.nodes.length < 15 ? 900 : 300), edgeLength: g.nodes.length < 15 ? [120, 260] : [60, 180], gravity: 0.1 },
       categories: groups.map((gname, i) => ({ name: String(gname), itemStyle: { color: colors[i % colors.length] } })),
       label: { show: true, position: "right", fontFamily: FONT, fontWeight: 700, fontSize: s.fontSize ?? 12, textBorderColor: "#fff", textBorderWidth: 3 },
+      symbol: s.nodeShape || "circle", edgeSymbol: s.arrow ? ["none", "arrow"] : ["none", "none"], edgeSymbolSize: [0, { 1: 6, 2: 10, 3: 14 }[s.arrow] || 8],
       data: g.nodes.map((n) => ({ name: n.name, value: n.value, category: groups.indexOf(n.group ?? 0),
-        symbolSize: (s.minNode ?? 8) + ((s.maxNode ?? 40) - (s.minNode ?? 8)) * Math.sqrt(n.value / maxV) })),
-      links: links.map((l) => ({ ...l, lineStyle: { width: 0.5 + (s.edgeWidth ?? 5) * (l.value / maxL), color: "#9a92ad", opacity: 0.3 + 0.5 * (l.value / maxL), curveness: s.layout === "circular" ? 0.25 : 0.05 } })),
+        ...(s.nodeColor && groups.length < 2 ? { itemStyle: { color: s.nodeShape?.startsWith("empty") ? "#fff" : s.nodeColor, borderColor: s.nodeColor, borderWidth: 2 } } : {}),
+        symbolSize: ({ 1: 0.6, 2: 1, 3: 1.4 }[s.nodeSize] || 1) * ((s.minNode ?? 8) + ((s.maxNode ?? 40) - (s.minNode ?? 8)) * Math.sqrt(n.value / maxV)) })),
+      links: links.map((l) => ({ ...l, lineStyle: { width: 0.5 + (s.edgeWidth ?? 5) * (l.value / maxL), color: s.edgeColor || "#9a92ad", opacity: 0.3 + 0.5 * (l.value / maxL), curveness: s.layout === "circular" ? 0.25 : 0.05 } })),
       emphasis: { focus: "adjacency", lineStyle: { color: colors[0], opacity: 1 } },
     }],
   };
@@ -269,4 +291,95 @@ export function custom(type, t, s = {}) {
   if (s.title && o.legend) o.legend = { ...o.legend, top: o.legend.bottom === 0 ? undefined : 34 };
   if (s.background) o.backgroundColor = s.background;
   return o;
+}
+
+// TEXTOM 시계열: {columns:["날짜", 계열…], rows, trend?: {계열: {equation, r2, values}}} → 선 그래프
+// s: marker(circle|emptyCircle|rect|emptyRect|none), smooth, legend(bottom|top), legendSize, lines {계열: {type, color}}, showEq, showR2
+export const SERIES_COLORS = ["#4f81bd", "#9bbb59", "#c0504d", "#f2c314", "#4bacc6", "#8ec63f", "#8064a2", "#f79646"];
+export function seriesLine(t, s = {}) {
+  const names = t.columns.slice(1);
+  const color = (n, i) => s.lines?.[n]?.color || SERIES_COLORS[i % SERIES_COLORS.length];
+  const series = names.map((n, i) => ({
+    name: n, type: "line", smooth: !!s.smooth, symbol: s.marker === "none" ? "none" : s.marker || "emptyCircle", symbolSize: 6,
+    data: t.rows.map((r) => r[i + 1]), itemStyle: { color: color(n, i) }, lineStyle: { width: 2, type: s.lines?.[n]?.type || "solid" },
+  }));
+  Object.entries(t.trend || {}).forEach(([n, tr]) => {
+    const i = names.indexOf(n);
+    series.push({ name: `${n} 추세선`, type: "line", symbol: "none", data: tr.values, itemStyle: { color: color(n, i) }, lineStyle: { width: 1.5, type: "dashed" },
+      endLabel: s.showEq || s.showR2 ? { show: true, fontSize: 11, formatter: () => [s.showEq ? tr.equation : "", s.showR2 ? `R² = ${tr.r2}` : ""].filter(Boolean).join("  ") } : undefined });
+  });
+  const pos = s.legend === "top" ? { top: 4 } : { bottom: 4 };
+  return {
+    tooltip: { trigger: "axis" },
+    legend: { ...pos, type: "scroll", textStyle: { fontFamily: FONT, fontSize: s.legendSize ?? 12 }, data: names },
+    grid: { left: 10, right: s.showEq || s.showR2 ? 150 : 30, top: s.legend === "top" ? 40 : 20, bottom: s.legend === "top" ? 40 : 50, containLabel: true },
+    dataZoom: t.rows.length > 60 ? [{ type: "slider", bottom: s.legend === "top" ? 6 : 30, height: 14 }] : undefined,
+    xAxis: { type: "category", data: t.rows.map((r) => r[0]), axisLabel: { fontFamily: FONT } },
+    yAxis: { type: "value", splitLine: { lineStyle: { color: "#eee" } } },
+    series,
+  };
+}
+
+// TEXTOM 토픽 성능: 이중 축 (Perplexity #a2cf62 · Coherence #727fc8), s: marker, smooth, legend, legendSize, lines
+export function topicPerf2(rows, s = {}) {
+  const line = (name, key, color, axis) => ({ name, type: "line", yAxisIndex: axis, smooth: !!s.smooth, symbol: s.marker === "none" ? "none" : s.marker || "emptyCircle",
+    data: rows.map((r) => r[key]), itemStyle: { color: s.lines?.[name]?.color || color }, lineStyle: { width: 2, type: s.lines?.[name]?.type || "solid" } });
+  return {
+    tooltip: { trigger: "axis" },
+    legend: { [s.legend === "top" ? "top" : "bottom"]: 4, data: ["Perplexity", "Coherence"], textStyle: { fontFamily: FONT, fontSize: s.legendSize ?? 12 } },
+    grid: { left: 10, right: 10, top: s.legend === "top" ? 40 : 30, bottom: s.legend === "top" ? 20 : 40, containLabel: true },
+    xAxis: { type: "category", data: rows.map((r) => r.topics) },
+    yAxis: [{ type: "value", name: "Perplexity", scale: true }, { type: "value", name: "Coherence", scale: true, splitLine: { show: false } }],
+    series: [line("Perplexity", "perplexity", "#a2cf62", 0), line("Coherence", "coherence", "#727fc8", 1)],
+  };
+}
+
+// TEXTOM 문서분류 파이: 25–70% 도넛, 라벨 '이름(값, 비율%)', s.colors {긍정, 중립, 부정}, s.legend bottom|top
+export const SENTI_DEFAULT = { 긍정: "#b2cef3", 중립: "#BDBDBD", 부정: "#ffb2d0" };
+export function sentiPie(data, s = {}) {
+  const colors = { ...SENTI_DEFAULT, ...(s.colors || {}) };
+  return {
+    tooltip: { trigger: "item", formatter: "{b}: {c} ({d}%)" },
+    legend: { [s.legend === "top" ? "top" : "bottom"]: 0, textStyle: { fontFamily: FONT } },
+    series: [{ type: "pie", radius: ["25%", "70%"], center: ["50%", "45%"], itemStyle: { borderColor: "#fff", borderWidth: 2 },
+      label: { formatter: "{b}({c}, {d}%)", fontFamily: FONT }, data: data.map((d) => ({ ...d, itemStyle: { color: colors[d.name] } })) }],
+  };
+}
+
+// TEXTOM 감성어휘 이중 파이: 안쪽 긍정/부정, 바깥 세부감성 (소속 극성 색)
+export function emotionPie(rows, s = {}) {
+  const colors = { 긍정: s.colors?.긍정 || SENTI_DEFAULT.긍정, 부정: s.colors?.부정 || SENTI_DEFAULT.부정 };
+  const pol = {};
+  rows.forEach((r) => (pol[r.polarity] = (pol[r.polarity] || 0) + r.value));
+  return {
+    tooltip: { trigger: "item", formatter: "{b}: {c} ({d}%)" },
+    series: [
+      { type: "pie", radius: [0, "49%"], label: { position: "inner", fontSize: 14, fontFamily: FONT }, itemStyle: { borderColor: "#fff", borderWidth: 2, borderRadius: 5 },
+        data: Object.entries(pol).map(([name, value]) => ({ name, value, itemStyle: { color: colors[name] || "#ddd" } })) },
+      { type: "pie", radius: ["50%", "80%"], labelLine: { length: 30 }, label: { formatter: "{b}", fontFamily: FONT }, itemStyle: { borderColor: "#fff", borderWidth: 2, borderRadius: 5 },
+        data: rows.filter((r) => r.value > 0).map((r) => ({ name: r.name, value: r.value, itemStyle: { color: colors[r.polarity] || "#ddd" } })) },
+    ],
+  };
+}
+
+// TEXTOM CONCOR·클러스터링 네트워크: 군집 색 · 엣지 #BBBBBB · 노드 10–30px(빈도/매개중심성) · 엣지 굵기 1–10 · 투명도 0.1–1 · 곡선 0.3 · 범례 아래 "1","2"…
+export function clusterNet(g, s = {}) {
+  const groups = [...new Set(g.nodes.map((n) => String(n.group)))].sort((a, b) => +a - +b);
+  const size = (n) => n[s.sizeBy === "between" ? "between" : "value"] || 0;
+  const maxV = Math.max(...g.nodes.map(size), 1), minV = Math.min(...g.nodes.map(size), 0);
+  const maxL = Math.max(...g.links.map((l) => l.value), 1), minL = Math.min(...g.links.map((l) => l.value), 0);
+  const lin = (v, lo, hi, a, b) => (hi > lo ? a + ((v - lo) / (hi - lo)) * (b - a) : (a + b) / 2);
+  return {
+    tooltip: { formatter: (p) => (p.dataType === "edge" ? `${p.data.source} — ${p.data.target}: ${label(p.data.value)}` : `${p.name} (군집 ${p.data.group})`) },
+    legend: { bottom: 4, data: groups, textStyle: { fontFamily: FONT } },
+    series: [{
+      type: "graph", layout: "force", roam: true, draggable: true, top: 20, bottom: 50, force: { repulsion: 260, edgeLength: [80, 200], gravity: 0.08 },
+      categories: groups.map((k, i) => ({ name: k, itemStyle: { color: s.colors?.[i] || (s.palette || [])[i] } })),
+      label: { show: true, position: "right", fontFamily: FONT, fontSize: s.fontSize ?? 14, color: "#000", textBorderColor: "#fff", textBorderWidth: 2 },
+      labelLayout: { moveOverlap: "shiftY" },
+      data: g.nodes.map((n) => ({ name: n.name, group: String(n.group), category: groups.indexOf(String(n.group)), symbolSize: lin(size(n), minV, maxV, 10, 30) })),
+      links: g.links.map((l) => ({ ...l, lineStyle: { color: s.edgeColor || "#BBBBBB", width: lin(l.value, minL, maxL, 1, 10), opacity: lin(l.value, minL, maxL, 0.1, 1), curveness: 0.3 } })),
+      emphasis: { focus: "adjacency" },
+    }],
+  };
 }

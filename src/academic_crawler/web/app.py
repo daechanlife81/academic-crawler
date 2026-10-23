@@ -31,7 +31,7 @@ load_dotenv()
 OUT = Path(os.environ.get("ACRAWL_WEB_OUT", "out/web"))
 STATIC = Path(__file__).parent / "static"
 ROW_LIMIT = 500
-LONG_TABLES = {"documents", "topic_docs", "senti_docs"}  # 화면에는 앞 ROW_LIMIT 행만 (전체는 xlsx)
+LONG_TABLES = {"documents"}  # 화면에는 앞 ROW_LIMIT 행만 (전체는 xlsx). 토픽·감성 문서표는 화면이 100행씩 나눠 그리므로 다 보낸다
 
 app = FastAPI(title="acrawl")
 executor = ThreadPoolExecutor(max_workers=2)
@@ -71,11 +71,13 @@ def store() -> Store:
     return Store(OUT / "datasets")
 
 
-def table_json(df: pd.DataFrame, limit: int = ROW_LIMIT) -> dict:
+def table_json(df: pd.DataFrame, limit: int = ROW_LIMIT, precision: int = 10) -> dict:
+    """{columns, rows, total} + 표에 붙은 값(df.attrs, 예: 시계열 trend). precision: 소수 자릿수 (to_json 최대 15)."""
+    extra = dict(df.attrs)
     if df.index.name:  # 매트릭스: 행 이름(단어)을 첫 열로
         df = df.reset_index()
-    split = json.loads(df.head(limit).to_json(orient="split", index=False, force_ascii=False))
-    return {"columns": split["columns"], "rows": split["data"], "total": len(df)}
+    split = json.loads(df.head(limit).to_json(orient="split", index=False, force_ascii=False, double_precision=precision))
+    return {"columns": split["columns"], "rows": split["data"], "total": len(df), **extra}
 
 
 # ── job ─────────────────────────────────────────────────────────────────
@@ -84,14 +86,18 @@ def _run_job(job_id: str, fn, args):
     job = JOBS[job_id]
     try:
         result = fn(lambda msg: job.update(message=msg), *args)
-        if all(isinstance(v, pd.DataFrame) for v in result.values()):  # 표 묶음 → xlsx 로도 저장
+        tables = {k: v for k, v in result.items() if isinstance(v, pd.DataFrame)}
+        if tables:  # 표 → xlsx 로도 저장. 표가 아닌 값(감성 모델 이름·LDAvis 데이터 등)은 그대로 넘긴다
             out = OUT / job_id / "results.xlsx"
-            write_tables(result, out)
-            job.update(file=str(out), result={k: table_json(v, limit=ROW_LIMIT if k in LONG_TABLES else len(v))
-                                              for k, v in result.items()})
-        else:
-            job.update(result=result)
-        job.update(state="done", message="완료")
+            write_tables(tables, out)
+            job.update(file=str(out))
+            # 분석 결과 값은 반올림하지 않고 보낸다 (TEXTOM 처럼 원값)
+            result = {k: table_json(v, limit=ROW_LIMIT if k in LONG_TABLES else len(v), precision=15) if k in tables else v
+                      for k, v in result.items()}
+        if "ldavis" in result:  # LDAvis 단독 HTML 을 xlsx 옆에 둔다 (GET /api/jobs/{id}/ldavis)
+            from ..local.topic import ldavis_html
+            (OUT / job_id / "ldavis.html").write_text(ldavis_html(result["ldavis"]), encoding="utf-8")
+        job.update(result=result, state="done", message="완료")
     except Exception as e:  # 작업 스레드 오류는 화면에 그대로 보여준다
         traceback.print_exc()
         job.update(state="error", message=str(e) or type(e).__name__)
@@ -125,6 +131,17 @@ def job_download(job_id: str):
     if not job or job["state"] != "done":
         raise HTTPException(404, "다운로드할 결과가 없습니다.")
     return FileResponse(job["file"], filename=f"{job['title']}.xlsx")
+
+
+@app.get("/api/jobs/{job_id}/ldavis")
+def job_ldavis(job_id: str, download: bool = False):
+    """LDA 토픽모델링의 LDAvis 화면 (단독 HTML). 기본은 브라우저에서 바로 열고, download=1 이면 파일로 내려받는다.
+    파일로 두므로 서버를 다시 켜도 열린다."""
+    path = OUT / job_id / "ldavis.html"
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id) or not path.is_file():
+        raise HTTPException(404, "LDAvis 결과가 없습니다.")
+    # 파일 이름은 화면의 <a download> 가 정하게 attachment 만 붙인다
+    return FileResponse(path, media_type="text/html", headers={"Content-Disposition": "attachment"} if download else None)
 
 
 # ── 수집: 독립 수집 / 보유데이터(파일) → 수집리스트(데이터셋) ─────────────
@@ -424,6 +441,27 @@ def dataset_refine(ds_id: str, opt: RefineOptions):
     return submit(f"전처리_{name}", _refine_job, ds_id, opt, kind="refine", ds=ds_id)
 
 
+@app.get("/api/datasets/{ds_id}/versions/{v}/pos")
+def version_pos(ds_id: str, v: int):
+    """분석 정보의 품사별 고유 단어 수. 예전 버전은 저장된 전처리 옵션으로 한 번 다시 세어 남긴다."""
+    st = store()
+    meta = st.get(ds_id)
+    ver = next(x for x in meta["versions"] if x["v"] == v) if any(x["v"] == v for x in meta["versions"]) else st.version(ds_id, v)
+    if "pos_counts" in ver:
+        return {"analyzer": ver.get("analyzer", "-"), "pos_counts": ver["pos_counts"]}
+    root = st.version(ds_id, ver.get("root", v))
+    opt = root.get("options") or {}
+    if opt.get("source") or "columns" not in opt:  # TEXTOM 에서 가져온 정제데이터는 품사 정보가 없다
+        return {"analyzer": "-", "pos_counts": None}
+    o = RefineOptions(**{k: val for k, val in opt.items() if k in RefineOptions.model_fields})
+    stats: dict = {}
+    refine(st.docs(ds_id), columns=tuple(o.columns), pos=tuple(dict.fromkeys(["noun", *o.pos])), dedup=False, morph=o.morph,
+           language=o.language, dictionary=dictionary.pairs([o.dictionary]) if o.morph and o.dictionary else [], stats=stats)
+    analyzer = "kiwi" if o.morph and o.language == "ko" else "en_token" if o.morph else "-"
+    st.set_version_fields(ds_id, v, pos_counts=stats["pos_counts"], analyzer=analyzer)
+    return {"analyzer": analyzer, "pos_counts": stats["pos_counts"]}
+
+
 @app.get("/api/datasets/{ds_id}/versions/{v}/dict")
 def version_dict(ds_id: str, v: int):
     """정제 때 쓴 사용자 사전 (없으면 빈 값)."""
@@ -717,22 +755,21 @@ def version_network_download(ds_id: str, v: int, q: NetworkQuery = Depends()):
 # ── 토픽 분석 · QAP ─────────────────────────────────────────────────────
 
 class TopicReq(BaseModel):
+    """TEXTOM 토픽 분석 슬라이더 5개 (범위·기본값 TEXTOM 과 같음). perf 는 토픽 수 2 ~ k 를 계산하고 토픽 단어 수로 Coherence 를 낸다."""
     mode: str = Field("lda", pattern="^(lda|perf)$")
-    k: int = Field(10, ge=2, le=100)
-    alpha: float = Field(0.5, gt=0, le=10)
-    beta: float = Field(0.01, gt=0, le=10)
-    iterations: int = Field(50, ge=5, le=1000)
-    n_words: int = Field(30, ge=3, le=100)
-    random: bool = False
-    k_min: int = Field(2, ge=2, le=50)
-    k_max: int = Field(10, ge=2, le=50)
+    k: int = Field(10, ge=2, le=30)
+    alpha: float = Field(0.5, ge=0.01, le=1)
+    beta: float = Field(0.01, ge=0.01, le=1)
+    iterations: int = Field(50, ge=50, le=2000)
+    n_words: int = Field(30, ge=1, le=100)
+    random: bool = False  # 랜덤 값 사용 (False 면 seed 고정)
 
 
 def _topic_job(progress, ds_id: str, v: int, req: TopicReq):
     from ..local import topic
     docs = store().tokens(ds_id, v)
     if req.mode == "perf":
-        return topic.performance(docs, req.k_min, req.k_max, req.alpha, req.beta, req.iterations, 10, req.random, progress)
+        return topic.performance(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random, progress)
     progress(f"LDA 토픽모델링 중 (토픽 {req.k}개, {len(docs)}건)")
     return topic.lda(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random)
 
@@ -744,39 +781,44 @@ def version_topic(ds_id: str, v: int, req: TopicReq):
     return submit(f"{name}_v{v}_{'최적토픽' if req.mode == 'perf' else 'LDA'}", _topic_job, ds_id, v, req, kind="topic", ds=ds_id)
 
 
-def _qap_job(progress, mode: str, paths: list[tuple[str, Path]], kind: str, permutations: int):
+def _qap_job(progress, mode: str, mats: dict[str, pd.DataFrame], kind: str, permutations: int):
     from ..local import qap
-    progress("매트릭스 읽는 중")
-    mats = {}
-    for name, path in paths:
-        key = name if name not in mats else f"{name}_{len(mats) + 1}"
-        mats[key] = qap.read_matrix(path)
     progress(f"순열 {permutations}회 계산 중")
     if mode == "corr":
         return qap.qap_corr(mats, kind, permutations)
-    return qap.qap_reg(next(iter(mats)), mats, permutations)
+    dep = next(iter(mats))
+    return {"dependent": dep, **qap.qap_reg(dep, mats, permutations)}  # dependent: 계수표 머리글의 종속변수 파일 이름
 
 
 @app.post("/api/qap/{mode}")
 async def qap_run(mode: str, files: list[UploadFile] = File(...), kind: str = Form("pearson"),
                   permutations: int = Form(3000)):
-    """QAP 상관(corr) · 회귀(reg). 회귀는 첫 파일이 종속 매트릭스."""
+    """QAP 상관(corr) · 회귀(reg). 회귀는 첫 파일이 종속변수 매트릭스, 나머지가 독립변수 매트릭스.
+    표 이름은 파일 이름(확장자 뺌). 파일을 바로 읽어 검사하고, 알림 문구는 TEXTOM 원문을 쓴다."""
+    from ..local import qap
     if mode not in ("corr", "reg"):
         raise HTTPException(404, "corr 또는 reg")
-    if not 2 <= len(files) <= 5:
-        raise ValueError("1-Mode 매트릭스 파일을 2개~5개 올려 주세요.")
-    if not 100 <= permutations <= 20000:
-        raise ValueError("Permutation 은 100 ~ 20000 사이로 주세요.")
-    paths = []
+    if permutations > 5000:
+        raise ValueError("Permutation 값은 최대 5000까지 설정이 가능합니다.")
+    if permutations < 1:
+        raise ValueError("Permutation 값은 1 이상으로 설정해 주세요.")
+    if any(Path(f.filename or "").suffix.lower() not in (".xlsx", ".xls") for f in files):
+        raise ValueError("xlsx와 xls 확장자 파일만 사용 가능합니다.")
+    if len(files) < 2:
+        raise ValueError(qap.FILES_ERROR if mode == "corr" else qap.REG_ERROR)
+    if len(files) > 5:
+        raise ValueError("매트릭스 파일은 5개까지 올릴 수 있습니다.")
+    if mode == "corr" and kind not in qap.KINDS:
+        raise ValueError(f"파라미터는 {', '.join(qap.KINDS)} 중 하나")
+    mats = {}
     for f in files:
-        ext = Path(f.filename or "").suffix.lower()
-        if ext not in (".xlsx", ".xls", ".csv"):
-            raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
-        path = OUT / "uploads" / f"qap_{uuid.uuid4().hex[:12]}{ext}"
+        path = OUT / "uploads" / f"qap_{uuid.uuid4().hex[:12]}{Path(f.filename).suffix.lower()}"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(await f.read())
-        paths.append((Path(f.filename).stem, path))
-    return submit(f"QAP_{'상관' if mode == 'corr' else '회귀'}", _qap_job, mode, paths, kind, permutations)
+        name = Path(f.filename).stem
+        mats[name if name not in mats else f"{name}_{len(mats) + 1}"] = qap.read_matrix(path)
+    qap.align(mats)  # 단어가 다른 파일은 작업을 만들기 전에 알린다
+    return submit(f"QAP_{'상관' if mode == 'corr' else '회귀'}", _qap_job, mode, mats, kind, permutations)
 
 
 # ── 감성분석 ────────────────────────────────────────────────────────────
@@ -794,32 +836,34 @@ def senti_estimate(ds_id: str, v: int, kind: str = Query("doc", pattern="^(doc|w
     return senti.estimate([senti.doc_text(d) for d in docs]) if kind == "doc" else senti.estimate_words(docs, top)
 
 
-def _xlsx_response(df: pd.DataFrame, name: str) -> FileResponse:
+def _xlsx_response(df: pd.DataFrame, name: str, header: bool = True) -> FileResponse:
     path = OUT / "downloads" / f"{uuid.uuid4().hex[:8]}.xlsx"
     path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_excel(path, index=False)
+    df.to_excel(path, index=False, header=header)
     return FileResponse(path, filename=name)
 
 
+# 원문파일·예시파일: TEXTOM 처럼 머리글 없는 A열(문장)·B열(감성)
 @app.get("/api/datasets/{ds_id}/versions/{v}/senti/template")
 def senti_template(ds_id: str, v: int):
     from ..local import senti
-    return _xlsx_response(senti.label_template(store().tokens(ds_id, v)), "감성분석_원문파일.xlsx")
+    return _xlsx_response(senti.label_template(store().tokens(ds_id, v)), "감성분석_원문파일.xlsx", header=False)
 
 
 @app.get("/api/senti/example")
 def senti_example():
     from ..local import senti
-    return _xlsx_response(senti.label_example(), "감성분석_예시파일.xlsx")
+    return _xlsx_response(senti.label_example(), "감성분석_예시파일.xlsx", header=False)
 
 
 def _senti_doc_job(progress, ds_id: str, v: int, method: str, label_path: Path | None):
+    """결과에 model(electra·jev·bayes)을 넣는다. 화면은 모델마다 결과를 따로 저장한다."""
     from ..local import senti
     docs = store().tokens(ds_id, v)
     if method == "jev":
-        return senti.jev_docs(docs, progress)
+        return {"model": method, **senti.jev_docs(docs, progress)}
     labels = senti.read_labels(label_path)
-    return (senti.bayes_docs if method == "bayes" else senti.electra_docs)(docs, labels, progress)
+    return {"model": method, **(senti.bayes_docs if method == "bayes" else senti.electra_docs)(docs, labels, progress)}
 
 
 @app.post("/api/datasets/{ds_id}/versions/{v}/senti/doc")
@@ -831,7 +875,7 @@ async def senti_doc(ds_id: str, v: int, method: str = Form(...), file: UploadFil
     path = None
     if method != "jev":
         if file is None or not file.filename:
-            raise ValueError("학습데이터(라벨 파일)를 올려 주세요.")
+            raise ValueError("학습데이터를 업로드 해주세요.")
         ext = Path(file.filename).suffix.lower()
         if ext not in (".xlsx", ".xls", ".csv"):
             raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
@@ -909,6 +953,32 @@ def version_refined(ds_id: str, v: int):
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_excel(out, index=False)
     return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_정제데이터.xlsx")
+
+
+@app.get("/api/wordfile-example")
+def wordfile_example():
+    """매트릭스 '파일 업로드' 예시파일 (A열에 분석할 단어)."""
+    path = OUT / "downloads" / "단어파일_예시.xlsx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"단어": ["디지털웰빙", "스마트폰", "청소년", "건강"]}).to_excel(path, index=False)
+    return FileResponse(path, filename=path.name)
+
+
+class XlsxReq(BaseModel):
+    name: str = Field("결과", max_length=100)
+    sheets: list[dict] = Field(min_length=1)  # [{name, columns, rows}]
+
+
+@app.post("/api/xlsx")
+def make_xlsx(req: XlsxReq):
+    """화면의 표를 그대로 엑셀로 (콘솔 '선택 다운로드' 등)."""
+    out = OUT / "downloads" / f"table_{uuid.uuid4().hex[:8]}.xlsx"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with pd.ExcelWriter(out) as w:
+        for i, sh in enumerate(req.sheets):
+            pd.DataFrame(sh.get("rows", []), columns=sh.get("columns")).to_excel(
+                w, sheet_name=re.sub(r"[\\/*?:\[\]]", "_", str(sh.get("name") or f"Sheet{i + 1}"))[:31], index=False)
+    return FileResponse(out, filename=f"{re.sub(r'[\\/:*?"<>|]', '_', req.name)}.xlsx")
 
 
 # ── TEXTOM ──────────────────────────────────────────────────────────────

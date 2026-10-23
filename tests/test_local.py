@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -57,6 +58,17 @@ def test_tfidf_columns_and_df():
     assert df.loc["농장", "idf"] > df.loc["사과", "idf"]
 
 
+def test_tfidf_textom_formula():
+    # TEXTOM: IDF = ln(N/DF), N = 단어가 있는 문서 수 (빈 문서 제외), TF-IDF = 전체 빈도 × IDF
+    df = analyze.tfidf([["a", "b", "b"], [], ["a", "c"], ["a", "b"]])
+    assert list(df.columns) == ["word", "tfidf", "df", "idf"]
+    t = df.set_index("word")
+    assert t.loc["b", "idf"] == pytest.approx(np.log(3 / 2)) and t.loc["b", "tfidf"] == pytest.approx(3 * np.log(3 / 2))
+    assert t.loc["c", "idf"] == pytest.approx(np.log(3)) and t.loc["c", "tfidf"] == pytest.approx(np.log(3))
+    assert t.loc["a", "df"] == 3 and t.loc["a", "tfidf"] == 0  # 모든 문서에 나온 단어는 0
+    assert df["word"].tolist() == ["b", "c", "a"]  # TF-IDF 내림차순
+
+
 def test_ngram_bigrams():
     df = analyze.ngram(TOKENS, n=2)
     assert df.iloc[0]["ngram"] == "사과 가격" or "사과 가격" in set(df["ngram"])
@@ -89,11 +101,36 @@ def test_matrix2_similarity_edgelist_series():
     assert analyze.similarity(docs, ["a", "b"], "pearson").loc["a", "b"] > 0
     e = analyze.edgelist(analyze.matrix(docs, words=["a", "b", "c"]))
     assert e.iloc[0].tolist() == ["a", "b", 2]
-    tdocs = [{"date": "2026-01-03", "tokens": ["a"]}, {"date": "2026-03-01", "tokens": ["a", "a"]}, {"date": "", "tokens": ["a"]}]
-    s = analyze.series(tdocs, "M")
-    assert s["period"].tolist() == ["2026-01", "2026-02", "2026-03"] and s["count"].tolist() == [1, 0, 1]
-    w = analyze.series(tdocs, "M", ["a"], trend=True)
-    assert w["a"].tolist() == [1, 0, 2] and w["a_추세"].tolist() == [0.5, 1.0, 1.5]
+
+
+
+def test_series_textom_channels_zero_fill_and_trend():
+    docs = [{"date": "2026-01-03", "source": "naver:blog", "tokens": ["a"]},
+            {"date": "2026-03-01", "source": "naver:blog", "tokens": ["a", "a"]},
+            {"date": "2026-03-09", "source": "naver:blog", "tokens": ["b"]},
+            {"date": "2026-03-05", "source": "google:news", "tokens": ["a"]},
+            {"date": "2026-03-07", "source": "google:news", "tokens": ["a"]},
+            {"date": "2026-01-20", "source": "youtube", "tokens": ["b"]},
+            {"date": "2026-01-21", "source": "내 채널", "tokens": ["b"]},  # 업로드 데이터의 채널은 값 그대로
+            {"date": "", "source": "naver:blog", "tokens": ["a"]}]  # 날짜 없는 문서는 뺀다
+    s = analyze.series(docs, "M")
+    # TEXTOM: 날짜 + 채널별 열 (포털(세부채널) 표기, 문서가 많은 채널부터), 문서가 없는 2월도 0
+    assert list(s.columns) == ["날짜", "네이버(블로그)", "구글(뉴스)", "YouTube", "내 채널"]
+    assert s["날짜"].tolist() == ["2026-01", "2026-02", "2026-03"]
+    assert s["네이버(블로그)"].tolist() == [1, 0, 2] and s["구글(뉴스)"].tolist() == [0, 0, 2]
+    assert "trend" not in s.attrs
+    assert [analyze.channel_label(c) for c in ("daum:cafe", "kci:article", "naver:kin", "upload")] == [
+        "다음(카페)", "KCI(논문)", "네이버(지식IN)", "upload"]
+    assert analyze.series(docs, "D")["날짜"].iloc[:2].tolist() == ["2026-01-03", "2026-01-04"]  # 일 단위도 빈 날짜 채움
+
+    w = analyze.series(docs, "M", ["a", "b"], trend=True)
+    assert list(w.columns) == ["날짜", "a", "b"] and w["a"].tolist() == [1, 0, 4] and w["b"].tolist() == [2, 0, 1]
+    t = analyze.series([{"date": d, "tokens": ["a"] * n} for d, n in (("2026-01-02", 1), ("2026-02-02", 2), ("2026-03-02", 4))],
+                       "M", ["a"], trend=True).attrs["trend"]["a"]
+    # y = [1, 2, 4], x = 1, 2, 3 → y = 1.5x - 0.6667, R² = 0.9643
+    assert t == {"equation": "y = 1.5000x - 0.6667", "r2": 0.9643, "values": [0.8333, 2.3333, 3.8333]}
+    one = analyze.linear_trend([5])
+    assert one["equation"] == "y = 0.0000x + 5.0000" and one["r2"] is None  # 값이 하나면 R² 없음 (TEXTOM null)
 
 
 def test_clean_text_removes_highlight_tags_without_space():

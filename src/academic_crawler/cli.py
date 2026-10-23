@@ -308,11 +308,15 @@ def local_analyze(tokens: Path, kind: str = typer.Option("freq,tfidf,ngram,matri
                   rows: str = typer.Option(None, help="2-mode 행 단어 (쉼표)"), cols: str = typer.Option(None, help="2-mode 열 단어 (쉼표)"),
                   coef: str = typer.Option("cosine", help="similarity 계수: pearson|euclidean|cosine|jaccard"),
                   unit: str = typer.Option("M", help="series 기간단위: D(일)|W(주)|M(월)|Y(년)"),
-                  trend: bool = typer.Option(False, help="series 에 선형 추세선 열 추가"),
+                  trend: bool = typer.Option(False, help="series 선형 추세선 (계열별 수식·R² 을 series_trend 표로)"),
                   out: Path = typer.Option(Path("out/results.xlsx"), "-o")):
     """단어분석·매트릭스 → xlsx·csv. 빈도 / TF-IDF / N-gram / 1-mode·2-mode 매트릭스 / 엣지리스트 / 계수 / 시계열."""
     tables = _local_analyze(_read_jsonl(tokens), _kinds(kind), top, n, words=_csv(words) or None, rows=_csv(rows) or None,
                             cols=_csv(cols) or None, coef=coef, unit=unit, trend=trend)
+    if trend and "series" in tables:  # 추세선은 표 밖 값(attrs)이라 따로 표로 쓴다 (x = 1, 2, … 기간 순번)
+        tables["series_trend"] = pd.DataFrame([(name, t["equation"], t["r2"]) for name, t in tables["series"].attrs["trend"].items()],
+                                              columns=["계열", "수식", "R²"])
+        _print(tables["series_trend"])
     typer.echo(f"저장: {write_tables(tables, out)}")
 
 
@@ -342,22 +346,29 @@ def local_topic(tokens: Path, k: int = typer.Option(10, help="토픽 수"), alph
                 random: bool = typer.Option(False, help="실행마다 다른 랜덤 값 (기본은 고정)"),
                 perf: str = typer.Option(None, help="최적 토픽 성능: 토픽 수 범위 예) 2-15"),
                 out: Path = typer.Option(Path("out/topic.xlsx"), "-o")):
-    """토픽 분석: LDA 토픽모델링 (토픽 단어·토픽 문서·토픽 지도) 또는 --perf 로 최적 토픽 성능."""
+    """토픽 분석: LDA 토픽모델링 (토픽 단어·토픽 문서 + LDAvis HTML) 또는 --perf 로 최적 토픽 성능."""
     from .local import topic
     docs = _read_jsonl(tokens)
+    vis = None
     try:
         if perf:
             lo, _, hi = perf.partition("-")
-            tables = topic.performance(docs, int(lo), int(hi or lo), alpha, beta, iterations, 10, random,
-                                       lambda m: typer.echo(m, err=True))
+            tables = topic.performance(docs, int(hi or lo), alpha, beta, iterations, words, random,
+                                       lambda m: typer.echo(m, err=True), k_min=int(lo))
             _print(tables["topic_perf"], 50)
         else:
             tables = topic.lda(docs, k, alpha, beta, iterations, words, random)
+            vis = tables.pop("ldavis")
             _print(tables["topic_info"])
-            _print(tables["topic_map"][["topic", "share", "docs", "top_words"]], k)
+            tw = tables["topic_words"]
+            _print(tw.groupby("토픽 구분")["토픽 포함단어"].agg(lambda s: ", ".join(s.head(5))).reset_index(), k)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     typer.echo(f"저장: {write_tables(tables, out)}")
+    if vis:
+        html = out.with_name(f"{out.stem}_ldavis.html")
+        html.write_text(topic.ldavis_html(vis), encoding="utf-8")
+        typer.echo(f"LDAvis: {html}")
 
 
 @local.command("qap")
@@ -407,7 +418,7 @@ def local_senti(mode: str = typer.Argument(..., help="doc (문서분류) | word 
             tables = fn(docs, senti.read_labels(train), progress)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
-    for k in ("senti_metrics", "senti_summary", "senti_word_summary"):
+    for k in ("senti_metrics", "senti_usage", "senti_summary", "senti_word_summary"):
         if k in tables:
             _print(tables[k], 20)
     typer.echo(f"저장: {write_tables(tables, out)}")
