@@ -212,14 +212,24 @@ async function loadSources() {
   sourcesLoaded = true;
   const names = { naver: "네이버", daum: "다음", youtube: "YouTube" };
   const kinds = { blog: "블로그", news: "뉴스", cafe: "카페", kin: "지식iN", web: "웹문서", video: "동영상" };
+  // 포털별 수집 한계 (2026-10 실측·공식 문서 기준) — 포털 이름 hover/focus 툴팁
+  const tips = {
+    naver: "네이버 검색 API (NAVER API HUB)\n· 소스마다 최근 최대 1,000건까지만 받습니다.\n· 기간을 넣으면 최신순으로 받아 기간 밖은 버립니다. 오래전 기간은 적게 나옵니다.\n· 기간이 없으면 정확도순.\n· 하루 25,000회 호출 한도.",
+    daum: "카카오(다음) 검색 API\n· 뉴스는 없습니다. 네이버 뉴스와 대부분 겹치고, 꼭 필요하면 TEXTOM 탭으로 수집하세요.\n· 블로그 = 티스토리·브런치 글.\n· 최대치 예 (키워드마다 다름): 블로그 588 · 카페 973 · 웹문서 621 · 동영상 450건.\n· 기간을 넣으면 최신순, 없으면 정확도순.",
+    youtube: "YouTube Data API\n· 기간을 서버에서 걸러 주므로 오래전 기간도 됩니다.\n· 50건 검색 1회에 할당량 100, 하루 10,000 → 약 100회.",
+  };
   try {
     const rows = await api("/api/sources");
-    $("#source-list").innerHTML = rows.map((s) => {
-      const [p, k] = s.id.split(":");
-      return `<label class="${s.has_key ? "" : "disabled"}" title="${s.has_key ? "" : ".env 에 API 키가 없습니다"}">
+    const groups = {};
+    for (const s of rows) (groups[s.id.split(":")[0]] ??= []).push(s);
+    $("#source-list").innerHTML = Object.entries(groups).map(([p, list]) => `<div class="channel-group">
+      <b class="portal" tabindex="0" data-tip="${esc(tips[p] || "")}" aria-label="${esc(names[p] + ". " + (tips[p] || ""))}">${esc(names[p])}</b>
+      ${list.map((s) => {
+        const k = s.id.split(":")[1];
+        return `<label class="${s.has_key ? "" : "disabled"}" title="${s.has_key ? "" : ".env 에 API 키가 없습니다"}">
         <input type="checkbox" name="sources" value="${esc(s.id)}" ${s.has_key ? "" : "disabled"} ${s.has_key && p === "naver" && (k === "blog" || k === "news") ? "checked" : ""}>
-        ${esc(names[p])}${k ? " " + esc(kinds[k]) : ""}${s.has_key ? "" : ' <span class="tag">키 없음</span>'}</label>`;
-    }).join("");
+        ${esc(k ? kinds[k] : "동영상")}${s.has_key ? "" : ' <span class="tag">키 없음</span>'}</label>`;
+      }).join("")}</div>`).join("");
     $("#key-note").textContent = rows.some((s) => !s.has_key) ? "· 키가 없는 소스는 .env 에 API 키를 넣으면 켜집니다 (README 참고)" : "";
   } catch (e) {
     sourcesLoaded = false;

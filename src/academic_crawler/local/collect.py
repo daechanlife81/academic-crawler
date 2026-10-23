@@ -1,6 +1,7 @@
 """공식 검색 API 수집기: 네이버 검색 API(NAVER API HUB), 카카오(다음) 검색 API, YouTube Data API v3.
 
 키가 없는 소스는 경고 후 건너뛴다. 날짜 범위를 지원하지 않는 API(네이버·카카오)는 결과를 받아서 날짜로 거른다.
+기간을 주면 최신순, 안 주면 정확도순으로 받는다 (정확도순 결과는 날짜가 흩어져 기간 필터에 대부분 버려지므로).
 """
 
 import logging
@@ -51,7 +52,7 @@ def _naver(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) 
     for offset in range(1, min(limit, 1000) + 1, 100):  # API 한계: start <= 1000, display <= 100
         # 2026-07 부터 개발자센터(openapi.naver.com) 신규 신청 중단 → 네이버 클라우드 NAVER API HUB 키 사용
         r = http.get(f"https://naverapihub.apigw.ntruss.com/search/v1/{NAVER[kind]}", headers=headers,
-                     params={"query": keyword, "display": 100, "start": offset, "sort": "date" if kind == "news" else "sim"})
+                     params={"query": keyword, "display": 100, "start": offset, "sort": "date" if start or end else "sim"})
         r.raise_for_status()
         items = r.json().get("items", [])
         for it in items:
@@ -66,11 +67,11 @@ def _naver(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) 
 
 def _daum(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) -> list[dict]:
     (key,) = _env("KAKAO_REST_KEY")
-    size = 30 if kind == "video" else 50
+    size, pages = (30, 15) if kind == "video" else (50, 50)  # API 한계: vclip page <= 15, 나머지 page <= 50
     out = []
-    for page in range(1, 51):
+    for page in range(1, pages + 1):
         r = http.get(f"https://dapi.kakao.com/v2/search/{DAUM[kind]}", headers={"Authorization": f"KakaoAK {key}"},
-                     params={"query": keyword, "size": size, "page": page, "sort": "recency"})
+                     params={"query": keyword, "size": size, "page": page, "sort": "recency" if start or end else "accuracy"})
         r.raise_for_status()
         body = r.json()
         for it in body.get("documents", []):
