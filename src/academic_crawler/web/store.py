@@ -14,6 +14,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from ..local.refine import clean_text
+
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
@@ -48,7 +50,9 @@ class Store:
             raise ValueError("수집된 문서가 없습니다.")
         ds_id = uuid.uuid4().hex[:12]
         d = self.root / ds_id
-        rows = [{"no": i, "source": doc.get("source", ""), "title": doc.get("title", ""), "content": doc.get("content", ""),
+        # 검색 API 의 <b> 강조 태그·HTML 엔티티는 지우고 저장한다
+        rows = [{"no": i, "source": doc.get("source", ""), "title": clean_text(doc.get("title", "")),
+                 "content": clean_text(doc.get("content", "")),
                  "url": doc.get("url", ""), "date": doc.get("date", "") or ""} for i, doc in enumerate(docs, 1)]
         dates = sorted(r["date"] for r in rows if r["date"])
         meta = {"id": ds_id, "name": name, "origin": origin, "created": _now(), "count": len(rows),

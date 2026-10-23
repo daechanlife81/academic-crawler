@@ -34,8 +34,10 @@ TEXTOM과 같은 흐름·메뉴로 만들었다. 왼쪽 메뉴 순서대로 쓴�
    - **바로편집(키워드 정제)**: 원문/정제 데이터와 TF·N-gram 목록을 보면서 단어를 바꾸거나 지운다. 자동 추천(빈도 × PMI)으로 붙여 쓸 연속어를 고를 수 있다. 결과는 신규버전 생성 또는 기존버전 적용으로 저장한다.
 5. **사용자사전**: 그룹마다 '변경할단어 → 수정단어'를 둔다. 수정단어가 비면 그 단어를 지운다. 띄어 쓴 변경할단어(예: '디지털 웰빙')는 한 단어로 묶는다. 엑셀로 일괄 적용하고 사용/미사용을 바꿀 수 있다.
 6. **분석 콘솔**
-   - 단어분석: 단어 빈도 · N-gram(2~4) · TF-IDF. 왼쪽 단어표에서 고른 단어로 워드클라우드·버블·막대·N-gram 네트워크를 그린다.
-   - 매트릭스 1-mode: 단어 2~200개를 골라 만든다. 결과는 매트릭스·엣지리스트·네트워크로 본다.
+   - 단어분석: 단어 빈도 · N-gram(2~4) · TF-IDF · 시계열. 왼쪽 단어표에서 고른 단어로 워드클라우드·버블·막대·N-gram 네트워크를 그린다.
+     시계열은 일·주·월·년 단위로 수집량이나 단어빈도를 그린다. 선형 추세선을 넣을 수 있다. 날짜가 있는 포털/채널 수집 데이터에서만 된다.
+   - 매트릭스 1-mode: 단어 2~200개를 고르거나 단어 파일을 올려 만든다. 결과는 매트릭스·엣지리스트·계수 4종(상관·유클리디언·코사인·자카드, 히트맵)·네트워크로 본다.
+   - 매트릭스 2-mode: 열단어와 행단어를 따로 골라 만든다. 결과는 매트릭스·엣지리스트·히트맵·네트워크로 본다.
    - 시각화 설정을 바꿀 수 있고, PNG·xlsx로 내려받는다.
 7. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
 
@@ -93,6 +95,11 @@ acrawl local run -k 사과 --source naver:blog,naver:news,daum:blog,youtube --li
 acrawl local collect -k 사과 --source naver:blog --limit 300 --full-text -o data/raw.jsonl
 acrawl local refine data/raw.jsonl --pos noun,verb --stopwords stop.txt --synonyms syn.txt -o data/tokens.jsonl
 acrawl local analyze data/tokens.jsonl --kind freq,tfidf,ngram,matrix --top 50 -o out/results.xlsx
+
+# 매트릭스·시계열
+acrawl local analyze data/tokens.jsonl --kind matrix,edgelist,similarity --words 디지털,웰빙,스마트폰 --coef jaccard -o out/m.xlsx
+acrawl local analyze data/tokens.jsonl --kind matrix2 --rows 디지털,웰빙 --cols 스마트폰,시간,건강 -o out/m2.xlsx
+acrawl local analyze data/tokens.jsonl --kind series --unit M --words 디지털,웰빙 --trend -o out/series.xlsx
 ```
 
 데이터 전처리 옵션 (TEXTOM과 같은 항목):

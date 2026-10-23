@@ -6,7 +6,9 @@ import pandas as pd
 
 from . import analyze
 
-KINDS = ("freq", "tfidf", "ngram", "matrix")
+KINDS = ("freq", "tfidf", "ngram", "matrix")  # 기본 분석
+EXTRA_KINDS = ("edgelist", "similarity", "matrix2", "series")  # 단어를 고르거나 날짜가 있어야 하는 분석
+ALL_KINDS = KINDS + EXTRA_KINDS
 
 # TEXTOM '정제 데이터 다운로드' xlsx 컬럼
 TEXTOM_COLUMNS = {"title": "제목", "content": "본문", "url": "url", "date": "시작 날짜"}
@@ -49,11 +51,18 @@ def columns_of(path: Path) -> list[str]:
     return [str(c) for c in df.columns]
 
 
-def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 2,
-                   words: list[str] | None = None) -> dict[str, pd.DataFrame]:
+def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 2, words: list[str] | None = None,
+                   rows: list[str] | None = None, cols: list[str] | None = None, coef: str = "cosine",
+                   unit: str = "M", trend: bool = False) -> dict[str, pd.DataFrame]:
+    """words: 매트릭스·계수·시계열 단어, rows/cols: 2-mode 행·열 단어, coef: 계수 종류, unit: 시계열 기간단위."""
     tokens = [d["tokens"] for d in token_docs]
+    selected = lambda: words or analyze.freq(tokens)["word"].head(top).tolist()  # noqa: E731
     fns = {"freq": lambda: analyze.freq(tokens), "tfidf": lambda: analyze.tfidf(tokens),
-           "ngram": lambda: analyze.ngram(tokens, n), "matrix": lambda: analyze.matrix(tokens, top, words)}
+           "ngram": lambda: analyze.ngram(tokens, n), "matrix": lambda: analyze.matrix(tokens, top, words),
+           "edgelist": lambda: analyze.edgelist(analyze.matrix(tokens, top, words)),
+           "similarity": lambda: analyze.similarity(tokens, selected(), coef),
+           "matrix2": lambda: analyze.matrix2(tokens, rows or selected(), cols or selected()),
+           "series": lambda: analyze.series(token_docs, unit, words, trend)}
     return {k: fns[k]() for k in kinds}
 
 

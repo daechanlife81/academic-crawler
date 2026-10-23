@@ -107,3 +107,41 @@ export function ngramGraph(data) {
   return { nodes: Object.entries(w).map(([name, value]) => ({ name, value })),
     links: Object.entries(links).map(([k, value]) => { const [source, target] = k.split("\t"); return { source, target, value }; }) };
 }
+
+// 시계열 표 {columns:["period", a, b, a_추세…], rows} → 선 그래프 (추세선은 점선)
+export function line(t, s = {}) {
+  const colors = pal(s), cols = t.columns.slice(1);
+  const base = cols.filter((c) => !c.endsWith("_추세"));
+  return {
+    tooltip: { trigger: "axis" },
+    legend: { top: 4, textStyle: { fontFamily: FONT }, data: cols.map((c) => (c === "count" ? "수집량" : c)) },
+    grid: { left: 10, right: 30, top: 44, bottom: 50, containLabel: true },
+    dataZoom: t.rows.length > 40 ? [{ type: "slider", bottom: 8, height: 18 }] : undefined,
+    xAxis: { type: "category", data: t.rows.map((r) => r[0]), axisLabel: { fontFamily: FONT } },
+    yAxis: { type: "value", splitLine: { lineStyle: { color: "#eee" } } },
+    series: cols.map((c) => {
+      const i = t.columns.indexOf(c), trend = c.endsWith("_추세"), k = base.indexOf(trend ? c.slice(0, -3) : c);
+      return { name: c === "count" ? "수집량" : c, type: "line", smooth: !trend, showSymbol: !trend && t.rows.length < 60, data: t.rows.map((r) => r[i]),
+        lineStyle: { width: trend ? 1.5 : 2.5, type: trend ? "dashed" : "solid" }, itemStyle: { color: colors[k % colors.length] },
+        areaStyle: !trend && base.length === 1 && s.area !== false ? { opacity: 0.12 } : undefined };
+    }),
+  };
+}
+
+// 매트릭스 표 → 히트맵 (계수·매트릭스 보기)
+export function heatmap(t, s = {}) {
+  const rows = t.rows.map((r) => String(r[0])), cols = t.columns.slice(1);
+  const data = [];
+  t.rows.forEach((r, i) => r.slice(1).forEach((v, j) => data.push([j, i, +v])));
+  const vals = data.filter((d) => s.diagonal || rows[d[1]] !== cols[d[0]]).map((d) => d[2]);
+  const colors = pal(s);
+  return {
+    tooltip: { formatter: (p) => `${rows[p.value[1]]} × ${cols[p.value[0]]}: ${label(p.value[2])}` },
+    grid: { left: 10, right: 20, top: 10, bottom: 70, containLabel: true },
+    xAxis: { type: "category", data: cols, axisLabel: { rotate: 60, fontFamily: FONT, interval: 0, fontSize: 11 }, splitArea: { show: true } },
+    yAxis: { type: "category", data: rows, inverse: true, axisLabel: { fontFamily: FONT, interval: 0, fontSize: 11 }, splitArea: { show: true } },
+    visualMap: { min: Math.min(0, ...vals), max: Math.max(...vals, 1), calculable: true, orient: "horizontal", left: "center", bottom: 0,
+      inRange: { color: s.reverse ? [colors[0], "#fff"] : ["#ffffff", colors[1] || colors[0], colors[0]] } },
+    series: [{ type: "heatmap", data, label: { show: cols.length <= 15, fontSize: 10, formatter: (p) => label(p.value[2]) } }],
+  };
+}

@@ -155,3 +155,18 @@ def test_dictionary_refine_edit_upload_merge(client, tmp_path):
 
     merged = client.post("/api/datasets/merge", json={"ids": [ds, ds], "name": "합침"}).json()
     assert merged["count"] == 4 and merged["origin"] == "merge"
+
+
+def test_tables_extra_kinds_and_wordfile(client, tmp_path):
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    q = "kinds=similarity,matrix2,edgelist&words=사과,농장,가격&rows=사과&cols=농장,가격&coef=jaccard"
+    t = client.get(f"/api/datasets/{ds}/versions/1/tables?{q}").json()
+    assert t["matrix2"]["rows"] == [["사과", 1, 1]] and t["similarity"]["columns"] == ["word", "사과", "농장", "가격"]
+    assert t["edgelist"]["columns"] == ["source", "target", "weight"]
+    assert client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=series").status_code == 400  # 날짜 없음
+    assert client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=freq&coef=bad").status_code == 422
+    words = pd.DataFrame({"단어": ["사과", "농장", "사과"]})
+    words.to_excel(tmp_path / "w.xlsx", index=False)
+    assert client.post("/api/wordfile", files={"file": ("w.xlsx", (tmp_path / "w.xlsx").read_bytes())}).json() == {"words": ["사과", "농장"]}

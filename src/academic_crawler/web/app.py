@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from ..export import write_tables
 from ..local import dictionary
 from ..local.edit import apply_edits, suggest
-from ..local.pipeline import KINDS, analyze_tables, columns_of, read_table
+from ..local.pipeline import ALL_KINDS, analyze_tables, columns_of, read_table
 from ..local.refine import clean_text, parse_synonyms, parse_wordlist, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
@@ -321,9 +321,10 @@ async def version_upload(ds_id: str, v: int, file: UploadFile = File(...)):
     path = OUT / "uploads" / f"refined_{uuid.uuid4().hex[:12]}.xlsx"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(await file.read())
-    df = pd.read_excel(path, dtype={"정제데이터": str}).fillna("")
+    df = pd.read_excel(path, dtype={"정제데이터": str})
     if not {"번호", "정제데이터"} <= set(df.columns):
         raise ValueError("'번호'와 '정제데이터' 열이 있어야 합니다. 정제리스트의 [다운로드] 파일을 고쳐서 올리세요.")
+    df["정제데이터"] = df["정제데이터"].fillna("")
     nos = [int(n) for n in df["번호"]]
     if set(nos) != set(base):
         raise ValueError("번호(A열)가 정제 데이터와 다릅니다. 번호를 바꾸지 말고 올려 주세요.")
@@ -428,29 +429,65 @@ def dict_example():
     return FileResponse(path, filename=path.name)
 
 
-def _version_tables(ds_id: str, v: int, kinds: str, top: int, n: int, words: str = "") -> dict[str, pd.DataFrame]:
-    kinds_ = kinds.split(",")
-    if bad := set(kinds_) - set(KINDS):
+class TableQuery(BaseModel):
+    """분석 표 요청. words: 매트릭스·계수·시계열 단어, rows/cols: 2-mode, coef: 계수, unit: 시계열 기간."""
+    kinds: str = "freq"
+    top: int = Field(50, ge=2, le=200)
+    n: int = Field(2, ge=2, le=4)
+    words: str = ""
+    rows: str = ""
+    cols: str = ""
+    coef: str = Field("cosine", pattern="^(pearson|euclidean|cosine|jaccard)$")
+    unit: str = Field("M", pattern="^[DWMY]$")
+    trend: bool = False
+
+
+def _words(spec: str) -> list[str]:
+    return [w for w in spec.split(",") if w]
+
+
+def _version_tables(ds_id: str, v: int, q: TableQuery) -> dict[str, pd.DataFrame]:
+    kinds = q.kinds.split(",")
+    if bad := set(kinds) - set(ALL_KINDS):
         raise ValueError(f"알 수 없는 분석: {', '.join(bad)}")
-    words_ = [w for w in words.split(",") if w]
-    if words_ and not 2 <= len(words_) <= 200:
+    words, rows, cols = _words(q.words), _words(q.rows), _words(q.cols)
+    if "series" not in kinds and words and not 2 <= len(words) <= 200:
         raise ValueError("매트릭스 단어는 2개~200개 사이로 선택하세요.")
-    return analyze_tables(store().tokens(ds_id, v), kinds_, top, n, words_ or None)
+    if len(rows) > 200 or len(cols) > 200:
+        raise ValueError("2-mode 행·열 단어는 각각 200개까지입니다.")
+    return analyze_tables(store().tokens(ds_id, v), kinds, q.top, q.n, words or None, rows or None, cols or None,
+                          q.coef, q.unit, q.trend)
 
 
 @app.get("/api/datasets/{ds_id}/versions/{v}/tables")
-def version_tables(ds_id: str, v: int, kinds: str = "freq", top: int = Query(50, ge=2, le=200),
-                   n: int = Query(2, ge=2, le=4), words: str = ""):
-    return {k: table_json(t, limit=len(t)) for k, t in _version_tables(ds_id, v, kinds, top, n, words).items()}
+def version_tables(ds_id: str, v: int, q: TableQuery = Depends()):
+    return {k: table_json(t, limit=len(t)) for k, t in _version_tables(ds_id, v, q).items()}
 
 
 @app.get("/api/datasets/{ds_id}/versions/{v}/download")
-def version_download(ds_id: str, v: int, kinds: str = "freq", top: int = 50, n: int = 2, words: str = ""):
+def version_download(ds_id: str, v: int, q: TableQuery = Depends()):
     meta = store().get(ds_id)
-    tables = _version_tables(ds_id, v, kinds, top, n, words)
-    out = OUT / "downloads" / f"{ds_id}_v{v}_{kinds.replace(',', '_')}.xlsx"
+    tables = _version_tables(ds_id, v, q)
+    tag = q.kinds.replace(",", "_") + (f"_{q.coef}" if "similarity" in q.kinds else "")
+    out = OUT / "downloads" / f"{ds_id}_v{v}_{tag}.xlsx"
     write_tables(tables, out)
-    return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_{kinds.replace(',', '_')}.xlsx")
+    return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_{tag}.xlsx")
+
+
+@app.post("/api/wordfile")
+async def wordfile(file: UploadFile = File(...)):
+    """단어 목록 파일 (xlsx·csv 첫 열) → 단어 리스트. 매트릭스 '파일 업로드'에 쓴다."""
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in (".xlsx", ".xls", ".csv"):
+        raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
+    path = OUT / "uploads" / f"words_{uuid.uuid4().hex[:12]}{ext}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(await file.read())
+    df = pd.read_csv(path, header=None, dtype=str, encoding="utf-8-sig") if ext == ".csv" else pd.read_excel(path, header=None, dtype=str)
+    words = [w.strip() for w in df[0].dropna().astype(str) if w.strip()]
+    if words and words[0] in ("단어", "word"):
+        words = words[1:]
+    return {"words": list(dict.fromkeys(words))}
 
 
 @app.get("/api/datasets/{ds_id}/versions/{v}/refined")

@@ -33,10 +33,10 @@ def main(verbose: bool = typer.Option(False, "-v", help="진행 로그 출력"))
 
 
 def _kinds(spec: str) -> list[str]:
-    from .local.pipeline import KINDS
+    from .local.pipeline import ALL_KINDS
     kinds = [k.strip() for k in spec.split(",") if k.strip()]
-    if bad := set(kinds) - set(KINDS):
-        raise typer.BadParameter(f"{', '.join(bad)} (가능: {', '.join(KINDS)})")
+    if bad := set(kinds) - set(ALL_KINDS):
+        raise typer.BadParameter(f"{', '.join(bad)} (가능: {', '.join(ALL_KINDS)})")
     return kinds
 
 
@@ -204,9 +204,12 @@ def _local_refine(docs, pos, stopwords, synonyms, user_words, min_len, dedup, *,
                   dedup_columns=tuple(_csv(dedup_col)) or None, spam=spam)
 
 
-def _local_analyze(token_docs, kinds, top, n) -> dict[str, pd.DataFrame]:
+def _local_analyze(token_docs, kinds, top, n, **kw) -> dict[str, pd.DataFrame]:
     from .local.pipeline import analyze_tables
-    return analyze_tables(token_docs, kinds, top, n)
+    try:
+        return analyze_tables(token_docs, kinds, top, n, **kw)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
 
 
 KEYWORD = typer.Option(..., "--keyword", "-k")
@@ -273,10 +276,18 @@ def local_suggest(tokens: Path, n: int = typer.Option(2, help="연속 단어 수
 
 
 @local.command("analyze")
-def local_analyze(tokens: Path, kind: str = typer.Option("freq,tfidf,ngram,matrix"), top: int = 50, n: int = 2,
+def local_analyze(tokens: Path, kind: str = typer.Option("freq,tfidf,ngram,matrix", help="freq,tfidf,ngram,matrix,edgelist,similarity,matrix2,series"),
+                  top: int = typer.Option(50, help="단어를 안 고르면 빈도 상위 몇 개로 매트릭스를 만들지"),
+                  n: int = typer.Option(2, min=2, max=4, help="N-gram N (2~4)"),
+                  words: str = typer.Option(None, help="매트릭스·계수·시계열 단어 (쉼표)"),
+                  rows: str = typer.Option(None, help="2-mode 행 단어 (쉼표)"), cols: str = typer.Option(None, help="2-mode 열 단어 (쉼표)"),
+                  coef: str = typer.Option("cosine", help="similarity 계수: pearson|euclidean|cosine|jaccard"),
+                  unit: str = typer.Option("M", help="series 기간단위: D(일)|W(주)|M(월)|Y(년)"),
+                  trend: bool = typer.Option(False, help="series 에 선형 추세선 열 추가"),
                   out: Path = typer.Option(Path("out/results.xlsx"), "-o")):
-    """빈도 / TF-IDF / N-gram / 동시출현 매트릭스 → xlsx·csv."""
-    tables = _local_analyze(_read_jsonl(tokens), _kinds(kind), top, n)
+    """단어분석·매트릭스 → xlsx·csv. 빈도 / TF-IDF / N-gram / 1-mode·2-mode 매트릭스 / 엣지리스트 / 계수 / 시계열."""
+    tables = _local_analyze(_read_jsonl(tokens), _kinds(kind), top, n, words=_csv(words) or None, rows=_csv(rows) or None,
+                            cols=_csv(cols) or None, coef=coef, unit=unit, trend=trend)
     typer.echo(f"저장: {write_tables(tables, out)}")
 
 
