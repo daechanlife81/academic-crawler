@@ -58,7 +58,8 @@ uv run acrawl --help
 ## local 트랙
 
 키 발급 (모두 무료 한도 있음):
-- 네이버 검색 API: https://developers.naver.com → 애플리케이션 등록 → `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`
+- 네이버 검색 API: 네이버 클라우드 콘솔 → NAVER API HUB 이용 신청 → Application 등록(검색) → Client ID/Secret 을 `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET` 에.
+  개발자센터(developers.naver.com) 키는 쓸 수 없다 (2026-07 신규 신청 중단, API HUB 로 이관).
 - 카카오(다음) 검색 API: https://developers.kakao.com → REST API 키 → `KAKAO_REST_KEY`
 - YouTube Data API v3: Google Cloud Console → API 키 → `YOUTUBE_API_KEY`
 
