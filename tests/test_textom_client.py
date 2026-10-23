@@ -7,7 +7,7 @@ import httpx
 import pytest
 import respx
 
-from academic_crawler.textom.client import TextomClient, TextomError, parse_channels, preprocess_history
+from academic_crawler.textom.client import WORD_PAGE, TextomClient, TextomError, parse_channels, preprocess_history
 from academic_crawler.textom.session import ORIGIN, TextomSession
 
 
@@ -57,10 +57,10 @@ def test_collect_list_merges_order_state(respx_mock, client):
 @respx.mock(base_url=ORIGIN)
 def test_freq_pages_until_short_batch(respx_mock, client):
     page = lambda n, start: ok({"data_list": [{"no": i, "detail": [f"w{i}", "1", "0.1", "0.1"]} for i in range(start, start + n)]})
-    route = respx_mock.post("/analyze/get_analyzed_word_list").mock(side_effect=[page(100, 0), page(3, 100)])
+    route = respx_mock.post("/analyze/get_analyzed_word_list").mock(side_effect=[page(WORD_PAGE, 0), page(3, WORD_PAGE)])
     rows = client.freq(1)
-    assert len(rows) == 103 and rows[0] == {"word": "w0", "freq": "1", "percent": "0.1", "cum_percent": "0.1"}
-    assert form(route.calls[1].request)["offset"] == ["100"]
+    assert len(rows) == WORD_PAGE + 3 and rows[0] == {"word": "w0", "freq": "1", "percent": "0.1", "cum_percent": "0.1"}
+    assert form(route.calls[1].request)["offset"] == [str(WORD_PAGE)]
 
 
 @respx.mock(base_url=ORIGIN)

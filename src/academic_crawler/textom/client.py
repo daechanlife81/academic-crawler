@@ -16,6 +16,7 @@ CHANNELS = {
 }
 DOWNLOAD_METHODS = ("word_freq", "tfidf", "bigram", "trigram")
 MATRIX_TYPES = ("", "edge", "euclidean", "cosine", "jaccard", "peason")
+WORD_PAGE = 1000  # 웹 UI 는 100 씩 받지만 서버는 더 큰 값도 받는다 (실측: 5000 -> 0.2초)
 
 
 class TextomError(RuntimeError):
@@ -172,10 +173,10 @@ class TextomClient:
         while True:
             d = self._post("/analyze/get_analyzed_word_list", {
                 "sv_no": sv_no, "offset": offset, "anal_type": kind, "search_keyword": "",
-                "unit_count": 100, "match_correct": "", "match_upper": ""})
+                "unit_count": WORD_PAGE, "match_correct": "", "match_upper": ""})
             batch = d.get("data_list") or []
             rows += batch
-            if len(batch) < 100:
+            if len(batch) < WORD_PAGE:
                 return rows
             offset += len(batch)
 
@@ -209,6 +210,15 @@ class TextomClient:
             rows += batch
             if not batch or len(rows) >= int(d.get("total_count", 0)):
                 return [dict(zip(["word", *columns[1:]], r)) for r in rows]
+
+    def bigram(self, sv_no: int) -> list[dict]:
+        """TEXTOM 은 N-gram 을 xlsx 로만 준다: 헤더 없이 [단어1, 단어2, 빈도]."""
+        import tempfile
+
+        import pandas as pd
+        with tempfile.TemporaryDirectory() as tmp:
+            df = pd.read_excel(self.download_result(sv_no, "bigram", Path(tmp)), header=None, names=["w1", "w2", "freq"])
+        return [{"ngram": f"{a} {b}", "freq": int(f)} for a, b, f in df.itertuples(index=False)]
 
     # 다운로드
     def _save(self, path: str, out_dir: Path) -> Path:

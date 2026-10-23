@@ -21,7 +21,6 @@ local = typer.Typer(no_args_is_help=True, help="독립 수집·분석기 (공식
 app.add_typer(textom, name="textom")
 app.add_typer(local, name="local")
 
-KINDS = ("freq", "tfidf", "ngram", "matrix")
 
 
 @app.callback()
@@ -31,6 +30,7 @@ def main(verbose: bool = typer.Option(False, "-v", help="진행 로그 출력"))
 
 
 def _kinds(spec: str) -> list[str]:
+    from .local.pipeline import KINDS
     kinds = [k.strip() for k in spec.split(",") if k.strip()]
     if bad := set(kinds) - set(KINDS):
         raise typer.BadParameter(f"{', '.join(bad)} (가능: {', '.join(KINDS)})")
@@ -128,7 +128,6 @@ def textom_analyze(
     yes: bool = typer.Option(False, "--yes", "-y", help="매트릭스 등록 확인 생략"),
 ):
     """분석 결과를 표로 받기. ngram 은 TEXTOM xlsx(bigram) 를 읽어온다."""
-    import tempfile
     c = _client()
     tables = {}
     for k in _kinds(kind):
@@ -137,10 +136,7 @@ def textom_analyze(
         elif k == "tfidf":
             tables[k] = pd.DataFrame(c.tfidf(sv_no))
         elif k == "ngram":
-            with tempfile.TemporaryDirectory() as tmp:
-                # TEXTOM bigram xlsx 는 헤더 없이 [단어1, 단어2, 빈도]
-                df = pd.read_excel(c.download_result(sv_no, "bigram", Path(tmp)), header=None, names=["w1", "w2", "freq"])
-                tables[k] = pd.DataFrame({"ngram": df["w1"] + " " + df["w2"], "freq": df["freq"]})
+            tables[k] = pd.DataFrame(c.bigram(sv_no))
         elif k == "matrix":
             _confirm(f"TEXTOM 에 상위 {top} 단어 1-mode 매트릭스 분석을 등록합니다.", yes)
             tables[k] = pd.DataFrame(c.matrix(sv_no, top)).set_index("word")
@@ -192,11 +188,8 @@ def _local_refine(docs, pos, stopwords, synonyms, user_words, min_len, dedup) ->
 
 
 def _local_analyze(token_docs, kinds, top, n) -> dict[str, pd.DataFrame]:
-    from .local import analyze
-    tokens = [d["tokens"] for d in token_docs]
-    fns = {"freq": lambda: analyze.freq(tokens), "tfidf": lambda: analyze.tfidf(tokens),
-           "ngram": lambda: analyze.ngram(tokens, n), "matrix": lambda: analyze.matrix(tokens, top)}
-    return {k: fns[k]() for k in kinds}
+    from .local.pipeline import analyze_tables
+    return analyze_tables(token_docs, kinds, top, n)
 
 
 KEYWORD = typer.Option(..., "--keyword", "-k")
@@ -244,8 +237,25 @@ def local_run(keyword: str = KEYWORD, source: str = SOURCE, limit: int = 100, st
     docs = _local_collect(keyword, source, limit, start, end, full_text)
     token_docs = _local_refine(docs, pos, stopwords, synonyms, user_words, min_len, True)
     tables = _local_analyze(token_docs, _kinds(kind), top, n)
-    tables["documents"] = pd.DataFrame(token_docs).assign(tokens=lambda d: d["tokens"].str.join(" ")).drop(columns="text")
+    from .local.pipeline import documents_table
+    tables["documents"] = documents_table(token_docs)
     out = out or Path("out") / f"{keyword}.xlsx"
     typer.echo(f"{len(docs)}건 수집, {len(token_docs)}건 분석 → {write_tables(tables, out)}")
     if "freq" in tables:
         _print(tables["freq"], 15)
+
+
+# ── web ─────────────────────────────────────────────────────────────────
+
+@app.command()
+def web(port: int = 8000, open_browser: bool = typer.Option(True, "--open/--no-open", help="브라우저 자동 열기")):
+    """웹 화면 실행 (이 컴퓨터에서만 접속: 127.0.0.1)."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+    url = f"http://127.0.0.1:{port}"
+    if open_browser:
+        threading.Timer(1.5, webbrowser.open, [url]).start()
+    typer.echo(f"{url} (종료: Ctrl+C)")
+    uvicorn.run("academic_crawler.web.app:app", host="127.0.0.1", port=port, log_level="warning")

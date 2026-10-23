@@ -25,22 +25,26 @@ def clean_text(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("\xa0", " ")).strip()
 
 
-def load_wordlist(path: Path | None) -> set[str]:
-    if not path:
-        return set()
-    return {w.strip() for w in Path(path).read_text(encoding="utf-8").splitlines() if w.strip() and not w.startswith("#")}
+def parse_wordlist(text: str) -> set[str]:
+    return {w.strip() for w in (text or "").splitlines() if w.strip() and not w.startswith("#")}
 
 
-def load_synonyms(path: Path | None) -> dict[str, str]:
+def parse_synonyms(text: str) -> dict[str, str]:
     """한 줄에 '대표어,유의어1,유의어2' (또는 탭 구분)."""
-    if not path:
-        return {}
     out = {}
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in (text or "").splitlines():
         words = [w.strip() for w in re.split(r"[,\t]", line) if w.strip()]
         for w in words[1:]:
             out[w] = words[0]
     return out
+
+
+def load_wordlist(path: Path | None) -> set[str]:
+    return parse_wordlist(Path(path).read_text(encoding="utf-8")) if path else set()
+
+
+def load_synonyms(path: Path | None) -> dict[str, str]:
+    return parse_synonyms(Path(path).read_text(encoding="utf-8")) if path else {}
 
 
 def tokenize(text: str, pos=("noun",), min_len: int = 2) -> list[str]:
