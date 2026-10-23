@@ -3,6 +3,7 @@ import { $, $$, api, esc, toast, ui, layer, openWin, downloadUrl, downloadCsv, f
 import { go } from "./app.js";
 import { pager, channelKind } from "./datasets.js";
 import { historyOf } from "./refine.js";
+import { openConsole } from "./analyze.js";
 
 const UNIT = { D: "일", W: "주", M: "월", Y: "년" };
 
@@ -18,6 +19,54 @@ export function groupsOf(m) {
 const PAGE_SIZE = 10;
 let timer = null;
 export const leave = () => clearTimeout(timer);
+
+// 정제 데이터 목록 (정제리스트·데이터 분석 오른쪽 패널 공용): 키워드검색 · 총 N건 · 데이터명/정제일/버전/삭제 · 페이지
+export function cleanSide(aside, { button, onSelect, onDeleted }) {
+  aside.innerHTML = `<div class="pd20 aside_sec">
+      <div class="search_input w100p"><input type="text" data-q placeholder="키워드검색" aria-label="키워드검색"><a data-go-q title="검색"><i class="fas fa-search fa-lg"></i></a></div>
+      <h3 class="side_total">총 <b><em data-total>-</em> 건</b></h3>
+      <table class="tbl01 side_list"><thead><tr><th>데이터명</th><th>정제일</th><th>버전</th><th></th></tr></thead><tbody data-body></tbody></table>
+      <div class="pager"></div></div>
+    <div class="btnarea_aside pd20"><button class="btn_violet_round" data-go>${button} <i class="fas fa-angle-double-right"></i></button></div>`;
+  const st = { all: [], jobs: [], key: null, page: 1, q: "" };
+  const running = () => st.jobs.filter((j) => j.state === "running");
+  const groups = () => st.all.flatMap(groupsOf).filter((g) => !st.q || g.name.includes(st.q)).sort((a, b) => (b.created > a.created ? 1 : -1));
+  const draw = () => {
+    const ing = running().filter((j) => !st.q || j.title.includes(st.q));
+    const rows = groups(), pages = Math.max(1, Math.ceil((rows.length + ing.length) / PAGE_SIZE));
+    st.page = Math.min(st.page, pages);
+    $("[data-total]", aside).textContent = rows.length + ing.length;
+    const ingRows = st.page === 1 ? ing.map((j) => `<tr class="ing"><td class="l"><a class="link_layer" title="${esc(j.title)}">${esc(j.title.replace(/^전처리_/, ""))}</a></td>
+      <td>-</td><td><span class="badge-ing sm">정제중</span></td><td></td></tr>`) : [];
+    $("[data-body]", aside).innerHTML = [...ingRows, ...rows.slice((st.page - 1) * PAGE_SIZE, st.page * PAGE_SIZE - ingRows.length).map((g) =>
+      `<tr data-key="${g.key}" class="${g.key === st.key ? "checked" : ""}"><td class="l"><a class="link_layer" title="${esc(g.name)}">${esc(g.name)}</a></td>
+        <td>${esc(g.created.slice(2, 10))}</td><td>${g.versions.length}</td>
+        <td><button class="btn_del_row" data-del="${g.key}" title="삭제"><i class="fas fa-trash-alt"></i> 삭제</button></td></tr>`)].join("")
+      || `<tr><td colspan="4" class="no_list">등록된 데이터가 존재하지 않습니다.<br>[데이터 전처리] 메뉴에서 정제할 데이터를 등록해주세요.</td></tr>`;
+    pager($(".pager", aside), st.page, pages, (n) => { st.page = n; draw(); });
+  };
+  $("[data-body]", aside).addEventListener("click", async (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) {
+      if (!(await ui.confirm("선택하신 데이터를 삭제하시겠습니까?"))) return;
+      const g = groups().find((x) => x.key === del.dataset.del);
+      for (const ver of g.versions.slice().reverse()) await api(`/api/datasets/${g.ds.id}/versions/${ver.v}`, { method: "DELETE" });
+      return onDeleted?.(g);
+    }
+    const tr = e.target.closest("tr[data-key]");
+    if (tr) { st.key = tr.dataset.key; draw(); onSelect(groups().find((g) => g.key === tr.dataset.key)); }
+  });
+  const search = () => { st.q = $("[data-q]", aside).value.trim(); st.page = 1; draw(); };
+  $("[data-go-q]", aside).onclick = search;
+  $("[data-q]", aside).addEventListener("keydown", (e) => e.key === "Enter" && search());
+  return {
+    async load() { [st.all, st.jobs] = await Promise.all([api("/api/datasets"), api("/api/jobs?kind=refine")]); draw(); },
+    groups, running,
+    find: (ds, v) => st.all.filter((m) => m.id === ds).flatMap(groupsOf).find((g) => g.versions.some((x) => x.v === v)),
+    mark(key) { st.key = key; draw(); },
+    goButton: $("[data-go]", aside),
+  };
+}
 
 // 전처리 정보 12항목 [이름, 값(HTML)] — 복사·다운로드에도 쓴다
 function infoRows(m, ver) {
@@ -69,36 +118,17 @@ export async function render(main, params) {
           <button class="btn viewmr" id="btn_copy"><i class="far fa-copy"></i> 복사</button><button class="btn viewmr" id="btn_down"><i class="fas fa-file-download"></i> 다운</button></span></div>
         <div class="pd32" id="info_box"><div class="info_empty">데이터를 선택해주세요.</div></div></div>
     </div>
-    <aside class="aside">
-      <div class="pd20 aside_sec">
-        <div class="search_input w100p"><input type="text" id="side_q" placeholder="키워드검색" aria-label="키워드검색"><a id="side_go" title="검색"><i class="fas fa-search fa-lg"></i></a></div>
-        <h3 class="side_total">총 <b><em id="total_count">-</em> 건</b></h3>
-        <table class="tbl01 side_list"><thead><tr><th>데이터명</th><th>정제일</th><th>버전</th><th></th></tr></thead><tbody id="data_body"></tbody></table>
-        <div class="pager"></div></div>
-      <div class="btnarea_aside pd20"><button class="btn_violet_round" id="btn_go_console">데이터 분석하기 <i class="fas fa-angle-double-right"></i></button></div>
-    </aside></div>`;
+    <aside class="aside" id="side"></aside></div>`;
 
-  let all = [], jobs = [], cur = null, curV = null, page = 1, q = "";  // cur = 정제 그룹
+  let cur = null, curV = null;  // cur = 정제 그룹
   const picked = new Set();
-  const load = async () => { [all, jobs] = await Promise.all([api("/api/datasets"), api("/api/jobs?kind=refine")]); };
-  const running = () => jobs.filter((j) => j.state === "running");
-  const groups = () => all.flatMap(groupsOf).filter((g) => !q || g.name.includes(q)).sort((a, b) => (b.created > a.created ? 1 : -1));
+  const side = cleanSide($("#side", main), {
+    button: "데이터 분석하기",
+    onSelect: (g) => select(g),
+    onDeleted: (g) => { if (cur?.key === g.key) cur = null; refresh(); },
+  });
+  const { groups, running, find } = side;
   const no = (g, v) => g.versions.findIndex((x) => x.v === v) + 1;  // 그룹 안 버전 번호
-
-  const drawSide = () => {
-    const ing = running().filter((j) => !q || j.title.includes(q));
-    const rows = groups(), pages = Math.max(1, Math.ceil((rows.length + ing.length) / PAGE_SIZE));
-    page = Math.min(page, pages);
-    $("#total_count", main).textContent = rows.length + ing.length;
-    const ingRows = page === 1 ? ing.map((j) => `<tr class="ing"><td class="l"><a class="link_layer" title="${esc(j.title)}">${esc(j.title.replace(/^전처리_/, ""))}</a></td>
-      <td>-</td><td><span class="badge-ing sm">정제중</span></td><td></td></tr>`) : [];
-    $("#data_body", main).innerHTML = [...ingRows, ...rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE - ingRows.length).map((g) =>
-      `<tr data-key="${g.key}" class="${g.key === cur?.key ? "checked" : ""}"><td class="l"><a class="link_layer" title="${esc(g.name)}">${esc(g.name)}</a></td>
-        <td>${esc(g.created.slice(2, 10))}</td><td>${g.versions.length}</td>
-        <td><button class="btn_del_row" data-del="${g.key}" title="삭제"><i class="fas fa-trash-alt"></i> 삭제</button></td></tr>`)].join("")
-      || `<tr><td colspan="4" class="no_list">등록된 데이터가 존재하지 않습니다.<br>[데이터 전처리] 메뉴에서 정제할 데이터를 등록해주세요.</td></tr>`;
-    pager($(".pager", main), page, pages, (p) => { page = p; drawSide(); });
-  };
 
   const drawVersions = () => {
     const body = $("#vers_list", main);
@@ -133,33 +163,15 @@ export async function render(main, params) {
     curV = g && g.versions.some((x) => x.v === v) ? v : g?.versions.at(-1).v ?? null;
     picked.clear();
     $("#item_data_name", main).value = g ? g.name : "데이터를 선택해주세요.";
-    drawSide(); drawVersions(); drawInfo();
+    side.mark(g?.key ?? null); drawVersions(); drawInfo();
     if (g) history.replaceState(null, "", `#/cleans?ds=${g.ds.id}&v=${curV}`);
   };
-  const find = (ds, v) => all.filter((m) => m.id === ds).flatMap(groupsOf).find((g) => g.versions.some((x) => x.v === v));
   const refresh = async () => {
-    await load();
+    await side.load();
     select((cur && find(cur.ds.id, curV)) || groups()[0] || null, curV);
     clearTimeout(timer);
     timer = setTimeout(refresh, running().length ? 5000 : 30000);  // TEXTOM 은 30초마다 새로고침
   };
-
-  // 오른쪽 목록
-  $("#data_body", main).addEventListener("click", async (e) => {
-    const del = e.target.closest("[data-del]");
-    if (del) {
-      if (!(await ui.confirm("선택하신 데이터를 삭제하시겠습니까?"))) return;
-      const g = groups().find((x) => x.key === del.dataset.del);
-      for (const ver of g.versions.slice().reverse()) await api(`/api/datasets/${g.ds.id}/versions/${ver.v}`, { method: "DELETE" });
-      if (cur?.key === g.key) cur = null;
-      return refresh();
-    }
-    const tr = e.target.closest("tr[data-key]");
-    if (tr) select(groups().find((g) => g.key === tr.dataset.key));
-  });
-  const search = () => { q = $("#side_q", main).value.trim(); page = 1; drawSide(); };
-  $("#side_go", main).onclick = search;
-  $("#side_q", main).addEventListener("keydown", (e) => e.key === "Enter" && search());
   $("#refresh_btn", main).onclick = refresh;
 
   // 데이터명 수정
@@ -277,15 +289,15 @@ export async function render(main, params) {
     downloadCsv("정제리스트 전처리 정보.csv", ["항목", "값"], infoRows(cur.ds, cur.versions.find((x) => x.v === curV)).map(([k, v]) => [k, plain(v)]));
   };
 
-  $("#btn_go_console", main).onclick = () => {
+  side.goButton.onclick = () => {
     if (!cur) return ui.alert("데이터를 선택해주세요.");
     if (!curV) return ui.alert("정제중입니다. 완료된 후 다시 시도해 주세요.");
-    go("analyze", { ds: cur.ds.id, v: curV });  // ponytail: 4단계에서 분석 화면 · 새 창 콘솔로 바꾼다
+    openConsole(cur.ds.id, curV);
   };
 
-  await load();
-  const want = all.find((m) => m.id === params.ds);
-  select((want && (find(want.id, +params.v) || groupsOf(want).at(-1))) || groups()[0] || null, +params.v || null);
+  await side.load();
+  const want = params.ds && (find(params.ds, +params.v) || groups().filter((g) => g.ds.id === params.ds).at(0));
+  select(want || groups()[0] || null, +params.v || null);
   clearTimeout(timer);
   timer = setTimeout(refresh, running().length ? 5000 : 30000);
 }

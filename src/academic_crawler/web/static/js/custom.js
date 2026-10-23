@@ -26,11 +26,6 @@ let chart = null;
 export function leave() { chart?.dispose(); chart = null; }
 
 export function render(main) {
-  const sent = sessionStorage.getItem("acrawl-custom");
-  if (sent) {
-    try { Object.assign(state, JSON.parse(sent)); } catch { /* 무시 */ }
-    sessionStorage.removeItem("acrawl-custom");
-  }
   main.innerHTML = `<div class="custom-grid">
     <nav class="card custom-types" aria-label="시각화 종류">${Object.entries(C.CUSTOM_TYPES).map(([k, v]) => `<button data-t="${k}" class="${k === state.type ? "on" : ""}">${v}</button>`).join("")}</nav>
     <div>

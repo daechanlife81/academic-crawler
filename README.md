@@ -57,35 +57,54 @@ TEXTOM과 같은 흐름·메뉴·화면 구성으로 만들었다(결제·멤버
      '변경할 단어를 포함한 데이터 제거'를 켜면 그 단어가 들어간 문서를 데이터에서 뺀다. 결과는 신규버전 생성 또는 기존버전 적용으로 저장한다.
 5. **사용자사전** (오른쪽 위 메뉴): 그룹마다 '변경할단어 → 수정단어'를 둔다. 수정단어가 비면 그 단어를 지운다. 띄어 쓴 변경할단어(예: '디지털 웰빙')는 한 단어로 묶는다.
    단어검색, 엑셀 일괄적용, 사용/미사용, 다른 그룹으로 이동, 그룹 이름 수정을 할 수 있다.
-6. **분석 콘솔**
+6. **데이터 분석**: 정제 데이터마다 분석 정보(정제버전 · 형태소분석기 · 품사별 단어 수)와 분석 내역 18개가 나온다.
+   [분석하기]나 오른쪽 [데이터 분석하기 »]를 누르면 **분석 콘솔**이 새 창으로 열린다.
+   - 품사별 단어 수는 TEXTOM처럼 원문 기준이다 (중복·스팸으로 비운 문서의 단어도 센다). 예전 버전은 처음 열 때 한 번 계산해 둔다.
+   - 콘솔 화면은 TEXTOM과 같다: 메뉴 6개와 하위 탭, 왼쪽 옵션 · 오른쪽 결과. 오른쪽 끝 ‹ 버튼은 데이터 정보(용량 · 수집일 · 형태소분석 · 분석품사 · 정제일 · 정제버전, 원문/정제 미리보기)다.
+   - 메뉴마다 마지막 선택·설정을 정제 버전별로 저장해 다시 열면 그대로 보인다. 토픽·QAP·감성은 결과까지 저장한다.
+   - 표는 화면 그대로 xlsx로, 그림은 PNG로 받는다. 실행 전 확인·알림 문구는 TEXTOM 원문이다.
    - 단어분석: 단어 빈도 · N-gram(2~4) · TF-IDF · 시계열. 왼쪽 단어표에서 고른 단어로 워드클라우드·버블·막대·N-gram 네트워크를 그린다.
-     시계열은 일·주·월·년 단위로 수집량이나 단어빈도를 그린다. 선형 추세선을 넣을 수 있다. 날짜가 있는 포털/채널 수집 데이터에서만 된다.
-   - 매트릭스 1-mode: 단어 2~200개를 고르거나 단어 파일을 올려 만든다. 결과는 매트릭스·엣지리스트·계수 4종(상관·유클리디언·코사인·자카드, 히트맵)·네트워크로 본다.
-   - 매트릭스 2-mode: 열단어와 행단어를 따로 골라 만든다. 결과는 매트릭스·엣지리스트·히트맵·네트워크로 본다.
-   - 네트워크 분석: [매트릭스] 1-Mode 선택 단어를 중심으로 계산한다(python-igraph). 고른 분석단어는 하위 메뉴를 옮겨도 유지된다.
-     - 전체 네트워크: 밀도·지름·평균 경로 길이·군집계수 등.
-     - 중심성: 연결정도·가중 연결정도·근접·매개·위세.
-     - 에고네트워크.
-     - 최단경로: 네트워크와 생키로 본다.
+     TF-IDF 는 TEXTOM 과 같은 식이다: IDF = ln(N / DF) (N = 단어가 있는 문서 수), TF-IDF = 전체 빈도 × IDF. 평활하지 않으므로 모든 문서에 나온 단어는 0 이다.
+     시계열은 일·주·월·년 단위로 수집량(채널별 열, 예: 네이버(블로그)·구글(뉴스))이나 고른 단어의 빈도를 센다. 문서가 없는 기간도 0 으로 넣는다.
+     선형 추세선은 계열마다 최소제곱 직선 y = ax + b (x = 1, 2, … 기간 순번)의 수식과 R² 를 준다. 날짜가 있는 포털/채널 수집 데이터에서만 된다.
+   - 매트릭스 1-mode: 단어 2~200개를 고르거나 단어 파일을 올려 만든다 (파일 단어 중 데이터에 있는 단어를 번호 · 단어 · 빈도(건)로 보여 준다).
+     결과 탭은 매트릭스 · 엣지리스트(Word1 · Word2 · Weight(TF)) · 상관 · 유클리디언 · 코사인 · 자카드 계수다 (TEXTOM처럼 표만, 계수 표의 대각선은 0).
+     계수는 문서 출현(0/1) 기준이다. TEXTOM의 계수 식은 공개되어 있지 않아 숫자가 다를 수 있다. [다운로드]는 지금 고른 탭의 표를 xlsx로 받는다.
+   - 매트릭스 2-mode: 열단어와 행단어를 따로 고르고 [선택 완료]로 저장한다 (한쪽에서 고른 단어는 다른 쪽에서 못 고른다). 결과 탭은 1-mode와 같고, 계수 표는 행단어 × 열단어다.
+   - 네트워크 분석: [매트릭스] 1-Mode 선택 단어를 중심으로 계산한다(python-igraph). 표의 숫자는 TEXTOM처럼 소수 5자리에서 자른다.
+     노드 배치는 서버가 계산하고(Fruchterman-Reingold), 그림·시각화 설정은 TEXTOM 화면과 같다. 노드 크기는 빈도 또는 매개중심성 기준이다.
+     - 전체 네트워크: Network Measures 10행 (Nodes · Total Edges · Diameter · Average Degree · Average Path Length · Degree/Closeness/Betweenness Centralization · Connected Components · Graph Density).
+       연결정도 중앙집중도는 TEXTOM처럼 가중 연결정도(공출현 합)로 구한다. 옵션이 없어 [적용] 없이 바로 계산한다.
+     - 중심성: 연결 중심성(가중 연결정도 ÷ (n−1)) · 근접 · 매개 · 아이겐벡터 · 페이지 랭크 · 클러스터링 계수. 단어는 빈도 순이다.
+     - 에고네트워크: 에고(Ego) 노드 단어를 입력한다. 속성은 Size · Ties(에고 연결 포함) · Pairs · Ego-Density · Broker · Ego Between,
+       Ego-Density 는 TEXTOM 매뉴얼 예시(알터가 모두 이어지면 0)에 맞춰 이어지지 않은 알터 쌍의 비율(Broker ÷ Pairs)로 낸다.
+     - 최단경로: 시작단어·도착단어를 입력한다. 표는 최단경로 길이 · 최단경로 수 · 경로("GS25,후기")이고, 네트워크·생키로 본다.
      - CONCOR: 2·4·8·16 군집.
      - 클러스터링: Louvain·Leiden·Girvan-Newman·Clauset-Newman-Moore.
-   - 토픽 분석: TEXTOM과 같은 기본값을 쓴다 (alpha 0.5 · beta 0.01 · iterations 50 · 토픽 10 · 단어 30).
-     - 최적 토픽 성능: 토픽 수 범위별 Perplexity·Coherence(UMass).
-     - LDA 토픽모델링: 결과는 토픽 단어 · 토픽 문서 · 토픽 지도(LDAVis 자리. 토픽 간 Jensen-Shannon 거리를 MDS로 펼침).
-   - QAP 가설검정: 같은 단어로 만든 1-Mode 매트릭스 xlsx 2~3개를 올린다.
-     - 상관분석: 피어슨·자카드·유클리디안, Permutation.
-     - 회귀분석: MRQAP. 첫 파일이 종속 매트릭스다.
+   - 토픽 분석: TEXTOM과 같은 기본값·범위를 쓴다 (alpha 0.5 (0.01~1) · beta 0.01 (0.01~1) · iterations 50 (50~2000) · 토픽 수 10 (2~30) · 토픽 단어 수 30 (1~100)).
+     랜덤 값을 쓰지 않으면 seed 를 고정해 결과가 같게 나온다.
+     - 최적 토픽 성능: 토픽 수 2 부터 정한 토픽 수까지 Perplexity Score·Coherence Score 를 계산한다.
+       Perplexity Score 는 TEXTOM 처럼 로그 척도다: -log(perplexity) = 단어당 로그 우도 (음수). Coherence Score 는 토픽 단어 수만큼의 상위 단어로 구한 UMass 다.
+     - LDA 토픽모델링: 토픽 단어(토픽 구분 · 토픽 포함단어 · 토픽 포함확률) · 토픽 문서(원문 = 정제 단어 전체 · 토픽 구분 · 토픽 포함확률) · LDAVis.
+       LDAVis 는 pyLDAvis 3.4 화면(ldavis.v3.0.0.js)을 새 창으로 연다. 데이터는 학습한 모델로 pyLDAvis 와 같은 계산(토픽 간 Jensen-Shannon divergence + 고전 MDS, λ 관련도)을 해서 만든다.
+       토픽 번호는 LDAVis 처럼 토큰 비중이 큰 토픽부터 1, 2, … 이다.
+   - QAP 가설검정: 같은 단어로 만든 1-Mode 매트릭스 xlsx·xls 를 올린다. Permutation 은 5000 까지.
+     - 상관분석: 피어슨·자카드·유클리디안. P-Value 는 순열(permutation) p 다: 한 매트릭스의 행·열을 같은 순서로 섞어 계산한 값이 실제 값 이상(유클리디안은 이하)인 비율.
+       TEXTOM 의 상관 P-Value 와 계산 방식이 달라 숫자가 다를 수 있다. 결과 xlsx 의 qap_info 시트에도 적는다.
+     - 회귀분석: MRQAP. 첫 파일이 종속 매트릭스다. Parameters 는 단어 개수(N) · R-Square · P-Value(R² 순열 p),
+       계수표는 독립 매트릭스마다 비표준화 계수 · 표준화 계수 · P-Value(순열 p) · 표준오차(OLS)다.
    - 감성분석:
      - 문서분류 (긍정·중립·부정):
-       - Jev (TypeSafe, TEXTOM GPT-4o-mini 자리). 라벨이 필요 없다. 실행 전에 예상 비용을 보여 준다.
+       - Jev (TypeSafe, TEXTOM GPT-4o-mini 자리). 라벨이 필요 없다. 실행 전에 예상 비용을 보여 준다. TEXTOM GPT 처럼 분류 성능 표는 없다.
        - Bayesian Classifier: 라벨 100~1,000건, 80/20 평가.
-       - KoELECTRA (TEXTOM ELECTRA 자리): 라벨 20~1,000건으로 미세조정한다.
-       - 원문파일을 받아 감성 열을 채운 뒤 학습데이터로 올린다.
-     - 감성어휘: 빈도 상위 단어의 10감성(호감·흥미·기쁨·거부감·두려움·슬픔·놀람·분노·통증)과 강도를 Jev로 판정한다. 판정 결과는 `out/cache` 에 남아 다음에는 비용이 들지 않는다.
-       TEXTOM 자체 감성사전은 쓸 수 없어 판정 방식이 다르다.
+       - KoELECTRA (TEXTOM ELECTRA 자리): 라벨 20~1,000건으로 미세조정한다 (30건 이상이면 80/20 평가).
+       - 분류 성능은 평가 데이터의 전체 정확도와 감성별 정확도(재현율)를 % 로 보인다.
+       - 원문파일을 받아 B열(감성)을 채운 뒤 학습데이터로 올린다. 학습데이터는 TEXTOM 예시파일처럼 머리글 없이 A열 문장·B열 감성이다 ('원문'·'감성' 머리글이 있는 표도 된다).
+     - 감성어휘: 빈도 상위 단어의 9감성(호감·흥미·기쁨·거부감·두려움·슬픔·놀람·분노·통증, 놀람은 TEXTOM 처럼 부정)과 감성강도(1~5)를 Jev로 판정한다.
+       판정 결과는 `out/cache` 에 남아 다음에는 비용이 들지 않는다. TEXTOM 자체 감성사전은 쓸 수 없어 판정 방식이 다르다.
 7. **커스터마이징**: 시각화 10종을 그린다.
    - 종류: 워드클라우드·바차트·에고네트워크·파이차트·라인차트·N-gram 네트워크·1-way 워드트리·트리맵·매트릭스·네트워크.
-   - 입력: 시각화 파일(예시파일 형식)을 올리거나, 콘솔 시각화의 [커스터마이징] 버튼으로 결과를 바로 보낸다.
+   - 입력: 시각화 파일(예시파일 형식)을 올린다.
    - 시각화 설정을 바꾸고 PNG로 내려받는다.
    - 시각화 설정을 바꿀 수 있고, PNG·xlsx로 내려받는다.
 8. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
@@ -166,14 +185,14 @@ acrawl local network data/tokens.jsonl --kind attr,centrality,concor,cluster --b
 acrawl local network data/tokens.jsonl --kind ego,shortest --ego 디지털 --source 스마트폰 --target 건강 -o out/net2.xlsx
 
 # 토픽 분석 · QAP
-acrawl local topic data/tokens.jsonl --k 8 -o out/topic.xlsx          # LDA (--alpha --beta --iterations --words --random)
-acrawl local topic data/tokens.jsonl --perf 2-15 -o out/perf.xlsx     # 최적 토픽 성능
+acrawl local topic data/tokens.jsonl --k 8 -o out/topic.xlsx          # LDA (--alpha --beta --iterations --words --random), LDAvis 는 out/topic_ldavis.html
+acrawl local topic data/tokens.jsonl --perf 2-15 -o out/perf.xlsx     # 최적 토픽 성능 (토픽 수 범위, --words = 토픽 단어 수)
 acrawl local qap corr out/m_2025.xlsx out/m_2026.xlsx --kind pearson --permutations 3000 -o out/qap.xlsx
 acrawl local qap reg out/y.xlsx out/x1.xlsx out/x2.xlsx -o out/mrqap.xlsx   # 첫 파일 = 종속
 
 # 감성분석 (Jev 는 실행 전에 예상 비용을 묻는다. -y 로 생략)
 acrawl local senti doc data/tokens.jsonl --method jev -o out/senti.xlsx
-acrawl local senti doc data/tokens.jsonl --method bayes --train labels.xlsx -o out/senti_nb.xlsx   # 원문·감성 열
+acrawl local senti doc data/tokens.jsonl --method bayes --train labels.xlsx -o out/senti_nb.xlsx   # A열 문장·B열 감성 (머리글 없음) 또는 원문·감성 열
 acrawl local senti doc data/tokens.jsonl --method electra --train labels.xlsx                     # uv sync --extra electra
 acrawl local senti word data/tokens.jsonl --top 300 -o out/senti_words.xlsx
 

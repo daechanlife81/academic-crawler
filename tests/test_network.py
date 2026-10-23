@@ -12,17 +12,28 @@ for (x, y), v in E.items():
 
 def test_attributes_and_centrality():
     a = dict(network.attributes(M).values)
-    assert a["노드 수"] == 6 and a["연결선 수"] == 7 and a["지름"] == 3 and a["컴포넌트 수"] == 1
-    c = network.centrality(M).set_index("word")
+    assert list(a) == ["Nodes", "Total Edges", "Diameter", "Average Degree", "Average Path Length", "Degree Centralization",
+                       "Closeness Centralization", "Betweenness Centralization", "Connected Components", "Graph Density"]
+    assert a["Nodes"] == 6 and a["Total Edges"] == 7 and a["Diameter"] == 3 and a["Connected Components"] == 1
+    # 가중 연결정도: c·d 11, 나머지 10 → (1×4) / (5×4) = 0.2. 매개: c·d 6, 나머지 0 → (6×4) / (5²×4/2) = 0.48. 밀도 7/15 은 5자리에서 자른다
+    assert a["Degree Centralization"] == 0.2 and a["Betweenness Centralization"] == 0.48 and a["Graph Density"] == 0.46666
+    c = network.centrality(M)
+    assert list(c["word"]) == W  # 매트릭스(빈도) 순 그대로
+    c = c.set_index("word")
+    assert list(c.columns) == ["degree", "closeness", "betweenness", "eigenvector", "pagerank", "clustering"]
+    assert c.loc["c", "degree"] == 2.2 and c.loc["a", "degree"] == 2.0  # 가중 연결정도 / (n-1)
     assert c["betweenness"].idxmax() in ("c", "d") and c.loc["a", "betweenness"] == 0
-    assert c.loc["c", "weighted_degree"] == 11
+    assert c.loc["a", "clustering"] == 1 and c.loc["c", "clustering"] == 0.33333 and abs(c["pagerank"].sum() - 1) < 1e-3
+    assert abs((c["eigenvector"] ** 2).sum() - 1) < 1e-3  # 길이 1 (networkx 와 같은 정규화)
 
 
 def test_ego_shortest():
     e = network.ego(M, "c")
-    assert dict(e["ego_attr"].values)["알터 수"] == 3 and list(e["ego_matrix"].index) == ["c", "a", "b", "d"]
+    # c 의 알터 a·b·d: 알터끼리는 a-b 하나 + 에고 연결 3 → Ties 4, Pairs 3, Broker 2, Ego-Density 2/3. a-d·b-d 는 c 를 거쳐야 하므로 Ego Between 2
+    assert e["ego_attr"].iloc[0].tolist() == ["c", 3, 4, 3, 0.66666, 2, 2.0] and list(e["ego_matrix"].index) == ["a", "b", "c", "d"]
+    assert list(e["ego_centrality"]["타자(Alter)"]) == ["a", "b", "c", "d"] and set(e["ego_centrality"]["에고(Ego)"]) == {"c"}
     s = network.shortest(M, "a", "f")
-    assert s["paths"].iloc[0]["path"] == "a → c → d → f" and s["paths"].iloc[0]["steps"] == 3
+    assert s["paths"].iloc[0].tolist() == ["a", "f", 3, 1, "a,c,d,f"]
 
 
 def test_concor_and_clusters_find_two_groups():

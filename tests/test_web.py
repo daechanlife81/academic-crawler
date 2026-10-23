@@ -137,7 +137,8 @@ def test_dictionary_refine_edit_upload_merge(client, tmp_path):
     # 제목+본문. 가격 문서는 스팸 제외(빈 행으로 남음), 체험은 사전에서 제거
     assert [d["tokens"] for d in docs] == ["", "사과 과수원 사과 과수원"]
     meta = client.get(f"/api/datasets/{ds}").json()["versions"][-1]
-    assert (meta["count"], meta["docs"], meta["analyzer"]) == (2, 1, "kiwi") and meta["pos_counts"]["noun"] == 2
+    # 품사별 단어 수는 원문 기준: 스팸으로 비운 문서의 '가격'도 센다 (사과·과수원·가격)
+    assert (meta["count"], meta["docs"], meta["analyzer"]) == (2, 1, "kiwi") and meta["pos_counts"]["noun"] == 3
     assert client.get(f"/api/datasets/{ds}/versions/{v}/dict").json()["words"] == [["농장", "과수원"], ["체험", ""]]
     bad = {"dedup": False, "spam": True, "spam_columns": ["title"], "columns": ["content"], "spam_rules": [{"word": "x"}]}
     assert client.post("/api/refine", json={"ids": [ds], "options": bad}).json()["detail"].startswith("스팸 필터링 컬럼선택이")
@@ -169,9 +170,10 @@ def test_tables_extra_kinds_and_wordfile(client, tmp_path):
     src = textom_xlsx(tmp_path / "t.xlsx")
     up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
     ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
-    q = "kinds=similarity,matrix2,edgelist&words=사과,농장,가격&rows=사과&cols=농장,가격&coef=jaccard"
+    q = "kinds=similarity,matrix2,edgelist,similarity2&words=사과,농장,가격&rows=사과&cols=농장,가격&coef=jaccard"
     t = client.get(f"/api/datasets/{ds}/versions/1/tables?{q}").json()
     assert t["matrix2"]["rows"] == [["사과", 1, 1]] and t["similarity"]["columns"] == ["word", "사과", "농장", "가격"]
+    assert t["similarity2"]["columns"] == ["word", "농장", "가격"] and t["similarity2"]["rows"][0][0] == "사과"
     assert t["edgelist"]["columns"] == ["source", "target", "weight"]
     assert client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=series").status_code == 400  # 날짜 없음
     assert client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=freq&coef=bad").status_code == 422
@@ -187,35 +189,92 @@ def test_network_route(client, tmp_path):
     r = client.get(f"/api/datasets/{ds}/versions/1/network?kinds=attr,centrality,concor,cluster,shortest&blocks=2&method=leiden"
                    f"&source=가격&target=농장").json()
     assert {"matrix", "attr", "centrality", "concor", "cluster", "cluster_info", "paths", "sankey"} <= set(r)
-    assert r["paths"]["rows"][0][1] == "가격 → 사과 → 농장"
+    assert r["paths"]["rows"][0][4] == "가격,사과,농장" and "layout" in r
     assert client.get(f"/api/datasets/{ds}/versions/1/network?kinds=shortest").status_code == 400
     assert client.get(f"/api/datasets/{ds}/versions/1/network/download?kinds=attr").content.startswith(b"PK")
 
 
-def test_topic_and_qap_jobs(client, tmp_path):
+def test_topic_jobs_textom_tables_and_ldavis(client, tmp_path):
+    import io
     src = textom_xlsx(tmp_path / "t.xlsx")
     up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
     ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
     job = wait(client, client.post(f"/api/datasets/{ds}/versions/1/topic", json={"k": 2, "n_words": 3}).json()["job_id"])
     assert job["state"] == "done", job
-    assert {"topic_words", "topic_docs", "topic_map", "topic_info"} <= set(job["result"])
-    perf = wait(client, client.post(f"/api/datasets/{ds}/versions/1/topic", json={"mode": "perf", "k_min": 2, "k_max": 3}).json()["job_id"])
-    assert perf["result"]["topic_perf"]["total"] == 2
+    r = job["result"]
+    assert {"topic_words", "topic_docs", "topic_info", "ldavis"} <= set(r)
+    assert r["topic_words"]["columns"] == ["토픽 구분", "토픽 포함단어", "토픽 포함확률"]
+    assert r["topic_docs"]["columns"] == ["원문", "토픽 구분", "토픽 포함확률"]
+    assert r["topic_docs"]["rows"][0][0] == "사과 가격 사과 가격" and r["topic_docs"]["total"] == len(r["topic_docs"]["rows"]) == 2
+    assert {"mdsDat", "tinfo", "token.table", "R", "lambda.step", "plot.opts", "topic.order"} == set(r["ldavis"])
+    page = client.get(f"/api/jobs/{job['id']}/ldavis")  # 새 창으로 여는 LDAVis (xlsx 옆 단독 HTML)
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert "new LDAvis(" in page.text and "content-disposition" not in page.headers
+    assert (tmp_path / job["id"] / "ldavis.html").is_file()
+    assert client.get(f"/api/jobs/{job['id']}/ldavis?download=1").headers["content-disposition"] == "attachment"
+    assert client.get("/api/jobs/0123456789ab/ldavis").status_code == 404
+    sheets = pd.read_excel(io.BytesIO(client.get(f"/api/jobs/{job['id']}/download").content), sheet_name=None)
+    assert {"topic_words", "topic_docs"} <= set(sheets) and len(sheets["topic_docs"]) == 2
 
+    # 최적 토픽 성능: 토픽 수가 상한 (2 ~ k), TEXTOM 척도의 음수 Perplexity
+    perf = wait(client, client.post(f"/api/datasets/{ds}/versions/1/topic", json={"mode": "perf", "k": 3, "n_words": 3}).json()["job_id"])
+    t = perf["result"]["topic_perf"]
+    assert t["columns"] == ["토픽 수", "Perplexity Score", "Coherence Score"]
+    assert [x[0] for x in t["rows"]] == [2, 3] and all(x[1] < 0 for x in t["rows"])
+    for bad in ({"k": 31}, {"iterations": 49}, {"alpha": 1.5}, {"beta": 0.001}, {"n_words": 0}):  # TEXTOM 슬라이더 범위
+        assert client.post(f"/api/datasets/{ds}/versions/1/topic", json=bad).status_code == 422, bad
+
+
+def test_qap_jobs_textom_tables_and_messages(client, tmp_path):
     w = ["a", "b", "c", "d"]
     m = pd.DataFrame([[0, 3, 1, 0], [3, 0, 2, 1], [1, 2, 0, 4], [0, 1, 4, 0]], index=pd.Index(w, name="word"), columns=w)
     m.to_excel(tmp_path / "m1.xlsx")
     (m * 2).to_excel(tmp_path / "m2.xlsx")
-    files = [("files", ("m1.xlsx", (tmp_path / "m1.xlsx").read_bytes())), ("files", ("m2.xlsx", (tmp_path / "m2.xlsx").read_bytes()))]
-    job = wait(client, client.post("/api/qap/corr", files=files, data={"permutations": "200"}).json()["job_id"])
+    f = lambda name: ("files", (name, (tmp_path / name).read_bytes()))  # noqa: E731
+    job = wait(client, client.post("/api/qap/corr", files=[f("m1.xlsx"), f("m2.xlsx")], data={"permutations": "200"}).json()["job_id"])
     assert job["state"] == "done", job
-    assert job["result"]["qap_corr"]["rows"][0][2] == 1.0
-    reg = wait(client, client.post("/api/qap/reg", files=files, data={"permutations": "200"}).json()["job_id"])
-    assert reg["result"]["qap_coef"]["rows"][1][0] == "m2"
-    assert client.post("/api/qap/corr", files=files[:1]).status_code == 400
+    c, p = job["result"]["qap_corr"], job["result"]["qap_pvalue"]
+    assert c["columns"] == ["", "m1", "m2"] and c["rows"][0][:2] == ["m1", 1] and c["rows"][0][2] == pytest.approx(1.0)
+    assert p["columns"] == ["", "m1", "m2"] and p["rows"][0][1] == "-" and p["rows"][1][2] == "-"
+    reg = wait(client, client.post("/api/qap/reg", files=[f("m1.xlsx"), f("m2.xlsx")], data={"permutations": "200"}).json()["job_id"])
+    rr = reg["result"]
+    assert rr["dependent"] == "m1" and [x[0] for x in rr["qap_coef"]["rows"]] == ["m2"]  # 첫 파일 = 종속, 절편 행 없음
+    assert rr["qap_coef"]["columns"] == ["변수", "비표준화 계수", "표준화 계수", "P-Value", "표준오차"]
+    assert rr["qap_params"]["columns"] == ["구분", "값"] and rr["qap_params"]["rows"][0] == ["단어 개수(N)", 4]
+
+    detail = lambda res: (res.status_code, res.json()["detail"])  # noqa: E731
+    assert detail(client.post("/api/qap/corr", files=[f("m1.xlsx")])) == (400, "매트릭스 파일을 두개 이상 선택 해 주세요.")
+    assert detail(client.post("/api/qap/reg", files=[f("m1.xlsx")])) == (400, "종속변수 매트릭스는 1개, 독립변수 매트릭스는 1개 이상 선택 해 주세요.")
+    m.to_csv(tmp_path / "m3.csv")
+    assert detail(client.post("/api/qap/corr", files=[f("m1.xlsx"), f("m3.csv")])) == (400, "xlsx와 xls 확장자 파일만 사용 가능합니다.")
+    assert detail(client.post("/api/qap/corr", files=[f("m1.xlsx"), f("m2.xlsx")], data={"permutations": "5001"})) == (
+        400, "Permutation 값은 최대 5000까지 설정이 가능합니다.")
+    m.rename(index={"d": "z"}, columns={"d": "z"}).to_excel(tmp_path / "m4.xlsx")
+    assert detail(client.post("/api/qap/corr", files=[f("m1.xlsx"), f("m4.xlsx")])) == (
+        400, "매트릭스 파일들의 컬럼이 동일하지 않습니다.\n파일을 확인 해 주세요.")
+    m.iloc[:, :3].to_excel(tmp_path / "m5.xlsx")
+    assert detail(client.post("/api/qap/corr", files=[f("m1.xlsx"), f("m5.xlsx")])) == (400, "매트릭스 형식이 아닙니다.\n파일을 확인 해 주세요.")
+
+
+def test_series_tables_json_channels_and_trend(client, tmp_path):
+    path = tmp_path / "s.csv"  # 보유데이터 위치 규칙: A 제목, B 본문, C 채널, D 날짜
+    pd.DataFrame({"헤드": ["첫째 글", "둘째 글", "셋째 글", "넷째 글"], "내용": ["사과 농장", "사과 가격", "사과 사과", "배 농장"],
+                  "출처": ["naver:blog", "naver:blog", "google:news", "naver:blog"],
+                  "일자": ["2026-01-05", "2026-03-02", "2026-03-09", "2026-03-20"]}).to_csv(path, index=False)
+    up = client.post("/api/upload", files={"file": ("s.csv", path.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "시계열"}).json()["id"]
+    assert wait(client, client.post(f"/api/datasets/{ds}/refine", json={}).json()["job_id"])["state"] == "done"
+    s = client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=series&unit=M&trend=true").json()["series"]
+    assert s["columns"] == ["날짜", "네이버(블로그)", "구글(뉴스)"]
+    assert s["rows"] == [["2026-01", 1, 0], ["2026-02", 0, 0], ["2026-03", 2, 1]]  # 문서가 없는 달도 0
+    assert set(s["trend"]) == {"네이버(블로그)", "구글(뉴스)"}
+    assert s["trend"]["네이버(블로그)"] == {"equation": "y = 0.5000x + 0.0000", "r2": 0.25, "values": [0.5, 1.0, 1.5]}
+    words = client.get(f"/api/datasets/{ds}/versions/1/tables?kinds=series&unit=M&words=사과,농장").json()["series"]
+    assert words["columns"] == ["날짜", "사과", "농장"] and [r[1] for r in words["rows"]] == [1, 0, 3] and "trend" not in words
 
 
 def test_senti_routes_bayes(client, tmp_path):
+    import io
     import random
     import sys
     sys.path.insert(0, "tests")
@@ -226,14 +285,45 @@ def test_senti_routes_bayes(client, tmp_path):
     ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
     assert set(client.get("/api/senti/status").json()) == {"jev", "electra"}
     assert client.get(f"/api/datasets/{ds}/versions/1/senti/estimate?kind=doc").json()["requests"] == 2
-    assert client.get(f"/api/datasets/{ds}/versions/1/senti/template").content.startswith(b"PK")
-    lab = labels().rename(columns={"text": "원문", "label": "감성"})
-    lab.to_excel(tmp_path / "lab.xlsx", index=False)
+    # 원문파일·예시파일: 머리글 없는 A(문장)·B(감성) — 원문파일의 B 는 비어 있다
+    tpl = pd.read_excel(io.BytesIO(client.get(f"/api/datasets/{ds}/versions/1/senti/template").content), header=None)
+    assert tpl.iloc[:, 0].tolist() == ["사과 가격이 올랐다", "사과 농장 체험"] and tpl.iloc[:, 1:].isna().all().all()
+    ex = pd.read_excel(io.BytesIO(client.get("/api/senti/example").content), header=None)
+    assert ex.shape == (3, 2) and ex[1].tolist() == ["긍정", "중립", "부정"]
+    labels().to_excel(tmp_path / "lab.xlsx", index=False, header=False)  # TEXTOM 형식 학습데이터
     job = wait(client, client.post(f"/api/datasets/{ds}/versions/1/senti/doc", data={"method": "bayes"},
                                    files={"file": ("lab.xlsx", (tmp_path / "lab.xlsx").read_bytes())}).json()["job_id"])
     assert job["state"] == "done", job
-    assert {"senti_summary", "senti_docs", "senti_metrics"} <= set(job["result"])
-    assert client.post(f"/api/datasets/{ds}/versions/1/senti/doc", data={"method": "bayes"}).status_code == 400
+    r = job["result"]
+    assert r["model"] == "bayes" and {"senti_summary", "senti_docs", "senti_metrics"} <= set(r)
+    assert r["senti_metrics"]["columns"] == ["구분", "정확도(%)"] and r["senti_metrics"]["rows"][0][0] == "전체(Overall Accuracy)"
+    assert r["senti_summary"]["columns"] == ["구분", "빈도(건)", "비율(%)"] and r["senti_summary"]["rows"][0] == ["전체(Overall Accuracy)", 2, 100]
+    assert r["senti_docs"]["columns"][:2] == ["원문", "감성분류"] and r["senti_docs"]["total"] == 2
+    assert detail_of(client.post(f"/api/datasets/{ds}/versions/1/senti/doc", data={"method": "bayes"})) == "학습데이터를 업로드 해주세요."
+
+
+def detail_of(res):
+    assert res.status_code == 400
+    return res.json()["detail"]
+
+
+def test_senti_jev_job_says_model_and_hides_metrics(client, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from academic_crawler.local import senti
+
+    async def fake(jobs, progress=None, concurrency=8):
+        return [SimpleNamespace(answers={"sentiment": SimpleNamespace(choice="중립", probabilities={"긍정": 0.1, "중립": 0.8, "부정": 0.1})},
+                                usage=SimpleNamespace(input_tokens=400)) for _ in jobs]
+    monkeypatch.setattr(senti, "_jev_all", fake)
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    job = wait(client, client.post(f"/api/datasets/{ds}/versions/1/senti/doc", data={"method": "jev"}).json()["job_id"])
+    assert job["state"] == "done", job
+    r = job["result"]
+    assert r["model"] == "jev" and "senti_metrics" not in r and r["senti_usage"]["rows"][2] == ["입력 토큰", 800]
+    assert r["senti_summary"]["rows"][2] == ["중립", 2, 100]
 
 
 def test_custom_files(client, tmp_path):
