@@ -191,7 +191,7 @@ def _local_collect(keywords, source, limit, start, end, full_text, unit=None) ->
     docs = collect(keywords, sources, limit, start, end, full_text, unit=unit)
     if serper:
         try:
-            typer.echo(f"Serper 남은 크레딧 {serper_balance():,}개")
+            typer.echo(f"Serper 남은 크레딧 {serper_balance():,}개 (방금 쓴 크레딧은 몇 초 뒤에 반영됩니다)")
         except SerperError as e:
             typer.secho(f"Serper 남은 크레딧을 확인하지 못했습니다. {e}", fg="yellow", err=True)
     if not docs:

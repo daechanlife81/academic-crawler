@@ -162,9 +162,10 @@ UNIT_TAIL = " 분석과정에서 함께 분석이 가능하니 수집과정에�
 @app.get("/api/sources")
 def sources():
     """채널별 키 유무 (값은 내보내지 않는다). unavailable: 공식 API 가 없어 수집할 수 없는 TEXTOM 채널.
-    KCI 는 키를 신청해 두었으면 신청일(KCI_KEY_REQUESTED)을 함께 돌려준다 → 수집 화면에 '신청 중'으로 보인다."""
-    from ..local.collect import SOURCES, UNAVAILABLE, has_key
-    return ([{"id": s, "has_key": has_key(s)} for s in SOURCES]
+    KCI 는 키를 신청해 두었으면 신청일(KCI_KEY_REQUESTED)을 함께 돌려준다 → 수집 화면에 '신청 중'으로 보인다.
+    serper: Serper 크레딧을 쓰는 채널 (크레딧이 떨어지면 화면에서 막는다)."""
+    from ..local.collect import SERPER, SOURCES, UNAVAILABLE, has_key
+    return ([{"id": s, "has_key": has_key(s), **({"serper": True} if s in SERPER else {})} for s in SOURCES]
             + [{"id": "kci:article", "has_key": has_key("kci:article"), "requested": os.environ.get("KCI_KEY_REQUESTED", "").strip()}]
             + [{"id": s, "has_key": False, "unavailable": note} for s, note in UNAVAILABLE.items()])
 

@@ -88,7 +88,7 @@ export async function render(main) {
     if (tip) tip.parentElement.classList.toggle("open");
   });
   setupPortal($("[data-pane=portal]", main), sources, L);
-  loadSerperBalance($("[data-pane=portal]", main), L);
+  loadSerperBalance($("[data-pane=portal]", main), L, sources);
   setupAcademic($("[data-pane=academic]", main), sources);
   setupData($("[data-pane=data]", main));
   const btn = $("#collect_list", main), loading = $(".state_loading", main);
@@ -167,13 +167,25 @@ function setupPortal(pane, sources, L) {
   $("#preview_key", pane).addEventListener("keydown", (e) => e.key === "Enter" && $("#preview_btn", pane).click());
 }
 
-// 구글 줄의 Serper 남은 크레딧. 탭을 막지 않고 나중에 채우며, 실패하면 글만 바뀐다
-async function loadSerperBalance(pane, L) {
+// 구글 줄의 Serper 남은 크레딧. 탭을 막지 않고 나중에 채우며, 실패하면 글만 바뀐다.
+// 크레딧을 다 쓰면 Serper 채널(웹문서·구글페이스북)을 끄고 경고를 띄운다 (구글 뉴스는 RSS 라 그대로)
+async function loadSerperBalance(pane, L, sources) {
   const b = await api("/api/serper/balance").catch(() => ({ state: "error" })), free = L.serper.free;
-  $(".serper_balance", pane).innerHTML = b.state === "ok"
-    ? `Serper 남은 크레딧 <b>${fmt(b.balance)}</b>개${b.balance <= free ? ` / 무료 ${fmt(free)}개` : ""}`
+  const line = $(".serper_balance", pane), out = b.state === "ok" && b.balance < 1;
+  line.classList.toggle("out", out);
+  line.innerHTML = out ? "Serper 크레딧을 모두 썼습니다 (남은 0개). 웹문서·구글페이스북은 serper.dev 에서 크레딧을 충전한 뒤 쓸 수 있습니다."
+    : b.state === "ok" ? `Serper 남은 크레딧 <b>${fmt(b.balance)}</b>개${b.balance <= free ? ` / 무료 ${fmt(free)}개` : ""}`
     : b.state === "no_key" ? `.env 에 SERPER_API_KEY 가 없습니다. serper.dev 에 가입하면 무료 크레딧 ${fmt(free)}개를 줍니다 (README 참고).`
     : `Serper 남은 크레딧을 확인하지 못했습니다.${b.message ? ` ${esc(b.message)}` : ""}`;
+  if (!out) return;
+  for (const s of sources.filter((x) => x.serper && x.has_key)) {
+    const box = $(`#ch_${s.id.replace(":", "_")}`, pane), label = $(`label[for=${box.id}]`, pane);
+    box.checked = false;
+    box.disabled = true;
+    label.title = "Serper 크레딧을 모두 썼습니다.";
+    label.insertAdjacentHTML("beforeend", ' <small class="tag">크레딧 없음</small>');
+    box.dispatchEvent(new Event("change", { bubbles: true }));  // '전체' 체크 상태를 다시 맞춘다
+  }
 }
 
 async function previewCounts(keyword, L) {
@@ -208,12 +220,13 @@ async function submitPortal(pane, L) {
   const est = await api("/api/collect/estimate", { json: body }), msg = ["수집리스트를 등록하시겠습니까?"];
   if (est.serper_credits) {
     const left = est.serper_balance;
+    if (left != null && left < 1) return fail("Serper 크레딧을 모두 써서 구글 웹문서·구글페이스북은 수집할 수 없습니다. 두 채널을 빼고 다시 등록해 주세요.");
     msg.push(`구글 웹문서·구글페이스북: Serper 크레딧 최대 ${fmt(est.serper_credits)}개${left == null ? "" : ` (남은 ${fmt(left)}개)`}`);
     if (left != null && est.serper_credits > left) msg.push("남은 크레딧보다 많아, 크레딧이 떨어지면 그 뒤 구글 수집은 멈춥니다.");
   }
   if (est.youtube_searches) {
     msg.push(`YouTube: 검색 최대 ${fmt(est.youtube_searches)}회 (하루 ${fmt(L.youtube.day_searches)}회까지)`);
-    if (est.youtube_searches > L.youtube.day_searches) msg.push("하루 검색 한도를 넘으면 YouTube 수집이 실패할 수 있습니다.");
+    if (est.youtube_searches > L.youtube.day_searches) msg.push("하루 검색 한도를 넘으면 그 뒤 YouTube 수집은 멈춥니다 (다른 채널은 계속 받습니다).");
   }
   if (!(await ui.confirm(msg.join("\n")))) return false;
   await api("/api/collect", { json: body });

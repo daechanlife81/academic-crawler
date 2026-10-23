@@ -218,6 +218,25 @@ def test_kci_collect_unions_fields_and_dedups(monkeypatch):
     assert [d["id"] for d in docs] == ["ART003090001", "ART002990002"] and docs[0]["keyword"] == "디지털웰빙"
 
 
+
+@respx.mock
+def test_youtube_daily_limit_stops_youtube_only(monkeypatch):
+    import pytest
+    monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+    monkeypatch.setenv("KAKAO_REST_KEY", "k")
+    video = {"id": {"videoId": "v1"}, "snippet": {"title": "구월 영상", "description": "d", "publishedAt": "2026-09-10T00:00:00Z"}}
+    quota = {"error": {"code": 403, "errors": [{"domain": "youtube.quota", "reason": "quotaExceeded"}]}}
+    yt = respx.get("https://www.googleapis.com/youtube/v3/search").mock(side_effect=[
+        httpx.Response(200, json={"items": [video]}), httpx.Response(403, json=quota)])
+    respx.get("https://dapi.kakao.com/v2/search/blog").mock(return_value=httpx.Response(200, json={
+        "documents": [{"title": "t", "contents": "c", "url": "u", "datetime": "2026-10-01T10:00:00.000+09:00"}], "meta": {"is_end": True}}))
+    docs = collect("웰빙", ["youtube", "daum:blog"], start=date(2026, 9, 1), end=date(2026, 11, 30), unit="M")
+    assert yt.call_count == 2  # 9월은 받고 10월에서 한도 → 11월은 묻지 않는다
+    assert [(d["source"], d["title"]) for d in docs] == [("youtube", "구월 영상"), ("daum:blog", "t")]
+    yt.mock(side_effect=None, return_value=httpx.Response(403, json={"error": {"errors": [{"reason": "keyInvalid"}]}}))
+    with pytest.raises(httpx.HTTPStatusError):  # 한도 말고 다른 거절은 그대로 실패
+        collect("웰빙", ["youtube"])
+
 def test_readme_and_collect_page_numbers_come_from_limits():
     import re
     from pathlib import Path

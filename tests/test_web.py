@@ -130,6 +130,7 @@ def test_sources_gate_serper_channels_on_their_key(client, monkeypatch):
     rows = {r["id"]: r for r in client.get("/api/sources").json()}
     assert not rows["google:web"]["has_key"] and not rows["google:facebook"]["has_key"] and rows["google:news"]["has_key"]
     assert "빅카인즈" in rows["daum:news"]["unavailable"] and "unavailable" not in rows["google:web"]
+    assert rows["google:web"]["serper"] and rows["google:facebook"]["serper"] and "serper" not in rows["google:news"]
     monkeypatch.setenv("SERPER_API_KEY", "serper-secret")
     res = client.get("/api/sources")
     rows = {r["id"]: r for r in res.json()}

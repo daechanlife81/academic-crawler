@@ -156,27 +156,47 @@ def _youtube_limit(limit: int | None, unit: str | None) -> int:
     return limit or (limits.YOUTUBE["page"] if unit else limits.YOUTUBE["page"] * limits.YOUTUBE["pages"])
 
 
-def _youtube(http: httpx.Client, keyword: str, limit: int, start, end) -> list[dict]:
+def _youtube_quota(r: httpx.Response) -> bool:
+    """하루 검색 한도를 넘어 YouTube 가 거절했는지 (403 quotaExceeded·dailyLimitExceeded)."""
+    if r.status_code != 403:
+        return False
+    try:
+        errors = r.json().get("error", {}).get("errors", [])
+    except ValueError:
+        return False
+    return any(e.get("reason") in ("quotaExceeded", "dailyLimitExceeded") for e in errors)
+
+
+def _youtube(http: httpx.Client, keyword: str, limit: int, start, end, unit) -> list[dict]:
+    """YouTube 검색. 수집단위를 쓰면 기간마다 limit 건까지 받는다.
+    하루 검색 한도를 넘으면 경고하고 그때까지 받은 문서를 돌려준다 (다른 채널 수집은 이어진다)."""
     (key,) = _env(*KEYS["youtube"])
-    params = {"part": "snippet", "q": keyword, "type": "video", "maxResults": limits.YOUTUBE["page"], "key": key, "regionCode": "KR",
-              "relevanceLanguage": "ko"}
-    if start:
-        params["publishedAfter"] = f"{start.isoformat()}T00:00:00Z"
-    if end:
-        params["publishedBefore"] = f"{end.isoformat()}T23:59:59Z"
     out = []
-    while len(out) < limit:
-        r = http.get("https://www.googleapis.com/youtube/v3/search", params=params)
-        r.raise_for_status()
-        body = r.json()
-        for it in body.get("items", []):
-            sn = it["snippet"]
-            out.append({"source": "youtube", "title": sn["title"], "content": sn.get("description", ""),
-                        "url": f"https://www.youtube.com/watch?v={it['id']['videoId']}", "date": sn["publishedAt"][:10]})
-        if not body.get("nextPageToken"):
-            break
-        params["pageToken"] = body["nextPageToken"]
-    return out[:limit]
+    for s, e in periods(start, end, unit):
+        params = {"part": "snippet", "q": keyword, "type": "video", "maxResults": limits.YOUTUBE["page"], "key": key,
+                  "regionCode": "KR", "relevanceLanguage": "ko"}
+        if s:
+            params["publishedAfter"] = f"{s.isoformat()}T00:00:00Z"
+        if e:
+            params["publishedBefore"] = f"{e.isoformat()}T23:59:59Z"
+        got = []
+        while len(got) < limit:
+            r = http.get("https://www.googleapis.com/youtube/v3/search", params=params)
+            if _youtube_quota(r):
+                log.warning("YouTube 하루 검색 한도(%d회)를 넘어 수집을 멈춥니다 (%d건까지 받음)",
+                            limits.YOUTUBE["day_searches"], len(out) + len(got[:limit]))
+                return out + got[:limit]
+            r.raise_for_status()
+            body = r.json()
+            for it in body.get("items", []):
+                sn = it["snippet"]
+                got.append({"source": "youtube", "title": sn["title"], "content": sn.get("description", ""),
+                            "url": f"https://www.youtube.com/watch?v={it['id']['videoId']}", "date": sn["publishedAt"][:10]})
+            if not body.get("nextPageToken"):
+                break
+            params["pageToken"] = body["nextPageToken"]
+        out += got[:limit]
+    return out
 
 
 def _google_news(http: httpx.Client, query: str, limit: int, start, end) -> list[dict]:
@@ -341,8 +361,7 @@ def collect(keyword: str | list[str], sources: list[str], limit: int | None = No
                     elif portal == "daum" and kind in DAUM:
                         got = _daum(http, kind, q["plain"], limit or limits.DAUM["page"] * limits.DAUM["pages"], start, end)
                     elif portal == "youtube":  # 수집단위를 쓰면 기간마다 검색 1회(50건)
-                        got = [d for s, e in periods(start, end, unit)
-                               for d in _youtube(http, q["plain"], _youtube_limit(limit, unit), s, e)]
+                        got = _youtube(http, q["plain"], _youtube_limit(limit, unit), start, end, unit)
                     elif src == "google:news":  # 기간 경계에서 겹칠 수 있어 링크로 중복을 없앤다
                         got = list({d["url"]: d for s, e in periods(start, end, unit)
                                     for d in _google_news(http, q["raw"], limit or 1000, s, e)}.values())

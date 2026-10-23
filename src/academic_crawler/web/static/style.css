@@ -561,6 +561,7 @@ input[type="radio"] { accent-color: var(--violet); }
 .sheet_ex .c3 { background: #fce4d6 !important; } .sheet_ex .c4 { background: #d9d9d9 !important; }
 .sheet_ex thead tr:nth-child(2) th { background: #f3f3f3; font-weight: 400; }
 .notice_line { margin: 0 0 20px; padding: 12px 16px; color: #8a5a00; background: #fff8e6; border: 1px solid #f3dca6; border-radius: 3px; }
+.serper_balance.out { color: var(--err); font-weight: 700; }
 .state_loading { display: inline-flex; align-items: center; gap: 10px; height: 40px; color: #777; }
 .state_loading .spin, .spin { display: inline-block; width: 20px; height: 20px; border: 3px solid #e3e1f6; border-top-color: var(--violet); border-radius: 50%; animation: spin 0.8s linear infinite; }
 td.r { text-align: right !important; }
