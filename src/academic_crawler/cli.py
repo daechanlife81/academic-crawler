@@ -2,6 +2,7 @@
 
   acrawl textom ...  로그인된 TEXTOM 계정으로 수집·정제·분석·다운로드
   acrawl local  ...  TEXTOM 없이 공식 검색 API로 수집 → 형태소 분석 → 분석 → 내보내기
+  acrawl dict   ...  사용자사전 (변경할단어 → 수정단어 그룹)
 """
 
 import json
@@ -19,7 +20,9 @@ app = typer.Typer(no_args_is_help=True, help=__doc__)
 textom = typer.Typer(no_args_is_help=True, help="TEXTOM 계정 자동화 (브라우저 로그인 세션 사용)")
 local = typer.Typer(no_args_is_help=True, help="독립 수집·분석기 (공식 API)")
 app.add_typer(textom, name="textom")
+dict_app = typer.Typer(no_args_is_help=True, help="사용자사전: 그룹별 '변경할단어 → 수정단어' (수정단어를 비우면 제거)")
 app.add_typer(local, name="local")
+app.add_typer(dict_app, name="dict")
 
 
 
@@ -181,10 +184,24 @@ def _local_collect(keyword, source, limit, start, end, full_text) -> list[dict]:
     return docs
 
 
-def _local_refine(docs, pos, stopwords, synonyms, user_words, min_len, dedup) -> list[dict]:
+def _csv(spec: str | None) -> list[str]:
+    return [w.strip() for w in (spec or "").split(",") if w.strip()]
+
+
+def _local_refine(docs, pos, stopwords, synonyms, user_words, min_len, dedup, *, morph=True, lang="ko", dicts=(),
+                  columns="title,content", dedup_col=None, spam_include=None, spam_exclude=None, spam_mode="and") -> list[dict]:
+    from .local import dictionary
     from .local.refine import load_synonyms, load_wordlist, refine
-    return refine(docs, pos=tuple(pos.split(",")), dedup=dedup, stopwords=load_wordlist(stopwords),
-                  synonyms=load_synonyms(synonyms), user_words=load_wordlist(user_words), min_len=min_len)
+    spam = ({"include": _csv(spam_include), "exclude": _csv(spam_exclude), "mode": spam_mode}
+            if spam_include or spam_exclude else None)
+    try:
+        pairs = dictionary.pairs(list(dicts))
+    except KeyError as e:
+        raise typer.BadParameter(e.args[0]) from e
+    return refine(docs, columns=tuple(_csv(columns)), pos=tuple(pos.split(",")), dedup=dedup,
+                  stopwords=load_wordlist(stopwords), synonyms=load_synonyms(synonyms), user_words=load_wordlist(user_words),
+                  min_len=min_len, morph=morph, language=lang, dictionary=pairs,
+                  dedup_columns=tuple(_csv(dedup_col)) or None, spam=spam)
 
 
 def _local_analyze(token_docs, kinds, top, n) -> dict[str, pd.DataFrame]:
@@ -197,7 +214,8 @@ SOURCE = typer.Option("naver:blog,naver:news", help="naver:{blog,news,cafe,kin,w
 POS = typer.Option("noun", help="noun,verb,adjective,foreign,number")
 STOP = typer.Option(None, help="불용어 파일 (한 줄에 하나)")
 SYN = typer.Option(None, help="유의어 파일 (대표어,유의어,...)")
-USER = typer.Option(None, help="사용자 사전 파일 (한 줄에 한 단어, 고유명사로 등록)")
+USER = typer.Option(None, help="사용자 단어 파일 (한 줄에 한 단어, 고유명사로 등록)")
+DICT = typer.Option([], "--dict", help="사용자사전 그룹 (여러 번 줄 수 있음, acrawl dict list)")
 
 
 @local.command("collect")
@@ -213,11 +231,45 @@ def local_collect(keyword: str = KEYWORD, source: str = SOURCE, limit: int = typ
 @local.command("refine")
 def local_refine(raw: Path, pos: str = POS, stopwords: Path = STOP, synonyms: Path = SYN, user_words: Path = USER,
                  min_len: int = typer.Option(2, help="최소 단어 길이"), dedup: bool = True,
+                 morph: bool = typer.Option(True, "--morph/--no-morph", help="형태소 분석 (끄면 공백으로만 나눔)"),
+                 lang: str = typer.Option("ko", help="분석언어 ko | en"), dicts: list[str] = DICT,
+                 columns: str = typer.Option("title,content", help="분석할 컬럼"),
+                 dedup_col: str = typer.Option(None, help="중복제거 기준 컬럼 (기본: 분석 컬럼)"),
+                 spam_include: str = typer.Option(None, help="스팸 필터링: 포함해야 할 단어 (쉼표)"),
+                 spam_exclude: str = typer.Option(None, help="스팸 필터링: 제외할 단어 (쉼표)"),
+                 spam_mode: str = typer.Option("and", help="and | or"),
                  out: Path = typer.Option(Path("data/tokens.jsonl"), "-o")):
-    """정제 + 형태소 분석 → jsonl (tokens 필드 추가)."""
-    docs = _local_refine(_read_jsonl(raw), pos, stopwords, synonyms, user_words, min_len, dedup)
+    """데이터 전처리 (형태소 분석 + 데이터 정제) → jsonl (tokens 필드 추가)."""
+    if lang not in ("ko", "en") or spam_mode not in ("and", "or"):
+        raise typer.BadParameter("--lang 은 ko|en, --spam-mode 는 and|or")
+    docs = _local_refine(_read_jsonl(raw), pos, stopwords, synonyms, user_words, min_len, dedup, morph=morph, lang=lang,
+                         dicts=dicts, columns=columns, dedup_col=dedup_col, spam_include=spam_include,
+                         spam_exclude=spam_exclude, spam_mode=spam_mode)
     _write_jsonl(docs, out)
     typer.echo(f"{len(docs)}건 → {out}")
+
+
+@local.command("edit")
+def local_edit(tokens: Path, change: list[str] = typer.Option([], help="'정제 전=정제 후' (여러 번). 띄어쓴 정제 전은 한 단어로 묶음"),
+               remove: list[str] = typer.Option([], help="지울 단어 (여러 번)"), dicts: list[str] = DICT,
+               out: Path = typer.Option(Path("data/tokens_edited.jsonl"), "-o")):
+    """키워드 정제: 정제된 단어를 바꾸거나 지운다 (TEXTOM 정제리스트 바로편집)."""
+    from .local import dictionary
+    from .local.edit import apply_edits
+    pairs = dictionary.pairs(list(dicts)) + [tuple(c.split("=", 1)) for c in change if "=" in c] + [(w, "") for w in remove]
+    if not pairs:
+        raise typer.BadParameter("--change, --remove, --dict 중 하나는 주세요")
+    docs, changes = apply_edits(_read_jsonl(tokens), pairs)
+    _write_jsonl(docs, out)
+    _print(pd.DataFrame(changes), 50)
+    typer.echo(f"{len(docs)}건 → {out}")
+
+
+@local.command("suggest")
+def local_suggest(tokens: Path, n: int = typer.Option(2, help="연속 단어 수 2~4"), top: int = 30):
+    """붙여 쓸 연속어 추천 (빈도 × PMI). 'acrawl local edit --change "디지털 웰빙=디지털웰빙"' 으로 반영."""
+    from .local.edit import suggest
+    _print(suggest(_read_jsonl(tokens), n, top), top)
 
 
 @local.command("analyze")
@@ -243,6 +295,75 @@ def local_run(keyword: str = KEYWORD, source: str = SOURCE, limit: int = 100, st
     typer.echo(f"{len(docs)}건 수집, {len(token_docs)}건 분석 → {write_tables(tables, out)}")
     if "freq" in tables:
         _print(tables["freq"], 15)
+
+
+# ── dict ────────────────────────────────────────────────────────────────
+
+def _dict_call(fn, *args):
+    try:
+        return fn(*args)
+    except (KeyError, ValueError) as e:
+        typer.secho(e.args[0], fg="red", err=True)
+        raise typer.Exit(1) from e
+
+
+@dict_app.command("list")
+def dict_list():
+    """사전 그룹 목록."""
+    from .local import dictionary
+    rows = dictionary.groups()
+    typer.echo(pd.DataFrame(rows).to_string(index=False) if rows else f"사전이 없습니다 ({dictionary.root()})")
+
+
+@dict_app.command("show")
+def dict_show(name: str):
+    """그룹의 단어 목록."""
+    from .local import dictionary
+    rows = _dict_call(dictionary.load, name)
+    typer.echo(pd.DataFrame(rows).to_string(index=False) if rows else "비어 있음")
+
+
+@dict_app.command("add")
+def dict_add(name: str, before: str, after: str = typer.Argument("", help="비우면 제거")):
+    """단어 추가 (그룹이 없으면 만든다). 같은 변경할단어는 새 수정단어로 바뀐다."""
+    from .local import dictionary
+    _dict_call(dictionary.add, name, [(before, after)])
+    typer.echo(f"{name}: {before} → {after or '(제거)'}")
+
+
+@dict_app.command("rm")
+def dict_rm(name: str, befores: list[str]):
+    """단어 삭제."""
+    from .local import dictionary
+    _dict_call(dictionary.remove, name, befores)
+
+
+@dict_app.command("use")
+def dict_use(name: str, befores: list[str], off: bool = typer.Option(False, "--off", help="미사용으로")):
+    """사용 / 미사용 전환."""
+    from .local import dictionary
+    _dict_call(dictionary.set_use, name, befores, not off)
+
+
+@dict_app.command("import")
+def dict_import(name: str, file: Path):
+    """xlsx·csv 일괄적용 (A열 변경할단어, B열 수정단어)."""
+    from .local import dictionary
+    typer.echo(f"{_dict_call(dictionary.import_table, name, file)}개 적용")
+
+
+@dict_app.command("export")
+def dict_export(name: str, file: Path):
+    """그룹을 xlsx 로 내보내기."""
+    from .local import dictionary
+    typer.echo(_dict_call(dictionary.export_table, name, file))
+
+
+@dict_app.command("delete")
+def dict_delete(name: str):
+    """그룹 삭제."""
+    from .local import dictionary
+    _dict_call(dictionary.delete, name)
 
 
 # ── web ─────────────────────────────────────────────────────────────────

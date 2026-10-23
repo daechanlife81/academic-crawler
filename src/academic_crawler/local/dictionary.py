@@ -1,0 +1,121 @@
+"""사용자사전 (TEXTOM 마이페이지-사용자사전). 그룹마다 '변경할단어 → 수정단어' 목록을 TSV 로 둔다.
+
+<ACRAWL_DICT_DIR>/<그룹>.tsv : before \\t after \\t use(Y/N) \\t created
+수정단어를 비우면 그 단어를 제거한다. CLI 와 웹이 같은 파일을 쓴다.
+"""
+
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+NAME = re.compile(r"^[\w가-힣 .()\-]{1,40}$")
+
+
+def root() -> Path:
+    return Path(os.environ.get("ACRAWL_DICT_DIR", "data/dict"))
+
+
+def _path(name: str) -> Path:
+    if not NAME.fullmatch(name or "") or name.strip(" .") != name:
+        raise ValueError(f"사전 그룹 이름이 올바르지 않습니다: {name!r}")
+    return root() / f"{name}.tsv"
+
+
+def groups() -> list[dict]:
+    if not root().is_dir():
+        return []
+    out = []
+    for p in sorted(root().glob("*.tsv")):
+        rows = load(p.stem)
+        out.append({"name": p.stem, "count": len(rows), "used": sum(r["use"] for r in rows)})
+    return out
+
+
+def load(name: str) -> list[dict]:
+    path = _path(name)
+    if not path.is_file():
+        raise KeyError(f"사전 그룹을 찾을 수 없습니다: {name}")
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        before, after, use, created = (line.split("\t") + ["", "Y", ""])[:4]
+        rows.append({"before": before, "after": after, "use": use != "N", "created": created})
+    return rows
+
+
+def save(name: str, rows: list[dict]) -> None:
+    path = _path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{r['before']}\t{r['after']}\t{'Y' if r['use'] else 'N'}\t{r['created']}\n" for r in rows),
+                    encoding="utf-8")
+
+
+def create(name: str) -> None:
+    if _path(name).exists():
+        raise ValueError(f"이미 있는 그룹입니다: {name}")
+    save(name, [])
+
+
+def delete(name: str) -> None:
+    load(name)
+    _path(name).unlink()
+
+
+def add(name: str, pairs: list[tuple[str, str]]) -> int:
+    """단어를 추가한다. 같은 변경할단어가 있으면 새 수정단어로 바꾼다(최근 등록 우선). 그룹이 없으면 만든다."""
+    rows = load(name) if _path(name).is_file() else []
+    now = datetime.now().isoformat(timespec="seconds")
+    new = {}
+    for before, after in pairs:
+        before, after = before.strip(), (after or "").strip()
+        if before and before != after:
+            new[before] = {"before": before, "after": after, "use": True, "created": now}
+    save(name, [r for r in rows if r["before"] not in new] + list(new.values()))
+    return len(new)
+
+
+def remove(name: str, befores: list[str]) -> None:
+    drop = set(befores)
+    save(name, [r for r in load(name) if r["before"] not in drop])
+
+
+def set_use(name: str, befores: list[str], use: bool) -> None:
+    pick = set(befores)
+    save(name, [{**r, "use": use} if r["before"] in pick else r for r in load(name)])
+
+
+def import_table(name: str, path: Path) -> int:
+    """xlsx/csv 일괄적용: A열 변경할단어, B열 수정단어 (첫 줄이 머리글이면 건너뜀)."""
+    path = Path(path)
+    df = (pd.read_csv(path, header=None, encoding="utf-8-sig", dtype=str) if path.suffix.lower() == ".csv"
+          else pd.read_excel(path, header=None, dtype=str)).fillna("")
+    if df.shape[1] < 1:
+        raise ValueError("A열(변경할단어)이 비어 있습니다.")
+    if df.shape[1] < 2:
+        df[1] = ""
+    rows = [(str(a), str(b)) for a, b in zip(df[0], df[1])]
+    if rows and rows[0][0].strip() in ("변경할단어", "변경 전", "before"):
+        rows = rows[1:]
+    return add(name, rows)
+
+
+def export_table(name: str, path: Path) -> Path:
+    rows = load(name)
+    pd.DataFrame({"변경할단어": [r["before"] for r in rows], "수정단어": [r["after"] for r in rows],
+                  "사용여부": ["사용" if r["use"] else "미사용" for r in rows], "등록일": [r["created"] for r in rows]}
+                 ).to_excel(path, index=False)
+    return path
+
+
+def pairs(names: list[str]) -> list[tuple[str, str]]:
+    """전처리에 쓸 (변경할단어, 수정단어). 사용 중인 단어만, 뒤 그룹이 앞 그룹을 덮는다."""
+    out = {}
+    for name in names:
+        for r in load(name):
+            if r["use"]:
+                out[r["before"]] = r["after"]
+    return list(out.items())

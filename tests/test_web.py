@@ -11,6 +11,7 @@ from academic_crawler.web import app as web
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "OUT", tmp_path)
+    monkeypatch.setenv("ACRAWL_DICT_DIR", str(tmp_path / "dict"))
     web.app.dependency_overrides.clear()
     yield TestClient(web.app)
     web.app.dependency_overrides.clear()
@@ -115,3 +116,42 @@ def test_sources_reports_key_presence_without_values(client, monkeypatch):
     rows = {r["id"]: r for r in client.get("/api/sources").json()}
     assert rows["daum:blog"]["has_key"] and not rows["naver:blog"]["has_key"]
     assert "secret-value" not in client.get("/api/sources").text
+
+
+def test_dictionary_refine_edit_upload_merge(client, tmp_path):
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문",
+                                                 "title_col": "제목"}).json()["id"]
+    assert client.post("/api/dict", json={"name": "과일"}).json()["ok"]
+    client.post("/api/dict/과일/words", json={"words": [["농장", "과수원"], ["체험", ""]]})
+    assert client.get("/api/dict").json() == [{"name": "과일", "count": 2, "used": 2}]
+
+    job = wait(client, client.post(f"/api/datasets/{ds}/refine", json={
+        "dictionaries": ["과일"], "spam": True, "spam_exclude": "가격"}).json()["job_id"])
+    assert job["state"] == "done", job
+    v = job["result"]["version"]
+    docs = client.get(f"/api/datasets/{ds}/docs?v={v}").json()["rows"]
+    assert [d["tokens"] for d in docs] == ["사과 과수원 사과 과수원"]  # 제목+본문. 가격 문서는 스팸 제외, 체험은 제거
+
+    new = client.post(f"/api/datasets/{ds}/versions/{v}/edit", json={"changes": [["사과 과수원", "사과과수원"]]}).json()
+    assert new["v"] == v + 1 and new["changes"][0]["count"] == 2
+    applied = client.post(f"/api/datasets/{ds}/versions/{new['v']}/edit",
+                          json={"changes": [["사과과수원", "과수원"]], "mode": "apply"}).json()
+    assert applied["v"] == new["v"] and len(applied["changes"]) == 2
+    assert client.get(f"/api/datasets/{ds}/versions/1/suggest?n=2").json()["columns"] == ["ngram", "freq", "score", "suggest"]
+
+    import io
+    x = pd.read_excel(io.BytesIO(client.get(f"/api/datasets/{ds}/versions/1/refined").content))
+    x.loc[0, "정제데이터"] = "사과! 수정"
+    buf = io.BytesIO()
+    x.to_excel(buf, index=False)
+    res = client.post(f"/api/datasets/{ds}/versions/1/upload", files={"file": ("r.xlsx", buf.getvalue())}).json()
+    assert client.get(f"/api/datasets/{ds}/docs?v={res['v']}").json()["rows"][0]["tokens"] == "사과 수정"
+    x.loc[0, "번호"] = 99
+    buf = io.BytesIO()
+    x.to_excel(buf, index=False)
+    assert client.post(f"/api/datasets/{ds}/versions/1/upload", files={"file": ("r.xlsx", buf.getvalue())}).status_code == 400
+
+    merged = client.post("/api/datasets/merge", json={"ids": [ds, ds], "name": "합침"}).json()
+    assert merged["count"] == 4 and merged["origin"] == "merge"

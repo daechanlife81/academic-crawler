@@ -76,7 +76,7 @@ export function downloadCsv(filename, columns, rows) {
   URL.revokeObjectURL(url);
 }
 
-export const ORIGIN_LABEL = { local: "포털/채널", upload: "보유데이터", textom: "TEXTOM" };
+export const ORIGIN_LABEL = { local: "포털/채널", upload: "보유데이터", textom: "TEXTOM", merge: "데이터 통합" };
 export const SOURCE_LABEL = {
   naver: "네이버", daum: "다음", youtube: "YouTube", google: "구글", upload: "업로드",
   blog: "블로그", news: "뉴스", cafe: "카페", kin: "지식iN", web: "웹문서", video: "동영상", facebook: "페이스북",
