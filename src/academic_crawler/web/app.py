@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 from ..export import write_tables
 from ..local import dictionary
 from ..local.edit import apply_edits, suggest
-from ..local.pipeline import ALL_KINDS, analyze_tables, columns_of, network_tables, read_table
+from ..local.pipeline import (ALL_KINDS, CUSTOM_TYPES, analyze_tables, columns_of, custom_example, network_tables,
+                              read_any, read_table)
 from ..local.refine import clean_text, parse_synonyms, parse_wordlist, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
@@ -571,6 +572,105 @@ async def qap_run(mode: str, files: list[UploadFile] = File(...), kind: str = Fo
         path.write_bytes(await f.read())
         paths.append((Path(f.filename).stem, path))
     return submit(f"QAP_{'상관' if mode == 'corr' else '회귀'}", _qap_job, mode, paths, kind, permutations)
+
+
+# ── 감성분석 ────────────────────────────────────────────────────────────
+
+@app.get("/api/senti/status")
+def senti_status():
+    from ..local import senti
+    return {"jev": senti.jev_ready(), "electra": senti.electra_ready()}
+
+
+@app.get("/api/datasets/{ds_id}/versions/{v}/senti/estimate")
+def senti_estimate(ds_id: str, v: int, kind: str = Query("doc", pattern="^(doc|word)$"), top: int = Query(300, ge=10, le=2000)):
+    from ..local import senti
+    docs = store().tokens(ds_id, v)
+    return senti.estimate([senti.doc_text(d) for d in docs]) if kind == "doc" else senti.estimate_words(docs, top)
+
+
+def _xlsx_response(df: pd.DataFrame, name: str) -> FileResponse:
+    path = OUT / "downloads" / f"{uuid.uuid4().hex[:8]}.xlsx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_excel(path, index=False)
+    return FileResponse(path, filename=name)
+
+
+@app.get("/api/datasets/{ds_id}/versions/{v}/senti/template")
+def senti_template(ds_id: str, v: int):
+    from ..local import senti
+    return _xlsx_response(senti.label_template(store().tokens(ds_id, v)), "감성분석_원문파일.xlsx")
+
+
+@app.get("/api/senti/example")
+def senti_example():
+    from ..local import senti
+    return _xlsx_response(senti.label_example(), "감성분석_예시파일.xlsx")
+
+
+def _senti_doc_job(progress, ds_id: str, v: int, method: str, label_path: Path | None):
+    from ..local import senti
+    docs = store().tokens(ds_id, v)
+    if method == "jev":
+        return senti.jev_docs(docs, progress)
+    labels = senti.read_labels(label_path)
+    return (senti.bayes_docs if method == "bayes" else senti.electra_docs)(docs, labels, progress)
+
+
+@app.post("/api/datasets/{ds_id}/versions/{v}/senti/doc")
+async def senti_doc(ds_id: str, v: int, method: str = Form(...), file: UploadFile | None = File(None)):
+    """문서분류 감성분석. method: jev | bayes | electra (bayes·electra 는 라벨 파일 필요)."""
+    if method not in ("jev", "bayes", "electra"):
+        raise ValueError("method 는 jev, bayes, electra 중 하나")
+    store().version(ds_id, v)
+    path = None
+    if method != "jev":
+        if file is None or not file.filename:
+            raise ValueError("학습데이터(라벨 파일)를 올려 주세요.")
+        ext = Path(file.filename).suffix.lower()
+        if ext not in (".xlsx", ".xls", ".csv"):
+            raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
+        path = OUT / "uploads" / f"labels_{uuid.uuid4().hex[:12]}{ext}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(await file.read())
+    name = {"jev": "Jev", "bayes": "베이지안", "electra": "ELECTRA"}[method]
+    return submit(f"감성분석_{name}", _senti_doc_job, ds_id, v, method, path)
+
+
+class SentiWord(BaseModel):
+    top: int = Field(300, ge=10, le=2000)
+
+
+def _senti_word_job(progress, ds_id: str, v: int, top: int):
+    from ..local import senti
+    return senti.jev_words(store().tokens(ds_id, v), top, progress)
+
+
+@app.post("/api/datasets/{ds_id}/versions/{v}/senti/word")
+def senti_word(ds_id: str, v: int, req: SentiWord):
+    store().version(ds_id, v)
+    return submit("감성어휘", _senti_word_job, ds_id, v, req.top)
+
+
+# ── 커스터마이징 ────────────────────────────────────────────────────────
+
+@app.post("/api/tablefile")
+async def tablefile(file: UploadFile = File(...)):
+    """시각화 파일 → {columns, rows} (첫 시트, 첫 행 머리글)."""
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in (".xlsx", ".xls", ".csv"):
+        raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
+    path = OUT / "uploads" / f"viz_{uuid.uuid4().hex[:12]}{ext}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(await file.read())
+    return table_json(read_any(path), limit=100_000)
+
+
+@app.get("/api/custom/example/{kind}")
+def custom_example_file(kind: str):
+    if kind not in CUSTOM_TYPES:
+        raise HTTPException(404, "알 수 없는 시각화")
+    return _xlsx_response(custom_example(kind), f"예시파일_{kind}.xlsx")
 
 
 @app.post("/api/wordfile")

@@ -67,6 +67,14 @@ MENUS.qap = {
       desc: "종속 매트릭스를 하나 이상의 독립 매트릭스로 설명하는 회귀분석(MRQAP)입니다. 종속 매트릭스의 행·열을 무작위로 섞은 결과와 비교해 회귀계수의 유의확률(p-value)을 구합니다." },
   },
 };
+MENUS.senti = {
+  name: "감성분석",
+  subs: {
+    doc: { name: "문서분류", title: "문서분류 감성 분석", desc: "문서마다 긍정·중립·부정을 분류합니다. 분류 모델을 고르세요." },
+    word: { name: "감성어휘", title: "감성어휘 분석",
+      desc: "빈도 상위 단어마다 감성(호감·흥미·기쁨·거부감·두려움·슬픔·놀람·분노·통증)과 감성강도를 판정하고 출현 빈도를 계산합니다.<br>TEXTOM은 자체 감성 사전을 쓰고, 여기서는 Jev(TypeSafe)로 단어를 판정합니다. 한 번 판정한 단어는 저장해 두고 다시 쓰므로 비용이 다시 들지 않습니다." },
+  },
+};
 const VIZ_NAME = { wordcloud: "워드클라우드", bubble: "버블차트", bar: "막대그래프", ngramnet: "N-gram 네트워크", network: "네트워크" };
 
 const ORDER = ["word", "topic", "matrix", "network", "qap", "senti"];  // TEXTOM 콘솔 메뉴 순서
@@ -214,7 +222,7 @@ const DEFAULTS = {
 
 export function vizPanel(right, types, { title = "시각화 결과" } = {}) {
   let type = types[0], data = null, chart = null;
-  right.innerHTML = `<div class="viz-head"><h3>${esc(title)}</h3><div class="tools"><button class="btn sm gray" data-big>⌕ 크게보기</button><button class="btn sm gray" data-png>⤓ 다운로드</button></div></div>
+  right.innerHTML = `<div class="viz-head"><h3>${esc(title)}</h3><div class="tools"><button class="btn sm gray" data-custom title="이 데이터를 커스터마이징 화면으로 보냅니다">◐ 커스터마이징</button><button class="btn sm gray" data-big>⌕ 크게보기</button><button class="btn sm gray" data-png>⤓ 다운로드</button></div></div>
     ${types.length > 1 ? `<div class="seg wide viz-types">${types.map((k) => `<button data-t="${k}" class="${k === type ? "on" : ""}">${VIZ_NAME[k]}</button>`).join("")}</div>` : ""}
     <div class="chart-box"><div class="chart"></div><div class="chart-empty"><span class="ico-list">☰</span><p>왼쪽 리스트에서 시각화 할 단어를 선택해주세요.</p></div></div>
     <div class="viz-settings"><h4>시각화 설정 <button class="link" data-reset title="기본값으로">↻</button></h4><div class="settings-body"></div></div>`;
@@ -276,6 +284,15 @@ export function vizPanel(right, types, { title = "시각화 결과" } = {}) {
     if (!chart) return toast("시각화 결과가 없습니다", true);
     const a = Object.assign(document.createElement("a"), { href: chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" }), download: `${dsName(ctx?.meta?.name || "chart")}_${VIZ_NAME[type]}.png` });
     a.click();
+  };
+  $("[data-custom]", right).onclick = () => {
+    if (!data) return toast("시각화 결과가 없습니다", true);
+    const net = type === "network";
+    const table = net ? { columns: ["출발", "도착", "가중치"], rows: data.links.map((l) => [l.source, l.target, l.value]) }
+      : { columns: [type === "ngramnet" ? "N-gram" : "단어", "값"], rows: data.map((d) => [d.name, d.value]) };
+    const to = { wordcloud: "wordcloud", bubble: "bar", bar: "bar", ngramnet: "ngramnet", network: "network" }[type];
+    sessionStorage.setItem("acrawl-custom", JSON.stringify({ type: to, table, source: `${dsName(ctx?.meta?.name || "")} 콘솔 결과` }));
+    go("custom");
   };
   $("[data-big]", right).onclick = () => {
     if (!chart) return toast("시각화 결과가 없습니다", true);
@@ -722,3 +739,140 @@ function qapPanel(mode) {
 }
 MENUS.qap.subs.corr.render = qapPanel("corr");
 MENUS.qap.subs.reg.render = qapPanel("reg");
+
+/* ── 감성분석 ── */
+const SENTI_COLOR = { 긍정: "#52c2d4", 중립: "#b8b3c7", 부정: "#d9665b" };
+const EMO = ["호감", "흥미", "기쁨", "거부감", "두려움", "슬픔", "놀람", "분노", "통증"];
+const EMO_COLOR = { 호감: "#ff8fab", 흥미: "#f6b85a", 기쁨: "#52c2d4", 거부감: "#8c6d9e", 두려움: "#5f6caf", 슬픔: "#668cde", 놀람: "#5cae7e", 분노: "#d9665b", 통증: "#a0522d" };
+const MODELS = {
+  electra: { name: "KoELECTRA", textom: "Lmkor-ELECTRA 자리", range: "20건에서 최대 1,000건",
+    desc: "ELECTRA 모델은 경량화된 사전 학습과 fine-tuning 기법을 통해 텍스트의 감성을 분석하는 모델입니다. 라벨을 단 데이터로 KoELECTRA(small)를 이 컴퓨터에서 미세조정합니다 (Apple GPU가 있으면 사용).",
+    note: "업로드한 데이터를 학습데이터로 활용합니다. 30건 이상이면 20%를 떼어 성능을 잽니다. 처음 실행할 때 모델(약 55MB)을 내려받습니다." },
+  jev: { name: "Jev", textom: "GPT-4o-mini (Beta) 자리",
+    desc: "Jev(TypeSafe System One)가 문서의 문맥을 보고 긍정/중립/부정 중 하나를 고릅니다. 라벨링이 필요 없습니다." },
+  bayes: { name: "Bayesian Classifier", textom: "", range: "100건에서 최대 1,000건",
+    desc: "베이지안 분류기(Bayesian Classifier) 기계학습을 통해 텍스트 문서의 감성을 분류하는 방식으로 감성 분석을 진행합니다.",
+    note: "업로드한 데이터를 자동으로 분할하여 80%를 학습데이터로, 20%를 테스트데이터로 활용합니다 (분류에는 전체 라벨로 다시 학습한 모델을 씁니다)." },
+};
+
+MENUS.senti.subs.doc.render = async (def, left, right) => {
+  const status = await api("/api/senti/status");
+  let method = "jev";
+  left.insertAdjacentHTML("beforeend", `<div class="seg wide" id="sm-tabs">${Object.entries(MODELS).map(([k, m]) => `<button data-m="${k}" class="${k === method ? "on" : ""}">${m.name}</button>`).join("")}</div>
+    <div id="sm-body"></div><div class="actions"><span class="status" id="s-status"></span></div><button class="btn violet round block" id="apply">적용</button>`);
+  const pane = () => {
+    const m = MODELS[method], body = $("#sm-body", left);
+    const ready = method === "jev" ? status.jev : method === "electra" ? status.electra : true;
+    body.innerHTML = `<h4 class="sub-title">문서분류 감성 분석 <small>${esc(m.textom)}</small></h4><div class="desc">${m.desc}</div>
+      ${method === "jev" ? `<p class="note strong" id="est">예상 비용 계산 중…</p>` : `
+      <p class="note">예시파일을 참고하여 최소 ${m.range}의 데이터를 긍정/중립/부정으로 라벨링 합니다. (감성별 학습 데이터의 비율을 비슷하게 올릴수록 정확도가 높아집니다.)</p>
+      <div class="tools"><button class="btn sm" data-dl="template">⤓ 원문파일</button><button class="btn sm" data-dl="example">⤓ 예시파일</button></div>
+      <div class="form-table compact"><div class="row"><div class="th">학습데이터</div><div class="td"><input type="file" id="s-file" accept=".xlsx,.xls,.csv" aria-label="학습데이터"></div></div></div>
+      <p class="note">${m.note}</p>`}
+      ${ready ? "" : `<p class="note err-note">${method === "jev" ? "Jev 키가 없습니다 (~/.config/jev/typesafe.env)." : "ELECTRA 를 쓰려면 터미널에서 <code>uv sync --extra electra</code> 를 실행하고 서버를 다시 켜세요 (torch 설치, 약 2GB)."}</p>`}`;
+    $("#apply", left).disabled = !ready;
+    $$("[data-dl]", body).forEach((b) => (b.onclick = () => downloadUrl(b.dataset.dl === "template" ? `/api/datasets/${ctx.ds}/versions/${ctx.v}/senti/template` : "/api/senti/example")));
+    if (method === "jev") api(`/api/datasets/${ctx.ds}/versions/${ctx.v}/senti/estimate?kind=doc`).then((e) => {
+      $("#est", body).textContent = `문서 ${e.requests.toLocaleString()}건(문서마다 앞 2,000자)이 TypeSafe API로 전송됩니다 · 입력 약 ${e.tokens.toLocaleString()} 토큰 · 예상 비용 약 $${e.usd}`;
+      $("#est", body).dataset.usd = e.usd;
+    });
+  };
+  $$("#sm-tabs button", left).forEach((b) => (b.onclick = () => { method = b.dataset.m; $$("#sm-tabs button", left).forEach((x) => x.classList.toggle("on", x === b)); pane(); }));
+  pane();
+  right.innerHTML = `<div class="viz-head"><h3>문서분류 감성 분석 결과</h3><div class="tools"><button class="btn sm gray" id="s-dl" disabled>⤓ 다운로드</button></div></div>
+    <div class="seg wide" id="s-tabs"><button data-t="metrics">분류 성능</button><button data-t="summary">문서 감성 종합</button><button data-t="viz" class="on">시각화 결과</button><button data-t="docs">문서</button></div>
+    <div id="s-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>문서분류 데이터를 업로드하거나 Jev로 [적용]을 누르세요.</p></div></div>`;
+  let job = null, tab = "viz";
+  const draw = () => {
+    if (!job) return;
+    const r = job.result, body = $("#s-body", right);
+    if (tab === "metrics") body.innerHTML = plainTable(r.senti_metrics);
+    else if (tab === "summary") body.innerHTML = plainTable({ ...r.senti_summary, columns: ["감성", "문서 수", "비율(%)"] });
+    else if (tab === "viz") {
+      body.innerHTML = `<div class="chart" id="s-pie"></div>`;
+      const c = echarts.init($("#s-pie", body)); charts.add(c);
+      c.setOption(C.pie(r.senti_summary.rows.map((x) => ({ name: x[0], value: x[1], color: SENTI_COLOR[x[0]] }))));
+    } else {
+      const t = r.senti_docs, si = t.columns.indexOf("sentiment");
+      body.innerHTML = `<div class="seg" id="s-filter">${["전체", "긍정", "중립", "부정"].map((k, i) => `<button data-f="${k}" class="${i ? "" : "on"}">${k}</button>`).join("")}</div><div id="s-docs"></div>
+        ${t.total > t.rows.length ? `<p class="note">앞 ${t.rows.length}건만 표시합니다. 전체는 [다운로드].</p>` : ""}`;
+      const ci = (c) => t.columns.indexOf(c);
+      const show = (f) => ($("#s-docs", body).innerHTML = `<div class="table-wrap matrix-wrap"><table class="word-table senti-docs"><thead><tr><th>번호</th><th>감성분류</th><th>확률</th><th>원문</th></tr></thead>
+        <tbody>${t.rows.filter((x) => f === "전체" || x[si] === f).map((x) => `<tr><td class="num">${x[ci("no")]}</td>
+          <td><span class="senti-tag" style="background:${SENTI_COLOR[x[si]]}">${esc(x[si])}</span></td><td class="num" title="긍정 ${x[ci("p_긍정")]} · 중립 ${x[ci("p_중립")]} · 부정 ${x[ci("p_부정")]}">${fmt(x[ci("probability")])}</td>
+          <td class="doc-cell"><b>${esc(x[ci("title")])}</b> ${esc(x[ci("text")])}</td></tr>`).join("")}</tbody></table></div>`);
+      $$("#s-filter button", body).forEach((b) => (b.onclick = () => { $$("#s-filter button", body).forEach((x) => x.classList.toggle("on", x === b)); show(b.dataset.f); }));
+      show("전체");
+    }
+  };
+  $$("#s-tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("#s-tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+  $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+    const fd = new FormData();
+    fd.append("method", method);
+    if (method === "jev") {
+      const usd = $("#est", left)?.dataset.usd;
+      if (!confirm(`정제 버전 ${ctx.v}의 문서를 TypeSafe(Jev) API로 보내 감성을 분류합니다.\n예상 비용 약 $${usd ?? "?"} (선불 크레딧 차감)\n\n진행할까요?`)) return;
+    } else {
+      const file = $("#s-file", left).files[0];
+      if (!file) return toast("학습데이터 파일을 올려 주세요", true);
+      fd.append("file", file);
+    }
+    job = await runJob(`/api/datasets/${ctx.ds}/versions/${ctx.v}/senti/doc`, null, $("#s-status", left), fd);
+    $("#s-dl", right).disabled = false;
+    draw();
+  });
+  $("#s-dl", right).onclick = () => job && downloadUrl(`/api/jobs/${job.id}/download`);
+};
+
+MENUS.senti.subs.word.render = async (def, left, right) => {
+  const status = await api("/api/senti/status");
+  left.insertAdjacentHTML("beforeend", `<div class="form-table compact"><div class="row"><div class="th">판정할 단어</div><div class="td inline">빈도 상위 <input type="number" id="w-top" value="300" min="10" max="2000" step="10"> 개</div></div></div>
+    <p class="note strong" id="est">예상 비용 계산 중…</p>
+    <p class="note">명사만 정제한 데이터는 감성어휘가 적게 잡힙니다. 데이터 전처리에서 형용사·동사를 함께 고르면 더 많이 잡힙니다.</p>
+    ${status.jev ? "" : `<p class="note err-note">Jev 키가 없습니다 (~/.config/jev/typesafe.env).</p>`}
+    <div class="actions"><span class="status" id="s-status"></span></div><button class="btn violet round block" id="apply" ${status.jev ? "" : "disabled"}>적용</button>`);
+  const est = () => api(`/api/datasets/${ctx.ds}/versions/${ctx.v}/senti/estimate?kind=word&top=${$("#w-top", left).value}`).then((e) => {
+    $("#est", left).textContent = e.requests ? `새로 판정할 단어 ${e.requests.toLocaleString()}개가 TypeSafe API로 전송됩니다 · 예상 비용 약 $${e.usd}` : "모두 판정해 둔 단어입니다 (비용 없음)";
+    $("#est", left).dataset.usd = e.usd; $("#est", left).dataset.n = e.requests;
+  });
+  $("#w-top", left).addEventListener("change", est);
+  est();
+  right.innerHTML = `<div class="viz-head"><h3>감성어휘 분석 결과</h3><div class="tools"><button class="btn sm gray" id="s-dl" disabled>⤓ 다운로드</button></div></div>
+    <div class="seg wide" id="s-tabs"><button data-t="summary" class="on">감성어휘 종합</button><button data-t="cloud">시각화 결과</button><button data-t="detail">세부감성 구분</button></div>
+    <div id="s-body"><div class="chart-empty static"><span class="ico-list">☰</span><p>[적용]을 누르면 감성어휘를 판정합니다.</p></div></div>`;
+  let job = null, tab = "summary";
+  const draw = () => {
+    if (!job) return;
+    const r = job.result, body = $("#s-body", right), w = r.senti_words;
+    if (tab === "summary") {
+      body.innerHTML = plainTable(r.senti_word_info) + `<div class="chart" id="s-pie"></div>` +
+        plainTable({ ...r.senti_word_summary, columns: ["감성", "긍정/부정", "단어 수", "빈도(건)", "비율(%)"] });
+      const c = echarts.init($("#s-pie", body)); charts.add(c);
+      c.setOption(C.pie(r.senti_word_summary.rows.filter((x) => x[3] > 0).map((x) => ({ name: x[0], value: x[3], color: EMO_COLOR[x[0]] }))));
+    } else if (tab === "cloud") {
+      body.innerHTML = w.rows.length ? `<div class="chart" id="s-cloud"></div><p class="note">글자 색 = 감성, 크기 = 빈도</p>` : `<p class="empty">감성어휘가 없습니다.</p>`;
+      if (!w.rows.length) return;
+      const ei = w.columns.indexOf("emotion"), c = echarts.init($("#s-cloud", body)); charts.add(c);
+      const o = C.wordcloud(w.rows.map((x) => ({ name: x[0], value: x[1], emotion: x[ei] })), { maxSize: 70 });
+      o.series[0].textStyle.color = (p) => EMO_COLOR[p.data.emotion] || "#675386";
+      c.setOption(o);
+    } else {
+      const ei = w.columns.indexOf("emotion");
+      body.innerHTML = `<div class="seg" id="e-tabs">${["전체", ...EMO].map((k, i) => `<button data-e="${k}" class="${i ? "" : "on"}">${k}</button>`).join("")}</div><div id="e-view"></div>`;
+      const show = (e) => ($("#e-view", body).innerHTML = plainTable({ columns: ["감성어휘", "빈도(건)", "감성", "긍정/부정", "감성강도(0~3)", "판정 확신도", "비율(%)"],
+        rows: w.rows.filter((x) => e === "전체" || x[ei] === e) }));
+      $$("#e-tabs button", body).forEach((b) => (b.onclick = () => { $$("#e-tabs button", body).forEach((x) => x.classList.toggle("on", x === b)); show(b.dataset.e); }));
+      show("전체");
+    }
+  };
+  $$("#s-tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$("#s-tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+  $("#apply", left).onclick = () => withBusy($("#apply", left), async () => {
+    const n = +($("#est", left).dataset.n || 0);
+    if (n && !confirm(`단어 ${n.toLocaleString()}개를 TypeSafe(Jev) API로 보내 감성을 판정합니다.\n예상 비용 약 $${$("#est", left).dataset.usd} (선불 크레딧 차감)\n\n진행할까요?`)) return;
+    job = await runJob(`/api/datasets/${ctx.ds}/versions/${ctx.v}/senti/word`, { top: +$("#w-top", left).value }, $("#s-status", left));
+    $("#s-dl", right).disabled = false;
+    est();
+    draw();
+  });
+  $("#s-dl", right).onclick = () => job && downloadUrl(`/api/jobs/${job.id}/download`);
+};

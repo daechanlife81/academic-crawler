@@ -205,3 +205,34 @@ def test_topic_and_qap_jobs(client, tmp_path):
     reg = wait(client, client.post("/api/qap/reg", files=files, data={"permutations": "200"}).json()["job_id"])
     assert reg["result"]["qap_coef"]["rows"][1][0] == "m2"
     assert client.post("/api/qap/corr", files=files[:1]).status_code == 400
+
+
+def test_senti_routes_bayes(client, tmp_path):
+    import random
+    import sys
+    sys.path.insert(0, "tests")
+    from test_senti import labels
+    random.seed(5)
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    assert set(client.get("/api/senti/status").json()) == {"jev", "electra"}
+    assert client.get(f"/api/datasets/{ds}/versions/1/senti/estimate?kind=doc").json()["requests"] == 2
+    assert client.get(f"/api/datasets/{ds}/versions/1/senti/template").content.startswith(b"PK")
+    lab = labels().rename(columns={"text": "원문", "label": "감성"})
+    lab.to_excel(tmp_path / "lab.xlsx", index=False)
+    job = wait(client, client.post(f"/api/datasets/{ds}/versions/1/senti/doc", data={"method": "bayes"},
+                                   files={"file": ("lab.xlsx", (tmp_path / "lab.xlsx").read_bytes())}).json()["job_id"])
+    assert job["state"] == "done", job
+    assert {"senti_summary", "senti_docs", "senti_metrics"} <= set(job["result"])
+    assert client.post(f"/api/datasets/{ds}/versions/1/senti/doc", data={"method": "bayes"}).status_code == 400
+
+
+def test_custom_files(client, tmp_path):
+    from academic_crawler.local.pipeline import CUSTOM_TYPES
+    for kind in CUSTOM_TYPES:
+        r = client.get(f"/api/custom/example/{kind}")
+        assert r.status_code == 200 and r.content.startswith(b"PK"), kind
+        t = client.post("/api/tablefile", files={"file": (f"{kind}.xlsx", r.content)}).json()
+        assert len(t["columns"]) >= 2 and t["rows"], kind
+    assert client.get("/api/custom/example/nope").status_code == 404

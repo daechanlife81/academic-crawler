@@ -8,6 +8,7 @@ import * as analyze from "./console.js";
 import * as textom from "./textom.js";
 import * as edit from "./edit.js";
 import * as dict from "./dict.js";
+import * as custom from "./custom.js";
 
 const ROUTES = {
   collect: { title: "데이터 수집", page: collect },
@@ -16,6 +17,7 @@ const ROUTES = {
   cleans: { title: "정제리스트", page: cleans },
   edit: { title: "키워드 정제", page: edit, menu: "cleans" },
   dict: { title: "사용자사전", page: dict },
+  custom: { title: "커스터마이징", page: custom },
   analyze: { title: "데이터 분석 콘솔", page: analyze },
   textom: { title: "TEXTOM 계정", page: textom },
 };

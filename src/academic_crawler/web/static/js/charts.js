@@ -71,7 +71,7 @@ export function network(g, s = {}) {
     series: [{
       type: "graph", layout: s.layout || "force", circular: { rotateLabel: true }, roam: true, draggable: true, zoom: s.layout === "circular" ? 1 : 0.8,
       top: 40, bottom: 30, left: 50, right: 50,
-      force: { repulsion: s.repulsion ?? 300, edgeLength: [60, 180], gravity: 0.1 },
+      force: { repulsion: s.repulsion ?? (g.nodes.length < 15 ? 900 : 300), edgeLength: g.nodes.length < 15 ? [120, 260] : [60, 180], gravity: 0.1 },
       categories: groups.map((gname, i) => ({ name: String(gname), itemStyle: { color: colors[i % colors.length] } })),
       label: { show: true, position: "right", fontFamily: FONT, fontWeight: 700, fontSize: s.fontSize ?? 12, textBorderColor: "#fff", textBorderWidth: 3 },
       data: g.nodes.map((n) => ({ name: n.name, value: n.value, category: groups.indexOf(n.group ?? 0),
@@ -183,4 +183,90 @@ export function topicPerf(rows, s = {}) {
     series: [{ name: "Perplexity (낮을수록 좋음)", type: "line", data: rows.map((r) => r.perplexity), itemStyle: { color: colors[0] }, lineStyle: { width: 2.5 } },
       { name: "Coherence (높을수록 좋음)", type: "line", yAxisIndex: 1, data: rows.map((r) => r.coherence), itemStyle: { color: colors[1] }, lineStyle: { width: 2.5 } }],
   };
+}
+
+export function pie(data, s = {}) {
+  const colors = pal(s);
+  return {
+    tooltip: { trigger: "item", formatter: (p) => `${p.name}: ${label(p.value)} (${p.percent}%)` },
+    legend: { type: "scroll", bottom: 0, textStyle: { fontFamily: FONT } },
+    series: [{ type: "pie", radius: s.donut === false ? ["0%", "68%"] : ["35%", "68%"], center: ["50%", "46%"], itemStyle: { borderColor: "#fff", borderWidth: 2 },
+      label: { show: s.labels ?? true, formatter: "{b}\n{d}%", fontFamily: FONT }, data: data.map((d, i) => ({ ...d, itemStyle: { color: d.color || colors[i % colors.length] } })) }],
+  };
+}
+
+export function treemap(data, s = {}) {
+  const colors = pal(s);
+  return {
+    tooltip: { formatter: (p) => `${p.name}: ${label(p.value)}` },
+    series: [{ type: "treemap", roam: false, nodeClick: false, breadcrumb: { show: false }, width: "100%", height: "100%",
+      label: { show: true, formatter: "{b}", fontFamily: FONT, fontWeight: 700, fontSize: s.fontSize ?? 13 },
+      itemStyle: { borderColor: "#fff", borderWidth: 2, gapWidth: 2 },
+      data: data.map((d, i) => ({ ...d, itemStyle: { color: colors[i % colors.length] } })) }],
+  };
+}
+
+// 1-way 워드트리: n-gram [{name:"a b c", value}] 중 root 로 시작하는 것을 뒤 단어로 가지치기
+export function wordTree(data, root, s = {}) {
+  const top = { name: root, value: 0, children: [] };
+  data.forEach(({ name, value }) => {
+    const parts = name.split(" ");
+    if (parts[0] !== root) return;
+    top.value += value;
+    let node = top;
+    parts.slice(1).forEach((w) => {
+      let c = node.children.find((x) => x.name === w);
+      if (!c) { c = { name: w, value: 0, children: [] }; node.children.push(c); }
+      c.value += value;
+      node = c;
+    });
+  });
+  const prune = (n, depth) => { n.children = n.children.sort((a, b) => b.value - a.value).slice(0, s.branches ?? 8); n.children.forEach((c) => prune(c, depth + 1)); if (!n.children.length) delete n.children; };
+  prune(top, 0);
+  const colors = pal(s);
+  return {
+    tooltip: { formatter: (p) => `${p.name}: ${label(p.value)}` },
+    series: [{ type: "tree", data: [top], orient: "LR", left: 80, right: 140, top: 20, bottom: 20, initialTreeDepth: -1, symbolSize: (v) => 6 + Math.sqrt(v || 1),
+      itemStyle: { color: colors[0], borderColor: colors[0] }, lineStyle: { color: "#b9b2c9", width: 1.5, curveness: 0.5 },
+      label: { position: "left", fontFamily: FONT, fontWeight: 700, fontSize: s.fontSize ?? 13 }, leaves: { label: { position: "right" } }, expandAndCollapse: true }],
+  };
+}
+
+// 커스터마이징 10종: 표 {columns, rows} → 옵션 (웹 커스터마이징 화면과 CLI viz 가 같이 쓴다)
+export const CUSTOM_TYPES = { wordcloud: "워드클라우드", bar: "바차트", ego: "에고네트워크", pie: "파이차트", line: "라인차트",
+  ngramnet: "N-gram 네트워크", wordtree: "1-way 워드트리", treemap: "트리맵", matrix: "매트릭스", network: "네트워크" };
+
+function pairs(t, n) {
+  return t.rows.map((r) => ({ name: String(r[0]), value: +r[1] || 0 })).filter((d) => d.name && d.name !== "undefined").sort((a, b) => b.value - a.value).slice(0, n ?? 100);
+}
+function isSquare(t) { const head = t.columns.slice(1).map(String); return t.rows.length && head.length === t.rows.length && t.rows.every((r, i) => String(r[0]) === head[i]); }
+function tableGraph(t) {
+  if (isSquare(t)) return matrixGraph(t);
+  const links = t.rows.map((r) => ({ source: String(r[0]), target: String(r[1]), value: +r[2] || 1 })).filter((l) => l.source !== l.target);
+  const w = {};
+  links.forEach((l) => { w[l.source] = (w[l.source] || 0) + l.value; w[l.target] = (w[l.target] || 0) + l.value; });
+  return { nodes: Object.entries(w).map(([name, value]) => ({ name, value })), links };
+}
+
+export function custom(type, t, s = {}) {
+  let o;
+  if (type === "wordcloud") o = wordcloud(pairs(t, s.count), s);
+  else if (type === "bar") o = bar(pairs(t, s.count ?? 30), s);
+  else if (type === "pie") o = pie(pairs(t, s.count ?? 10), s);
+  else if (type === "treemap") o = treemap(pairs(t, s.count ?? 50), s);
+  else if (type === "line") o = line(t, s);
+  else if (type === "ngramnet") o = network(ngramGraph(pairs(t, s.count ?? 50)), s);
+  else if (type === "wordtree") { const d = pairs(t, 100000); o = wordTree(d, s.root || d[0]?.name.split(" ")[0] || "", s); }
+  else if (type === "matrix") o = heatmap(t, s);
+  else if (type === "network") o = network(tableGraph(t), s);
+  else if (type === "ego") {
+    const g = tableGraph(t), ego = s.ego || g.nodes.sort((a, b) => b.value - a.value)[0]?.name;
+    const keep = new Set([ego, ...g.links.filter((l) => l.source === ego || l.target === ego).map((l) => (l.source === ego ? l.target : l.source))]);
+    o = network({ nodes: g.nodes.filter((n) => keep.has(n.name)).map((n) => ({ ...n, group: n.name === ego ? "에고" : "알터" })),
+      links: g.links.filter((l) => keep.has(l.source) && keep.has(l.target)) }, s);
+  } else throw new Error(`알 수 없는 시각화: ${type}`);
+  if (s.title) o.title = { text: s.title, left: "center", top: 4, textStyle: { fontFamily: FONT, fontSize: 18, fontWeight: 800 } };
+  if (s.title && o.legend) o.legend = { ...o.legend, top: o.legend.bottom === 0 ? undefined : 34 };
+  if (s.background) o.backgroundColor = s.background;
+  return o;
 }
