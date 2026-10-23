@@ -119,6 +119,13 @@ export async function render(main, params) {
         <tbody><tr><td colspan="5">조회할 데이터를 선택해주세요.</td></tr></tbody></table></section>`;
       return;
     }
+    // 보유데이터는 카드 없이 표 하나에 행만 늘린다 (TEXTOM 수집리스트 보유데이터 탭)
+    const eyeOf = (m, src) => `<button class="btn line lavender sm" data-preview="${m.id}" data-src="${esc(src)}"><i class="fas fa-eye"></i> 미리보기</button>`;
+    if (picked.every((m) => m.origin === "upload")) {
+      box.innerHTML = `<section class="pd20"><table class="tbl01"><thead><tr><th>데이터명</th><th>수집날짜</th><th>용량</th><th>원문</th></tr></thead>
+        <tbody>${picked.map((m) => `<tr><td class="l">${esc(m.name)}</td><td>${esc(m.created.slice(0, 10))}</td><td>${fmtSize(m.size)}</td><td>${eyeOf(m, "")}</td></tr>`).join("")}</tbody></table></section>`;
+      return;
+    }
     const sections = await Promise.all(picked.map(async (m) => {
       const chans = await api(`/api/datasets/${m.id}/channels`);
       const eye = (src) => `<button class="btn line lavender sm" data-preview="${m.id}" data-src="${esc(src)}"><i class="fas fa-eye"></i> 미리보기</button>`;
@@ -175,12 +182,7 @@ export async function render(main, params) {
     if (!chks.size) return ui.alert("데이터가 선택되지 않았습니다.");
     if ([...chks].some((id) => id.startsWith("job_"))) return ui.alert("수집이 완료되지 않은 데이터가 있습니다. 수집 완료 후 시도해주세요.");
     if (!(await ui.confirm("선택한 데이터를 전처리하시겠습니까?"))) return;
-    const ids = [...chks];
-    if (ids.length === 1) return go("refine", { ds: ids[0] });
-    // ponytail: 여러 개는 지금 통합 데이터로 합쳐 넘긴다. 3단계에서 전처리 화면의 '데이터 통합하기'로 옮긴다.
-    const names = ids.map((id) => all.find((m) => m.id === id).name);
-    const meta = await api("/api/datasets/merge", { json: { ids, name: names.join("│") } }).catch((err) => ui.alert(err.message));
-    if (meta?.id) go("refine", { ds: meta.id });
+    go("refine", { ds: [...chks].join(",") });  // 여러 개는 전처리 화면의 '데이터 통합하기'로 합친다
   };
   await load();
   const first = all.find((m) => m.id === params.ds);

@@ -52,7 +52,9 @@ def test_upload_import_then_refine_and_analyze(client, tmp_path):
     assert t["matrix"]["columns"][0] == "word"
     assert client.get(f"/api/datasets/{meta['id']}/versions/2/download?kinds=freq").content.startswith(b"PK")
     refined = pd.read_excel(__import__("io").BytesIO(client.get(f"/api/datasets/{meta['id']}/versions/2/refined").content))
-    assert list(refined.columns)[-1] == "정제데이터" and len(refined) == 2
+    # TEXTOM 정제데이터 xlsx 열 + 문서 날짜
+    assert list(refined.columns) == ["번호", "제목", "본문", "채널", "세부채널", "시작 날짜", "종료 날짜", "url", "정제데이터", "날짜"]
+    assert refined["채널"].tolist() == ["naver", "daum"] and refined["세부채널"].tolist() == ["news", "blog"] and len(refined) == 2
     docs = client.get(f"/api/datasets/{meta['id']}/docs?q=농장").json()
     assert docs["total"] == 1
 
@@ -127,12 +129,18 @@ def test_dictionary_refine_edit_upload_merge(client, tmp_path):
     client.post("/api/dict/과일/words", json={"words": [["농장", "과수원"], ["체험", ""]]})
     assert client.get("/api/dict").json() == [{"name": "과일", "count": 2, "used": 2}]
 
-    job = wait(client, client.post(f"/api/datasets/{ds}/refine", json={
-        "dictionaries": ["과일"], "spam": True, "spam_exclude": "가격"}).json()["job_id"])
+    opts = {"dictionary": "과일", "spam": True, "spam_rules": [{"word": "가격", "type": "exclude"}]}
+    job = wait(client, client.post("/api/refine", json={"ids": [ds], "options": opts}).json()["jobs"][0])
     assert job["state"] == "done", job
     v = job["result"]["version"]
     docs = client.get(f"/api/datasets/{ds}/docs?v={v}").json()["rows"]
-    assert [d["tokens"] for d in docs] == ["사과 과수원 사과 과수원"]  # 제목+본문. 가격 문서는 스팸 제외, 체험은 제거
+    # 제목+본문. 가격 문서는 스팸 제외(빈 행으로 남음), 체험은 사전에서 제거
+    assert [d["tokens"] for d in docs] == ["", "사과 과수원 사과 과수원"]
+    meta = client.get(f"/api/datasets/{ds}").json()["versions"][-1]
+    assert (meta["count"], meta["docs"], meta["analyzer"]) == (2, 1, "kiwi") and meta["pos_counts"]["noun"] == 2
+    assert client.get(f"/api/datasets/{ds}/versions/{v}/dict").json()["words"] == [["농장", "과수원"], ["체험", ""]]
+    bad = {"dedup": False, "spam": True, "spam_columns": ["title"], "columns": ["content"], "spam_rules": [{"word": "x"}]}
+    assert client.post("/api/refine", json={"ids": [ds], "options": bad}).json()["detail"].startswith("스팸 필터링 컬럼선택이")
 
     new = client.post(f"/api/datasets/{ds}/versions/{v}/edit", json={"changes": [["사과 과수원", "사과과수원"]]}).json()
     assert new["v"] == v + 1 and new["changes"][0]["count"] == 2
@@ -268,15 +276,16 @@ def test_collect_validation_and_multi_keyword_dataset(client, monkeypatch):
         return [{"source": "naver:news", "title": f"{k} 기사", "content": "x", "url": f"u{k}", "date": "2026-02-01", "keyword": k}
                 for k in keywords]
     monkeypatch.setattr(lc, "collect", fake)
-    job = wait(client, client.post("/api/collect", json={**body, "keywords": ["사과", "배"], "unit": "M"}).json()["job_id"])
-    meta = client.get(f"/api/datasets/{job['result']['dataset']}").json()
-    assert meta["name"] == "사과│배" and seen == {"keywords": ["사과", "배"], "unit": "M", "limit": None}
-    assert meta["info"]["unit"] == "M" and meta["info"]["keywords"] == ["사과", "배"]
-    docs = client.get(f"/api/datasets/{meta['id']}/docs?src=naver:news").json()
-    assert [d["keyword"] for d in docs["rows"]] == ["사과", "배"]
-    chans = client.get(f"/api/datasets/{meta['id']}/channels").json()
-    assert chans[0]["source"] == "naver:news" and chans[0]["count"] == 2 and chans[0]["size"] > 0
-    assert client.get("/api/jobs?kind=collect").json()[0]["title"] == "사과│배"
+    # TEXTOM 단어추가: 같은 조건으로 단어마다 수집리스트를 따로 만든다
+    jobs = [wait(client, j) for j in client.post("/api/collect", json={**body, "keywords": ["사과", "배"], "unit": "M"}).json()["jobs"]]
+    metas = [client.get(f"/api/datasets/{j['result']['dataset']}").json() for j in jobs]
+    assert [m["name"] for m in metas] == ["사과", "배"] and seen["unit"] == "M" and seen["limit"] is None
+    assert metas[0]["info"]["unit"] == "M" and metas[0]["info"]["keywords"] == ["사과"]
+    docs = client.get(f"/api/datasets/{metas[1]['id']}/docs?src=naver:news").json()
+    assert [d["keyword"] for d in docs["rows"]] == ["배"]
+    chans = client.get(f"/api/datasets/{metas[0]['id']}/channels").json()
+    assert chans[0]["source"] == "naver:news" and chans[0]["count"] == 1 and chans[0]["size"] > 0
+    assert {j["title"] for j in client.get("/api/jobs?kind=collect").json()} == {"사과", "배"}
 
 
 def test_academic_collect_and_sources(client, monkeypatch):
@@ -284,7 +293,7 @@ def test_academic_collect_and_sources(client, monkeypatch):
     monkeypatch.setattr(academic, "collect", lambda kws, s, e: [
         {"source": "kci:article", "title": "논문", "content": "국문 초록", "abstract_en": "English", "url": "k1",
          "date": "2024-06-01", "keyword": kws[0]}])
-    job = wait(client, client.post("/api/collect/academic", json={"keywords": ["웰빙"], "start_year": 2020, "end_year": 2026}).json()["job_id"])
+    job = wait(client, client.post("/api/collect/academic", json={"keywords": ["웰빙"], "start_year": 2020, "end_year": 2026}).json()["jobs"][0])
     meta = client.get(f"/api/datasets/{job['result']['dataset']}").json()
     assert meta["origin"] == "academic" and client.get(f"/api/datasets/{meta['id']}/docs").json()["rows"][0]["abstract_en"] == "English"
     rows = {r["id"]: r for r in client.get("/api/sources").json()}
@@ -308,3 +317,21 @@ def test_counts_and_positional_upload(client, monkeypatch, tmp_path):
     up = client.post("/api/upload", files={"file": ("lines.txt", "첫 문서\n\n둘째 문서\n".encode())}).json()
     meta = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "lines"}).json()
     assert meta["count"] == 2
+
+
+def test_refine_merge_names_and_groups(client, tmp_path):
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    ids = []
+    for name in ("사과", "배"):
+        up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+        ids.append(client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": name, "content_col": "본문"}).json()["id"])
+    job = wait(client, client.post("/api/refine", json={"ids": ids, "merge": True, "options": {"dedup": False}}).json()["jobs"][0])
+    merged = client.get(f"/api/datasets/{job['result']['dataset']}").json()
+    assert merged["name"] == "사과 외 1개의 데이터" and merged["count"] == 4  # TEXTOM 통합 이름
+    jobs = client.post("/api/refine", json={"ids": ids, "merge": False, "options": {}}).json()["jobs"]
+    assert len(jobs) == 2 and all(wait(client, j)["state"] == "done" for j in jobs)
+    vers = client.get(f"/api/datasets/{ids[0]}").json()["versions"]
+    assert [(v["v"], v["root"]) for v in vers] == [(1, 1), (2, 2)]  # TEXTOM 정제데이터 v1, 새 전처리 v2 는 각자 그룹
+    edited = client.post(f"/api/datasets/{ids[0]}/versions/2/edit", json={"changes": [["사과", "능금"]]}).json()
+    assert edited["root"] == 2
+    assert client.patch(f"/api/datasets/{ids[0]}/versions/2", json={"name": "새 이름", "memo": " 메모 "}).json()["memo"] == "메모"

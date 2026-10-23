@@ -6,14 +6,26 @@ from collections import Counter
 import pandas as pd
 
 
-def apply_edits(token_docs: list[dict], changes: list[tuple[str, str]]) -> tuple[list[dict], list[dict]]:
+def _has(toks: list[str], word: str) -> bool:
+    seq = word.split()
+    return any(toks[i:i + len(seq)] == seq for i in range(len(toks) - len(seq) + 1))
+
+
+def apply_edits(token_docs: list[dict], changes: list[tuple[str, str]],
+                drop: list[str] = ()) -> tuple[list[dict], list[dict]]:
     """changes = [(정제 전, 정제 후)]. 정제 후가 비면 제거. 정제 전에 띄어쓰기가 있으면 이어진 단어들을 한 단어로 묶는다.
-    대소문자 구분·정확한 일치. (새 docs, [{before, after, count}]) 를 돌려준다."""
+    drop = 이 단어를 포함한 문서를 데이터에서 제거한다 (번호를 지키려고 행은 비운다).
+    대소문자 구분·정확한 일치. (새 docs, [{before, after, count, drop?}]) 를 돌려준다."""
     single = {b: a for b, a in changes if " " not in b}
     seqs = sorted(((b.split(), a) for b, a in changes if " " in b), key=lambda x: -len(x[0]))
-    counts = Counter()
+    counts, dropped = Counter(), Counter()
     out = []
     for doc in token_docs:
+        hit = [w for w in drop if _has(doc["tokens"], w)]
+        if hit:
+            dropped.update(hit)
+            out.append({**doc, "tokens": []})
+            continue
         toks, new, i = doc["tokens"], [], 0
         while i < len(toks):
             for seq, after in seqs:
@@ -33,7 +45,8 @@ def apply_edits(token_docs: list[dict], changes: list[tuple[str, str]]) -> tuple
                     new.append(t)
                 i += 1
         out.append({**doc, "tokens": new})
-    return out, [{"before": b, "after": a, "count": counts[b]} for b, a in changes]
+    return out, ([{"before": b, "after": a, "count": counts[b]} for b, a in changes]
+                 + [{"before": w, "after": "", "count": dropped[w], "drop": True} for w in drop])
 
 
 def suggest(token_docs: list[dict], n: int = 2, top: int = 100, min_count: int = 3) -> pd.DataFrame:

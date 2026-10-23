@@ -83,6 +83,25 @@ def remove(name: str, befores: list[str]) -> None:
     save(name, [r for r in load(name) if r["before"] not in drop])
 
 
+def move(name: str, befores: list[str], to: str) -> int:
+    """고른 단어를 다른 그룹으로 옮긴다 (옮겨 간 그룹에서는 최근 등록으로 덮는다)."""
+    pick = set(befores)
+    rows = load(name)
+    target = load(to)
+    moving = [r for r in rows if r["before"] in pick]
+    save(to, [r for r in target if r["before"] not in pick] + moving)
+    save(name, [r for r in rows if r["before"] not in pick])
+    return len(moving)
+
+
+def rename(name: str, new: str) -> None:
+    rows = load(name)
+    if _path(new).exists():
+        raise ValueError(f"이미 있는 그룹입니다: {new}")
+    save(new, rows)
+    _path(name).unlink()
+
+
 def set_use(name: str, befores: list[str], use: bool) -> None:
     pick = set(befores)
     save(name, [{**r, "use": use} if r["before"] in pick else r for r in load(name)])

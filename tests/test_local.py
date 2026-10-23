@@ -18,9 +18,18 @@ def test_clean_text_strips_html_and_entities():
 
 def test_refine_dedups_and_tokenizes_nouns():
     out = refine(DOCS)
-    assert len(out) == 2
+    assert len(out) == 3 and out[2]["tokens"] == [] and out[2]["text"] == ""  # 중복은 번호를 지키려고 빈 행으로 둔다
     assert "사과" in out[0]["tokens"]
     assert all(t not in ("를", "가") for d in out for t in d["tokens"])
+
+
+def test_refine_textom_criteria_and_pos_counts():
+    stats = {}
+    out = refine([{"title": "날씨가 좋다", "content": "추운 겨울에 노래를 듣고 걸었다. 그것은 세 번째 일이다."}],
+                 pos=("noun", "verb", "adjective"), stats=stats)
+    # 동사·형용사는 어간만, 불규칙 활용(춥·듣·걷)도 포함, 의존명사(번)·대명사(그것)·한 글자(일)도 명사로 센다
+    assert out[0]["tokens"] == ["날씨", "좋", "춥", "겨울", "노래", "듣", "걷", "그것", "번", "일"]
+    assert stats["pos_counts"] == {"noun": 6, "adjective": 2, "verb": 2, "foreign": 0, "number": 0, "etc": 0}
 
 
 def test_refine_applies_stopwords_and_synonyms():
