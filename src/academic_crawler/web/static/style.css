@@ -402,3 +402,15 @@ td.nowrap { white-space: nowrap; }
 #n-view { margin-top: 6px; }
 #n-view .matrix-wrap + .matrix-wrap { margin-top: 14px; }
 .inline-sel { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13.5px; }
+
+/* ── 5단계: 토픽·QAP ── */
+.td.slider { display: flex; align-items: center; gap: 10px; }
+.td.slider input[type="number"] { width: 90px; }
+.td.slider input[type="range"] { flex: 1; accent-color: var(--violet); }
+.topic-table td { white-space: nowrap; }
+.topic-table small { color: var(--ink-3); }
+.ldavis { display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; }
+.ldavis h4 { font-size: 14px; margin: 6px 0; }
+#t-body, #q-body { margin: 0 24px; }
+#t-body .matrix-wrap + .matrix-wrap { margin-top: 14px; }
+@media (max-width: 900px) { .ldavis { grid-template-columns: 1fr; } #t-body, #q-body { margin: 0 12px; } }

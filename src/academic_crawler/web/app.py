@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -30,6 +30,7 @@ load_dotenv()
 OUT = Path(os.environ.get("ACRAWL_WEB_OUT", "out/web"))
 STATIC = Path(__file__).parent / "static"
 ROW_LIMIT = 500
+LONG_TABLES = {"documents", "topic_docs", "senti_docs"}  # 화면에는 앞 ROW_LIMIT 행만 (전체는 xlsx)
 
 app = FastAPI(title="acrawl")
 executor = ThreadPoolExecutor(max_workers=2)
@@ -85,8 +86,8 @@ def _run_job(job_id: str, fn, args):
         if all(isinstance(v, pd.DataFrame) for v in result.values()):  # 표 묶음 → xlsx 로도 저장
             out = OUT / job_id / "results.xlsx"
             write_tables(result, out)
-            job.update(file=str(out),
-                       result={k: table_json(v, limit=len(v) if k == "matrix" else ROW_LIMIT) for k, v in result.items()})
+            job.update(file=str(out), result={k: table_json(v, limit=ROW_LIMIT if k in LONG_TABLES else len(v))
+                                              for k, v in result.items()})
         else:
             job.update(result=result)
         job.update(state="done", message="완료")
@@ -505,6 +506,71 @@ def version_network_download(ds_id: str, v: int, q: NetworkQuery = Depends()):
     out = OUT / "downloads" / f"{ds_id}_v{v}_network_{tag}.xlsx"
     write_tables(_network(ds_id, v, q), out)
     return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_네트워크_{tag}.xlsx")
+
+
+# ── 토픽 분석 · QAP ─────────────────────────────────────────────────────
+
+class TopicReq(BaseModel):
+    mode: str = Field("lda", pattern="^(lda|perf)$")
+    k: int = Field(10, ge=2, le=100)
+    alpha: float = Field(0.5, gt=0, le=10)
+    beta: float = Field(0.01, gt=0, le=10)
+    iterations: int = Field(50, ge=5, le=1000)
+    n_words: int = Field(30, ge=3, le=100)
+    random: bool = False
+    k_min: int = Field(2, ge=2, le=50)
+    k_max: int = Field(10, ge=2, le=50)
+
+
+def _topic_job(progress, ds_id: str, v: int, req: TopicReq):
+    from ..local import topic
+    docs = store().tokens(ds_id, v)
+    if req.mode == "perf":
+        return topic.performance(docs, req.k_min, req.k_max, req.alpha, req.beta, req.iterations, 10, req.random, progress)
+    progress(f"LDA 토픽모델링 중 (토픽 {req.k}개, {len(docs)}건)")
+    return topic.lda(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random)
+
+
+@app.post("/api/datasets/{ds_id}/versions/{v}/topic")
+def version_topic(ds_id: str, v: int, req: TopicReq):
+    store().version(ds_id, v)
+    name = store().get(ds_id)["name"].strip('"')
+    return submit(f"{name}_v{v}_{'최적토픽' if req.mode == 'perf' else 'LDA'}", _topic_job, ds_id, v, req)
+
+
+def _qap_job(progress, mode: str, paths: list[tuple[str, Path]], kind: str, permutations: int):
+    from ..local import qap
+    progress("매트릭스 읽는 중")
+    mats = {}
+    for name, path in paths:
+        key = name if name not in mats else f"{name}_{len(mats) + 1}"
+        mats[key] = qap.read_matrix(path)
+    progress(f"순열 {permutations}회 계산 중")
+    if mode == "corr":
+        return qap.qap_corr(mats, kind, permutations)
+    return qap.qap_reg(next(iter(mats)), mats, permutations)
+
+
+@app.post("/api/qap/{mode}")
+async def qap_run(mode: str, files: list[UploadFile] = File(...), kind: str = Form("pearson"),
+                  permutations: int = Form(3000)):
+    """QAP 상관(corr) · 회귀(reg). 회귀는 첫 파일이 종속 매트릭스."""
+    if mode not in ("corr", "reg"):
+        raise HTTPException(404, "corr 또는 reg")
+    if not 2 <= len(files) <= 5:
+        raise ValueError("1-Mode 매트릭스 파일을 2개~5개 올려 주세요.")
+    if not 100 <= permutations <= 20000:
+        raise ValueError("Permutation 은 100 ~ 20000 사이로 주세요.")
+    paths = []
+    for f in files:
+        ext = Path(f.filename or "").suffix.lower()
+        if ext not in (".xlsx", ".xls", ".csv"):
+            raise ValueError("xlsx, xls, csv 파일만 올릴 수 있습니다.")
+        path = OUT / "uploads" / f"qap_{uuid.uuid4().hex[:12]}{ext}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(await f.read())
+        paths.append((Path(f.filename).stem, path))
+    return submit(f"QAP_{'상관' if mode == 'corr' else '회귀'}", _qap_job, mode, paths, kind, permutations)
 
 
 @app.post("/api/wordfile")

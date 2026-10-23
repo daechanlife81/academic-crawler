@@ -43,7 +43,7 @@ export function bubble(data, s = {}) {
 export function bar(data, s = {}) {
   const colors = pal(s), horizontal = s.horizontal ?? true, rows = horizontal ? data.slice().reverse() : data;
   const cat = { type: "category", data: rows.map((d) => d.name), axisLabel: { fontFamily: FONT, interval: 0, fontSize: s.fontSize ?? 12, rotate: horizontal ? 0 : 40 }, axisTick: { show: false } };
-  const val = { type: "value", splitLine: { lineStyle: { color: "#eee" } }, axisLabel: { fontFamily: FONT } };
+  const val = { type: "value", splitLine: { lineStyle: { color: "#eee" } }, axisLabel: { fontFamily: FONT, show: s.valueAxis !== false } };
   return {
     grid: { left: 10, right: 50, top: 16, bottom: 10, containLabel: true },
     tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
@@ -155,5 +155,32 @@ export function sankey(links, s = {}) {
     series: [{ type: "sankey", left: 30, right: 90, top: 20, bottom: 20, nodeGap: 14, emphasis: { focus: "adjacency" },
       data: names.map((n, i) => ({ name: n, itemStyle: { color: colors[i % colors.length] } })),
       links, lineStyle: { color: "gradient", curveness: 0.5, opacity: 0.4 }, label: { fontFamily: FONT, fontWeight: 700 } }],
+  };
+}
+
+// 토픽 지도: [{topic, x, y, share, top_words}] → 거품 산점도 (LDAVis 의 Intertopic Distance Map 자리)
+export function topicMap(rows, s = {}) {
+  const colors = pal(s), max = Math.max(...rows.map((r) => r.share), 1);
+  return {
+    tooltip: { formatter: (p) => `토픽 ${p.data.topic} (${p.data.share}%)<br>${p.data.top_words}` },
+    grid: { left: 30, right: 30, top: 30, bottom: 30 },
+    xAxis: { type: "value", name: "PC1", splitLine: { lineStyle: { type: "dashed", color: "#e5e5e5" } }, axisLabel: { show: false } },
+    yAxis: { type: "value", name: "PC2", splitLine: { lineStyle: { type: "dashed", color: "#e5e5e5" } }, axisLabel: { show: false } },
+    series: [{ type: "scatter", data: rows.map((r, i) => ({ value: [r.x, r.y], ...r, symbolSize: 24 + 70 * Math.sqrt(r.share / max),
+      itemStyle: { color: colors[i % colors.length], opacity: 0.75, borderColor: "#fff", borderWidth: 1 } })),
+      label: { show: true, formatter: (p) => String(p.data.topic), color: "#fff", fontWeight: 800, fontFamily: FONT } }],
+  };
+}
+
+// 토픽 성능: [{topics, perplexity, coherence}] → 이중 축 선 그래프
+export function topicPerf(rows, s = {}) {
+  const colors = pal(s);
+  return {
+    tooltip: { trigger: "axis" }, legend: { top: 4, data: ["Perplexity (낮을수록 좋음)", "Coherence (높을수록 좋음)"], textStyle: { fontFamily: FONT } },
+    grid: { left: 10, right: 10, top: 44, bottom: 30, containLabel: true },
+    xAxis: { type: "category", name: "토픽 수", data: rows.map((r) => r.topics) },
+    yAxis: [{ type: "value", name: "Perplexity", scale: true }, { type: "value", name: "Coherence", scale: true, splitLine: { show: false } }],
+    series: [{ name: "Perplexity (낮을수록 좋음)", type: "line", data: rows.map((r) => r.perplexity), itemStyle: { color: colors[0] }, lineStyle: { width: 2.5 } },
+      { name: "Coherence (높을수록 좋음)", type: "line", yAxisIndex: 1, data: rows.map((r) => r.coherence), itemStyle: { color: colors[1] }, lineStyle: { width: 2.5 } }],
   };
 }
