@@ -14,6 +14,8 @@ ALL_KINDS = KINDS + EXTRA_KINDS
 
 # TEXTOM '정제 데이터 다운로드' xlsx 컬럼
 TEXTOM_COLUMNS = {"title": "제목", "content": "본문", "url": "url", "date": "시작 날짜"}
+# 빅카인즈(bigkinds.or.kr) 뉴스 검색 결과 엑셀에 늘 있는 컬럼 (뉴스 식별자·언론사는 TEXTOM 파일에 없다)
+BIGKINDS = {"뉴스 식별자", "일자", "언론사", "제목", "본문"}
 
 
 def _read_df(path: Path, nrows: int | None = None) -> pd.DataFrame:
@@ -25,8 +27,17 @@ def _read_df(path: Path, nrows: int | None = None) -> pd.DataFrame:
         return pd.read_csv(path, encoding="cp949", nrows=nrows)
 
 
+def _dates(col: pd.Series) -> pd.Series:
+    """날짜 컬럼 → 'YYYY-MM-DD' (못 읽으면 ''). 8자리 숫자(20240315, 20240315.0, '20240315')는 YYYYMMDD 로 읽는다
+    (pd.to_datetime 은 정수 20240315 를 1970-01-01 로 바꾼다)."""
+    text = col.astype(str).str.strip().str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+    ymd = text.str.fullmatch(r"\d{8}")
+    iso = lambda s, **kw: pd.to_datetime(s, errors="coerce", **kw).dt.strftime("%Y-%m-%d")  # noqa: E731
+    return iso(text.where(ymd), format="%Y%m%d").fillna(iso(col.where(~ymd))).fillna("")
+
+
 def read_table(path: Path, title_col: str | None = None, content_col: str | None = None) -> list[dict]:
-    """txt/xlsx/csv → docs. 컬럼을 안 주면 TEXTOM 형식(제목/본문)이나 title/content 를 찾고,
+    """txt/xlsx/csv → docs. 컬럼을 안 주면 빅카인즈 뉴스 엑셀, TEXTOM 형식(제목/본문), title/content 순으로 찾고,
     없으면 TEXTOM 보유데이터 규칙대로 위치로 읽는다 (A 제목, B 본문, C 채널, D 날짜 · 컬럼이 하나면 A 가 본문).
     txt 는 한 줄이 문서 하나다."""
     path = Path(path)
@@ -41,7 +52,11 @@ def read_table(path: Path, title_col: str | None = None, content_col: str | None
     df = _read_df(path).fillna("")
     cols = set(df.columns)
     channel_col = date_col = None
-    if content_col is None:
+    # 빅카인즈의 언론사·키워드(기사에 붙은 단어 목록, 수집 단어가 아님)는 넣지 않는다
+    bigkinds = content_col is None and BIGKINDS <= cols
+    if bigkinds:
+        title_col, content_col, date_col = "제목", "본문", "일자"
+    elif content_col is None:
         if {"제목", "본문"} <= cols:
             title_col, content_col = "제목", "본문"
         elif "content" in cols:
@@ -56,7 +71,9 @@ def read_table(path: Path, title_col: str | None = None, content_col: str | None
     for c in (title_col, content_col):
         if c and c not in cols:
             raise ValueError(f"컬럼 '{c}' 이 없습니다. 컬럼: {', '.join(map(str, df.columns))}")
-    if {"채널", "세부채널"} <= cols:
+    if bigkinds:
+        source = "bigkinds:news"
+    elif {"채널", "세부채널"} <= cols:
         source = df["채널"].astype(str) + ":" + df["세부채널"].astype(str)
     elif channel_col:
         source = df[channel_col].astype(str).str.strip().replace("", "upload")
@@ -64,12 +81,13 @@ def read_table(path: Path, title_col: str | None = None, content_col: str | None
         source = "upload"
     # TEXTOM xlsx 의 '시작 날짜'는 수집 기간 시작일이라 문서 날짜로 쓰지 않는다
     date_col = date_col or next((c for c in ("date", "날짜", "작성일") if c in cols), None)
+    url_col = "URL" if bigkinds and "URL" in cols else "url" if "url" in cols else None
     out = pd.DataFrame({
         "source": source,
         "title": df[title_col].astype(str) if title_col else "",
         "content": df[content_col].astype(str),
-        "url": df["url"].astype(str) if "url" in cols else "",
-        "date": pd.to_datetime(df[date_col], errors="coerce").dt.strftime("%Y-%m-%d").fillna("") if date_col else "",
+        "url": df[url_col].astype(str) if url_col else "",
+        "date": _dates(df[date_col]) if date_col else "",
     })
     if "정제데이터" in cols:  # TEXTOM 정제 결과(공백으로 나눈 단어)
         out["refined"] = df["정제데이터"].astype(str)

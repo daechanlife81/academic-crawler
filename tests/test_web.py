@@ -1,7 +1,9 @@
 import time
 
+import httpx
 import pandas as pd
 import pytest
+import respx
 from fastapi.testclient import TestClient
 
 from academic_crawler.textom.client import TextomError
@@ -122,6 +124,55 @@ def test_sources_reports_key_presence_without_values(client, monkeypatch):
     monkeypatch.setenv("KCI_KEY_REQUESTED", "2026-10-24")  # 신청만 하고 발급 전
     kci = {r["id"]: r for r in client.get("/api/sources").json()}["kci:article"]
     assert not kci["has_key"] and kci["requested"] == "2026-10-24"
+
+
+def test_sources_gate_serper_channels_on_their_key(client, monkeypatch):
+    rows = {r["id"]: r for r in client.get("/api/sources").json()}
+    assert not rows["google:web"]["has_key"] and not rows["google:facebook"]["has_key"] and rows["google:news"]["has_key"]
+    assert "빅카인즈" in rows["daum:news"]["unavailable"] and "unavailable" not in rows["google:web"]
+    monkeypatch.setenv("SERPER_API_KEY", "serper-secret")
+    res = client.get("/api/sources")
+    rows = {r["id"]: r for r in res.json()}
+    assert rows["google:web"]["has_key"] and rows["google:facebook"]["has_key"] and "serper-secret" not in res.text
+
+
+def test_limits_route_serves_the_limit_table(client):
+    from academic_crawler.local import limits
+    body = client.get("/api/limits").json()
+    assert body == limits.payload() and body["naver"]["month"] == 775_000 and body["serper"]["free"] == 2_500
+
+
+@respx.mock
+def test_serper_balance_states(client, monkeypatch):
+    account = httpx.Response(200, json={"balance": 2412, "rateLimit": 5})
+    route = respx.get("https://google.serper.dev/account").mock(return_value=account)
+    assert client.get("/api/serper/balance").json() == {"state": "no_key"} and route.call_count == 0
+    monkeypatch.setenv("SERPER_API_KEY", "serper-secret")
+    assert client.get("/api/serper/balance").json() == {"state": "ok", "balance": 2412}
+    sent = route.calls.last.request
+    assert sent.headers["X-API-KEY"] == "serper-secret" and "serper-secret" not in str(sent.url)
+    route.mock(return_value=httpx.Response(403, json={"message": "Unauthorized.", "statusCode": 403}))
+    res = client.get("/api/serper/balance")
+    assert res.status_code == 200 and res.json() == {"state": "error", "message": "Serper API 키가 맞지 않습니다."}
+    route.mock(side_effect=httpx.ConnectTimeout("timed out"))
+    res = client.get("/api/serper/balance")
+    assert res.status_code == 200 and res.json()["state"] == "error" and "serper-secret" not in res.text
+
+
+@respx.mock
+def test_collect_estimate_numbers_balance_and_validation(client, monkeypatch):
+    body = {"keywords": ["사과", "배"], "sources": ["google:web", "youtube"], "start": "2026-09-01", "end": "2026-10-31",
+            "unit": "M"}
+    assert client.post("/api/collect/estimate", json=body).json() == {"serper_credits": 40, "youtube_searches": 4,
+                                                                      "serper_balance": None}
+    monkeypatch.setenv("SERPER_API_KEY", "k")
+    respx.get("https://google.serper.dev/account").mock(return_value=httpx.Response(200, json={"balance": 2412}))
+    assert client.post("/api/collect/estimate", json=body).json()["serper_balance"] == 2412
+    bads = ({"keywords": ["사과", "사과 "]}, {"unit": "D", "start": "2026-08-01"}, {"end": "2026-08-31"},
+            {"unit": None, "start": "2020-01-01"})
+    for bad in bads:
+        est, real = (client.post(path, json={**body, **bad}) for path in ("/api/collect/estimate", "/api/collect"))
+        assert est.status_code == real.status_code == 400 and est.json() == real.json(), bad
 
 
 def test_dictionary_refine_edit_upload_merge(client, tmp_path):
@@ -419,6 +470,37 @@ def test_counts_and_positional_upload(client, monkeypatch, tmp_path):
     up = client.post("/api/upload", files={"file": ("lines.txt", "첫 문서\n\n둘째 문서\n".encode())}).json()
     meta = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "lines"}).json()
     assert meta["count"] == 2
+
+
+def upload_import(client, path):
+    up = client.post("/api/upload", files={"file": (path.name, path.read_bytes())}).json()
+    meta = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": path.stem}).json()
+    return meta, client.get(f"/api/datasets/{meta['id']}/docs").json()["rows"]
+
+
+def test_bigkinds_export_is_recognised(client, tmp_path):
+    path = tmp_path / "NewsResult_20240301-20240331.xlsx"
+    pd.DataFrame({"뉴스 식별자": ["01100101.20240315093000001", "02100201.20240316120000002"], "일자": [20240315, 20240316],
+                  "언론사": ["경향신문", "한겨레"], "기고자": ["홍길동", ""], "제목": ["디지털 웰빙 확산", "청소년 디톡스"],
+                  "키워드": ["디지털,웰빙,확산", "청소년,디톡스"], "본문": ["스마트폰 사용 시간을 줄인다.", "방학 프로그램을 연다."],
+                  "URL": ["https://www.khan.co.kr/1", ""]}).to_excel(path, index=False)
+    meta, rows = upload_import(client, path)
+    assert meta["channels"] == {"bigkinds:news": 2} and meta["period"] is not None
+    assert [(r["source"], r["title"], r["content"], r["date"], r["url"]) for r in rows] == [
+        ("bigkinds:news", "디지털 웰빙 확산", "스마트폰 사용 시간을 줄인다.", "2024-03-15", "https://www.khan.co.kr/1"),
+        ("bigkinds:news", "청소년 디톡스", "방학 프로그램을 연다.", "2024-03-16", "")]
+
+    meta, _ = upload_import(client, textom_xlsx(tmp_path / "textom.xlsx"))  # TEXTOM 정제 xlsx 는 그대로 채널·정제데이터
+    assert meta["channels"] == {"naver:news": 1, "daum:blog": 1}
+    assert client.get(f"/api/datasets/{meta['id']}").json()["versions"][0]["v"] == 1
+
+    plain = tmp_path / "plain.xlsx"  # 뉴스 식별자가 없으면 빅카인즈가 아니다
+    pd.DataFrame({"제목": ["t"], "본문": ["b"], "일자": [20240315], "언론사": ["경향신문"]}).to_excel(plain, index=False)
+    assert [r["source"] for r in upload_import(client, plain)[1]] == ["upload"]
+
+    positional = tmp_path / "pos.xlsx"  # D열 날짜가 정수 YYYYMMDD 여도 1970년이 되지 않는다
+    pd.DataFrame({"헤드": ["t"], "내용": ["b"], "출처": ["news"], "날": [20240315]}).to_excel(positional, index=False)
+    assert [(r["source"], r["date"]) for r in upload_import(client, positional)[1]] == [("news", "2024-03-15")]
 
 
 def test_refine_merge_names_and_groups(client, tmp_path):

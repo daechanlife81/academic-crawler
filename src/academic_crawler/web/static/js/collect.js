@@ -1,19 +1,30 @@
 // 데이터 수집 (TEXTOM /collect/data): 포털/채널 · 학술(KCI) · 보유데이터 탭 → 수집리스트생성
 // 수집은 뒤에서 돌고, 등록하면 TEXTOM 처럼 바로 수집리스트로 간다 (수집중 → 수집완료).
-import { $, $$, api, esc, ui, layer, sourceLabel } from "./util.js";
+import { $, $$, api, esc, fmt, ui, layer, sourceLabel } from "./util.js";
 import { go } from "./app.js";
 
 const MAX_WORDS = 5;
 // TEXTOM 채널 배치. 공식 API 가 없는 채널은 /api/sources 의 unavailable 로 비활성.
+// 안내의 수치는 모두 /api/limits (local/limits.py) 에서 온다: L = { naver, daum, youtube, google_news, serper, kci }
 const PORTALS = [
   { id: "naver", logo: `<b class="logo_naver">NAVER</b>`, kinds: [["naver:web", "웹문서"], ["naver:news", "뉴스"], ["naver:blog", "블로그"], ["naver:cafe", "카페"], ["naver:kin", "지식IN"]],
-    guide: "네이버 검색 API 는 채널마다 최근 1,000건까지 받고, 기간 밖 문서는 버립니다. 오래전 기간은 적게 나옵니다." },
+    guide: (L) => `네이버 검색 API 는 채널마다 최근 ${fmt(L.naver.max)}건까지 받고 (요청 1회 ${fmt(L.naver.page)}건), 기간 밖 문서는 버립니다.
+      호출 한도는 NAVER API HUB 검색 API 를 모두 합쳐 월 ${fmt(L.naver.month)}회입니다.` },
   { id: "daum", logo: `<b class="logo_daum"><i>D</i><i>a</i><i>u</i><i>m</i></b>`, kinds: [["daum:web", "웹문서"], ["daum:news", "뉴스"], ["daum:blog", "티스토리"], ["daum:cafe", "카페"]],
-    guide: "티스토리, 카페, 웹문서는 카카오 검색 API 정책에 따라 키워드마다 수백 건까지 수집이 가능합니다.<br>뉴스는 카카오 검색 API 가 없어 수집할 수 없습니다. 필요하면 TEXTOM 계정으로 수집하세요." },
+    guide: (L) => `티스토리, 카페, 웹문서는 카카오 검색 API 가 열어 주는 문서까지 받습니다.
+      검색어마다 다르고 보통 ${fmt(L.daum.typical_max)}건 미만입니다 (요청 1회 ${fmt(L.daum.page)}건). 하루 호출 한도는 API마다 ${fmt(L.daum.day)}회, 다음 검색 전체 ${fmt(L.daum.day_total)}회입니다.<br>
+      뉴스는 카카오 검색 API 에 없어 수집할 수 없습니다. 빅카인즈(bigkinds.or.kr)에서 뉴스 검색 결과를 엑셀로 받아 보유데이터로 올리면 자동으로 인식합니다.` },
   { id: "google", logo: `<b class="logo_google"><i>G</i><i>o</i><i>o</i><i>g</i><i>l</i><i>e</i></b>`, kinds: [["google:web", "웹문서"], ["google:news", "뉴스"], ["google:facebook", "구글페이스북"]],
-    guide: "<b>구글페이스북</b>은 구글에서 수집하는 페이스북 문서 입니다. 웹문서·구글페이스북은 공개 API 가 없어 수집할 수 없습니다 (TEXTOM 계정으로 수집하세요).<br>뉴스는 Google News RSS 로 요청마다 약 100건을 받습니다. 수집단위를 쓰면 기간마다 받습니다." },
+    guide: (L) => `<b>구글페이스북</b>은 구글에서 수집하는 페이스북 문서 입니다. 웹문서·구글페이스북은 Serper 검색 API 로 받습니다.
+      요청 1회에 크레딧 1개(결과 ${fmt(L.serper.page)}건)가 들고,
+      키워드·기간마다 최대 ${fmt(L.serper.page * L.serper.pages)}건(크레딧 ${fmt(L.serper.pages)}개)까지 받습니다.
+      가입하면 무료 크레딧 ${fmt(L.serper.free)}개를 줍니다.<br>
+      뉴스는 Google News RSS 로 요청마다 약 ${fmt(L.google_news.per_request)}건을 받습니다. 수집단위를 쓰면 기간마다 받습니다.<br>
+      <span class="serper_balance">Serper 남은 크레딧 확인 중…</span>` },
   { id: "extra", logo: `<b class="logo_youtube"><i class="fab fa-youtube"></i>YouTube</b>`, kinds: [["youtube", "YouTube"], ["daum:video", "다음 동영상"]],
-    guide: "acrawl 추가 채널입니다. YouTube 는 기간을 서버에서 걸러 오래전 기간도 됩니다 (검색 1회 50건에 할당량 100, 하루 10,000)." },
+    guide: (L) => `acrawl 추가 채널입니다. YouTube 는 기간을 서버에서 걸러 오래전 기간도 됩니다
+      (검색 1회 ${fmt(L.youtube.page)}건, 하루 검색 ${fmt(L.youtube.day_searches)}회까지).
+      다음 동영상은 검색어마다 최대 ${fmt(L.daum.video_page * L.daum.video_pages)}건입니다.` },
 ];
 const UNIT_RANGE = { N: "3년", Y: "10년", M: "3년", W: "6개월", D: "60일" };
 const OPERATOR_TIP = `<strong>"" : 정확히 일치하는 단어/문장 </strong>입력한 단어와 정확하게 일치하는 단어가 포함된 데이터를 수집<br>예시) "빅데이터"<br><br>
@@ -22,25 +33,18 @@ const OPERATOR_TIP = `<strong>"" : 정확히 일치하는 단어/문장 </strong
   <em>* +, - 사용 시, 연산자 앞은 공백(띄어쓰기), <br>연산자 뒤에 위치하는 단어는 공백없이 위치해야 합니다.</em><br>
   <strong>| : 입력한 단어가 하나 이상 포함된 문서</strong>입력한 단어가 하나 이상 포함되어 있는 데이터를 수집<br>예시) 빅데이터 | 텍스톰 <br>
   <em>* | 사용 시, 연산자 앞/뒤 공백(띄어쓰기)이 필요합니다.</em><em>* 적용가능채널 : <b>네이버</b>, <b>구글</b></em>`;
-const UNIT_TIP = `<strong>수집단위 설정</strong>
+const unitTip = (L) => `<strong>수집단위 설정</strong>
   - 수집 단위는 일/주/월/년의 시간 단위마다 따로 요청해 더 많은 데이터를 모으는 기능입니다.<br><br>
-  ※ 수집단위 기능을 사용할 수 있는 채널<br> - 구글 : 뉴스 (기간마다 약 100건)<br> - YouTube (기간마다 50건, 할당량 100)<br><br>
+  ※ 수집단위 기능을 사용할 수 있는 채널<br> - 구글 : 뉴스 (기간마다 약 ${fmt(L.google_news.per_request)}건),
+  웹문서·구글페이스북 (기간마다 최대 ${fmt(L.serper.page * L.serper.pages)}건 = 크레딧 ${fmt(L.serper.pages)}개)<br>
+  - YouTube (기간마다 ${fmt(L.youtube.page)}건 = 검색 1회)<br><br>
   ※ 네이버·다음 검색 API 는 기간을 지정할 수 없어 수집단위를 써도 늘지 않습니다 (최근 문서부터 받음).
-  <em>예) 2026.01.01 ~ 2026.06.30 기간을 '월' 단위로 수집하면 구글 뉴스를 6번 나눠 최대 약 600건 받습니다.</em>`;
+  <em>예) 2026.01.01 ~ 2026.06.30 기간을 '월' 단위로 수집하면 구글 뉴스를 6번 나눠 최대 약 ${fmt(6 * L.google_news.per_request)}건 받습니다.</em>`;
 
 const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
 const today = () => new Date();
 const back = (unit, n) => { const d = today(); if (unit === "Y") d.setFullYear(d.getFullYear() - n); else if (unit === "M") d.setMonth(d.getMonth() - n); else d.setDate(d.getDate() - n); return d; };
 const DEFAULT_START = { N: () => back("M", 3), Y: () => back("Y", 1), M: () => back("M", 1), W: () => back("D", 7), D: () => back("D", 7) };
-
-// 수집단위로 나눈 기간 수 (YouTube 할당량 계산용, 서버 periods() 와 같은 규칙)
-function periodCount(start, end, unit) {
-  const s = new Date(start), e = new Date(end);
-  if (unit === "D") return Math.round((e - s) / 864e5) + 1;
-  if (unit === "W") return Math.ceil((Math.round((e - s) / 864e5) + 1) / 7);
-  if (unit === "M") return (e.getFullYear() - s.getFullYear()) * 12 + e.getMonth() - s.getMonth() + 1;
-  return e.getFullYear() - s.getFullYear() + 1;
-}
 
 const keywordRow = (first, placeholder) => `<div class="keyw_area">
   <input type="text" name="keyword" placeholder="${placeholder}" aria-label="수집 단어">
@@ -51,13 +55,14 @@ const keywordsOf = (pane) => $$("input[name=keyword]", pane).map((i) => i.value.
 const fail = async (msg) => { await ui.alert(msg); return false; };
 
 export async function render(main) {
+  const [sources, L] = await Promise.all([api("/api/sources").catch(() => []), api("/api/limits")]);
   main.innerHTML = `<div class="collect_page">
     <div class="tab_fd" role="tablist">
       <a class="on" data-tab="portal" role="tab">포털/채널</a><a data-tab="academic" role="tab">학술(KCI)</a><a data-tab="data" role="tab">보유데이터</a>
     </div>
     <div class="scrollarea box"><div class="wrap_scroll pd32">
-      <div data-pane="portal">${portalPane()}</div>
-      <div data-pane="academic" hidden>${academicPane()}</div>
+      <div data-pane="portal">${portalPane(L)}</div>
+      <div data-pane="academic" hidden>${academicPane(L)}</div>
       <div data-pane="data" hidden>${dataPane()}</div>
     </div></div>
     <div class="btnarea_mainb"><button class="btn_main" id="collect_list">수집리스트생성 <i class="fas fa-angle-double-right"></i></button>
@@ -82,8 +87,8 @@ export async function render(main) {
     $$(".tipbtn.open", main).forEach((t) => t !== tip?.parentElement && t.classList.remove("open"));
     if (tip) tip.parentElement.classList.toggle("open");
   });
-  const sources = await api("/api/sources").catch(() => []);
-  setupPortal($("[data-pane=portal]", main), sources);
+  setupPortal($("[data-pane=portal]", main), sources, L);
+  loadSerperBalance($("[data-pane=portal]", main), L);
   setupAcademic($("[data-pane=academic]", main), sources);
   setupData($("[data-pane=data]", main));
   const btn = $("#collect_list", main), loading = $(".state_loading", main);
@@ -93,7 +98,7 @@ export async function render(main) {
     btn.hidden = true;
     loading.hidden = false;
     try {
-      if (await submit(pane)) { await ui.alert("수집이 등록되었습니다."); go("collects"); }
+      if (await submit(pane, L)) { await ui.alert("수집이 등록되었습니다."); go("collects"); }
     } catch (err) {
       await ui.alert(err.message || "수집이 등록되지 않았습니다.");
     } finally {
@@ -104,11 +109,12 @@ export async function render(main) {
 }
 
 /* ── 포털/채널 ── */
-function portalPane() {
+function portalPane(L) {
   return `<section class="boxcont tline mb20"><h5>단어 검색량</h5><div class="boxcont_body">
       <div class="keyw_area"><input type="text" id="preview_key" placeholder="검색할 단어를 입력하세요." aria-label="검색할 단어">
         <button type="button" class="btn violet" id="preview_btn">확인</button></div>
-      <span class="guide">입력한 단어의 채널별 검색 결과 수를 조회합니다. 쉼표(,)로 나눠 5개까지 한 번에 볼 수 있습니다.</span></div></section>
+      <span class="guide">입력한 단어의 채널별 검색 결과 수를 조회합니다. 쉼표(,)로 나눠 ${MAX_WORDS}개까지 한 번에 볼 수 있습니다.<br>
+        단어·채널마다 검색 API 를 1회씩 호출합니다 (네이버 월 ${fmt(L.naver.month)}회, 다음 API마다 하루 ${fmt(L.daum.day)}회 한도에 포함).</span></div></section>
     <section class="boxcont tline"><h5>수집 단어</h5><div class="boxcont_body">
       <div class="kw_line"><div class="keyword_input">${keywordRow(true, "수집할 단어를 입력하세요.")}</div>
         <span class="tipbtn"><button type="button" class="btn grey">연산자<i class="fas fa-angle-down"></i></button><span class="tip">${OPERATOR_TIP}</span></span></div>
@@ -117,7 +123,7 @@ function portalPane() {
       <span class="seg_t"><input type="radio" id="unit_n" name="use_unit" value="N" checked><label for="unit_n">사용안함</label><input type="radio" id="unit_y" name="use_unit" value="Y"><label for="unit_y">사용</label></span>
       <span class="unit_kind" hidden><span class="boxcont_radio">${[["Y", "년"], ["M", "월"], ["W", "주"], ["D", "일"]].map(([v, t], i) =>
         `<input type="radio" id="kind_${v}" name="unit" value="${v}" ${i ? "" : "checked"}><label for="kind_${v}">${t}</label>`).join("")}</span>
-        <span class="tipbtn"><button type="button" class="btn grey">수집단위 설정 <i class="fas fa-question-circle"></i></button><span class="tip">${UNIT_TIP}</span></span></span></div></section>
+        <span class="tipbtn"><button type="button" class="btn grey">수집단위 설정 <i class="fas fa-question-circle"></i></button><span class="tip">${unitTip(L)}</span></span></span></div></section>
     <section class="boxcont"><h5>기간</h5><div class="boxcont_body">
       <div class="termarea"><a data-pick="date_start" title="달력"><i class="fas fa-calendar-alt"></i></a><input type="date" id="date_start" aria-label="시작일">
         <em>~</em><a data-pick="date_end" title="달력"><i class="fas fa-calendar-alt"></i></a><input type="date" id="date_end" aria-label="종료일"></div>
@@ -125,10 +131,10 @@ function portalPane() {
     <section class="boxcont noline"><h5>채널</h5><div class="boxcont_body"><ul class="list_ch" id="list_ch"></ul></div></section>
     <section class="boxcont"><h5>수집 범위</h5><div class="boxcont_body">
       <label><input type="checkbox" id="full_text">원문 본문까지 수집</label>
-      <span class="guide">acrawl 추가 기능입니다. 기본은 제목 + 검색 요약이고, 켜면 원문 페이지 본문을 받아 느립니다 (YouTube·구글 뉴스 제외).</span></div></section>`;
+      <span class="guide">acrawl 추가 기능입니다. 기본은 제목 + 검색 요약이고, 켜면 원문 페이지 본문을 받아 느립니다 (YouTube·구글 뉴스·구글페이스북 제외).</span></div></section>`;
 }
 
-function setupPortal(pane, sources) {
+function setupPortal(pane, sources, L) {
   const byId = Object.fromEntries(sources.map((s) => [s.id, s]));
   $("#list_ch", pane).innerHTML = PORTALS.map((p) => `<li data-portal="${p.id}"><span class="ch_logo">${p.logo}</span>
     <div class="ch_child_wrap"><span class="ch_child">${p.kinds.map(([id, label]) => {
@@ -136,7 +142,7 @@ function setupPortal(pane, sources) {
       return `<input type="checkbox" id="ch_${id.replace(":", "_")}" value="${id}" ${off ? "disabled" : ""}><label for="ch_${id.replace(":", "_")}" title="${esc(why)}">${label}${
         s.unavailable ? ' <small class="tag">API 없음</small>' : off ? ' <small class="tag">키 없음</small>' : ""}</label>`;
     }).join("")}<input type="checkbox" id="all_${p.id}" data-all><label for="all_${p.id}">전체</label></span>
-      <span class="guide">${p.guide}</span></div></li>`).join("");
+      <span class="guide">${p.guide(L)}</span></div></li>`).join("");
   $("#list_ch", pane).addEventListener("change", (e) => {
     const li = e.target.closest("li"), boxes = $$("input:not([data-all]):not(:disabled)", li);
     if (e.target.dataset.all !== undefined) boxes.forEach((b) => (b.checked = e.target.checked));
@@ -157,11 +163,20 @@ function setupPortal(pane, sources) {
   }));
   start.addEventListener("change", () => (end.min = start.value));
   $$("[data-pick]", pane).forEach((a) => (a.onclick = () => { const i = $(`#${a.dataset.pick}`, pane); i.focus(); i.showPicker?.(); }));
-  $("#preview_btn", pane).onclick = () => previewCounts($("#preview_key", pane).value.trim());
+  $("#preview_btn", pane).onclick = () => previewCounts($("#preview_key", pane).value.trim(), L);
   $("#preview_key", pane).addEventListener("keydown", (e) => e.key === "Enter" && $("#preview_btn", pane).click());
 }
 
-async function previewCounts(keyword) {
+// 구글 줄의 Serper 남은 크레딧. 탭을 막지 않고 나중에 채우며, 실패하면 글만 바뀐다
+async function loadSerperBalance(pane, L) {
+  const b = await api("/api/serper/balance").catch(() => ({ state: "error" })), free = L.serper.free;
+  $(".serper_balance", pane).innerHTML = b.state === "ok"
+    ? `Serper 남은 크레딧 <b>${fmt(b.balance)}</b>개${b.balance <= free ? ` / 무료 ${fmt(free)}개` : ""}`
+    : b.state === "no_key" ? `.env 에 SERPER_API_KEY 가 없습니다. serper.dev 에 가입하면 무료 크레딧 ${fmt(free)}개를 줍니다 (README 참고).`
+    : `Serper 남은 크레딧을 확인하지 못했습니다.${b.message ? ` ${esc(b.message)}` : ""}`;
+}
+
+async function previewCounts(keyword, L) {
   if (keyword.replace(/[^가-힣a-zA-Z0-9]/g, "").length < 2) return ui.alert("2자 이상의 키워드를 입력해주세요.");
   if (keyword.split(",").filter((w) => w.trim()).length > MAX_WORDS) return ui.alert("네이버 API 제한으로 인해, 5개 이하의 키워드만 동시에 미리보기가 가능합니다.");
   const l = layer({ title: "키워드 미리보기", wide: true, white: true, html: `<div class="loading_area"><span class="spin"></span><p>검색 결과 수를 조회하고 있습니다.</p></div>` });
@@ -170,14 +185,15 @@ async function previewCounts(keyword) {
     const rows = res[0].rows.map((r, i) => `<tr><td>${esc(sourceLabel(r.source).split(" ")[0])}</td><td>${esc(sourceLabel(r.source).split(" ").slice(1).join(" "))}</td>
       ${res.map((k) => { const t = k.rows[i].total; return `<td class="r">${t == null ? '<small class="tag">키 없음</small>' : t.toLocaleString()}</td>`; }).join("")}</tr>`).join("");
     l.body.innerHTML = `<table class="tbl01"><thead><tr><th>채널</th><th>섹션</th>${res.map((k) => `<th>${esc(k.keyword)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>
-      <p class="guide">검색 API 가 알려 주는 전체 검색 결과 수입니다. 실제로 받을 수 있는 건수는 채널마다 한도(네이버 1,000건 등)가 있습니다.</p>`;
+      <p class="guide">검색 API 가 알려 주는 전체 검색 결과 수입니다. 실제로 받을 수 있는 건수는 네이버 채널마다 ${fmt(L.naver.max)}건,
+        다음은 보통 ${fmt(L.daum.typical_max)}건 미만입니다. 구글 웹문서·구글페이스북은 조회할 때마다 Serper 크레딧이 들어 여기서는 조회하지 않습니다.</p>`;
   } catch (e) {
     l.close();
     ui.alert(e.message || "키워드 미리보기를 등록할 수 없습니다.");
   }
 }
 
-async function submitPortal(pane) {
+async function submitPortal(pane, L) {
   const keywords = keywordsOf(pane);
   if (!keywords.length) return fail("키워드를 입력해주세요");
   if (new Set(keywords).size !== keywords.length) return fail("중복된 키워드가 있습니다.");
@@ -187,22 +203,31 @@ async function submitPortal(pane) {
   const sources = $$("#list_ch input:checked:not([data-all])", pane).map((b) => b.value);
   if (!sources.length) return fail("채널을 선택해주세요");
   const unit = $("#unit_y", pane).checked ? $("input[name=unit]:checked", pane).value : null;
-  if (!(await ui.confirm("수집리스트를 등록하시겠습니까?"))) return false;
-  if (sources.includes("youtube") && unit) {
-    const quota = periodCount(start, end, unit) * keywords.length * 100;
-    if (quota > 10000 && !(await ui.confirm(`YouTube 검색에 할당량 약 ${quota.toLocaleString()}이 필요합니다 (하루 10,000).\n한도를 넘는 기간은 수집되지 않을 수 있습니다. 계속하시겠습니까?`))) return false;
+  const body = { keywords, sources, start, end, unit, full_text: $("#full_text", pane).checked };
+  // 유료 크레딧·하루 할당량을 쓰는 채널은 서버가 계산한 최대 사용량을 같은 확인창에 보인다
+  const est = await api("/api/collect/estimate", { json: body }), msg = ["수집리스트를 등록하시겠습니까?"];
+  if (est.serper_credits) {
+    const left = est.serper_balance;
+    msg.push(`구글 웹문서·구글페이스북: Serper 크레딧 최대 ${fmt(est.serper_credits)}개${left == null ? "" : ` (남은 ${fmt(left)}개)`}`);
+    if (left != null && est.serper_credits > left) msg.push("남은 크레딧보다 많아, 크레딧이 떨어지면 그 뒤 구글 수집은 멈춥니다.");
   }
-  await api("/api/collect", { json: { keywords, sources, start, end, unit, full_text: $("#full_text", pane).checked } });
+  if (est.youtube_searches) {
+    msg.push(`YouTube: 검색 최대 ${fmt(est.youtube_searches)}회 (하루 ${fmt(L.youtube.day_searches)}회까지)`);
+    if (est.youtube_searches > L.youtube.day_searches) msg.push("하루 검색 한도를 넘으면 YouTube 수집이 실패할 수 있습니다.");
+  }
+  if (!(await ui.confirm(msg.join("\n")))) return false;
+  await api("/api/collect", { json: body });
   return true;
 }
 
 /* ── 학술(KCI) ── */
-function academicPane() {
+function academicPane(L) {
   const year = today().getFullYear();
   return `<p class="notice_line" id="kci_notice" hidden></p>
     <section class="boxcont tline"><h5>수집 단어</h5><div class="boxcont_body">
       <div class="keyword_input">${keywordRow(true, "수집 단어를 입력하세요.")}</div>
-      <span class="guide">학술(KCI) 데이터는 단어마다 최대 1,000건까지 수집할 수 있습니다. 논문명·키워드·초록에서 찾습니다.</span></div></section>
+      <span class="guide">학술(KCI) 데이터는 단어마다 최대 ${fmt(L.kci.max)}건까지 수집할 수 있습니다 (요청 1회 ${fmt(L.kci.page)}건). 논문명·키워드·초록에서 찾습니다.
+        KCI 는 하루 호출 한도를 따로 밝히지 않습니다.</span></div></section>
     <section class="boxcont tline"><h5>기간</h5><div class="boxcont_body">
       <div class="termarea"><a title="연도"><i class="fas fa-calendar-alt"></i></a><input type="number" id="year_start" min="1950" max="${year}" placeholder="시작 연도" aria-label="시작 연도">
         <em>~</em><a title="연도"><i class="fas fa-calendar-alt"></i></a><input type="number" id="year_end" min="1950" max="${year}" placeholder="종료 연도" aria-label="종료 연도"></div></div></section>`;
@@ -257,6 +282,7 @@ function dataPane() {
             <tr><th>3</th><td>청소년 디지털 디톡스…</td><td>방학을 맞아 학교들이…</td><td>blog</td><td>2026-01-31</td></tr></tbody></table>
         <p>위의 양식에 맞지 않는 스프레드 시트 데이터의 경우 분석 대상 데이터는 <u><b>A컬럼에 입력</b></u>해주세요.</p>
         <p class="guide">※ txt 파일은 한 줄을 문서 하나로 읽습니다. TEXTOM에서 내려받은 정제 데이터 xlsx(정제데이터 컬럼)는 정제 버전 1로 함께 들어갑니다.</p>
+        <p class="guide">※ 빅카인즈(bigkinds.or.kr) 뉴스 검색 결과 엑셀은 그대로 올리면 제목·본문·일자·URL 을 읽고, 채널은 빅카인즈(뉴스)로 들어갑니다.</p>
       </div></div></section>`;
 }
 

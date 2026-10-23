@@ -1,3 +1,4 @@
+import json
 from datetime import date
 
 import httpx
@@ -85,7 +86,104 @@ def test_google_news_rss_units_and_dedup():
 
 
 def test_unavailable_channels_are_skipped():
-    assert collect("사과", ["daum:news", "google:web"]) == []
+    assert collect("사과", ["daum:news"]) == []
+
+
+SERPER = "https://google.serper.dev/search"
+
+
+def organic(prefix, n, date=""):
+    return {"organic": [{"title": f"{prefix} {i}", "link": f"https://{prefix}.kr/{i}", "snippet": f"{prefix} 요약 {i}", "date": date}
+                        for i in range(n)], "credits": 1}
+
+
+@respx.mock
+def test_serper_sends_key_in_header_and_splits_months(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "serper-secret")
+    route = respx.post(SERPER).mock(side_effect=[
+        httpx.Response(200, json={"organic": [{"title": "구월 글", "link": "https://a.kr/1", "snippet": "요약", "date": "2026. 9. 15."},
+                                              {"title": "겹친 글", "link": "https://a.kr/both", "snippet": "요약"}]}),
+        httpx.Response(200, json={"organic": [{"title": "겹친 글", "link": "https://a.kr/both", "snippet": "요약"}]}),
+    ])
+    docs = collect('"디지털 웰빙" -광고', ["google:web"], start=date(2026, 9, 1), end=date(2026, 10, 31), unit="M")
+    assert route.call_count == 2  # 달마다 1쪽, 10건보다 적어 다음 쪽은 묻지 않는다
+    for call in route.calls:
+        assert call.request.headers["X-API-KEY"] == "serper-secret" and "serper-secret" not in str(call.request.url)
+    bodies = [json.loads(c.request.content) for c in route.calls]
+    assert bodies[0] == {"q": '"디지털 웰빙" -광고', "gl": "kr", "hl": "ko", "num": 10, "page": 1,
+                         "tbs": "cdr:1,cd_min:9/1/2026,cd_max:9/30/2026"}
+    assert bodies[1]["tbs"] == "cdr:1,cd_min:10/1/2026,cd_max:10/31/2026"
+    assert docs == [{"source": "google:web", "title": "구월 글", "content": "요약", "url": "https://a.kr/1", "date": "2026-09-15",
+                     "keyword": '"디지털 웰빙" -광고'},
+                    {"source": "google:web", "title": "겹친 글", "content": "요약", "url": "https://a.kr/both", "date": "",
+                     "keyword": '"디지털 웰빙" -광고'}]
+
+
+@respx.mock
+def test_serper_facebook_suffix_limit_and_short_page(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "k")
+    page_of = lambda req: json.loads(req.content)["page"]  # noqa: E731
+    route = respx.post(SERPER).mock(side_effect=lambda req: httpx.Response(200, json=organic(f"p{page_of(req)}", 10)))
+    docs = collect("웰빙", ["google:facebook"], limit=15)
+    body = json.loads(route.calls[0].request.content)
+    assert body["q"] == "웰빙 site:facebook.com" and "tbs" not in body
+    assert route.call_count == 2 and len(docs) == 15 and {d["source"] for d in docs} == {"google:facebook"}
+
+
+@respx.mock
+def test_serper_stops_at_short_page(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "k")
+    pages = [httpx.Response(200, json=organic("a", 10)), httpx.Response(200, json=organic("b", 4))]
+    route = respx.post(SERPER).mock(side_effect=pages)
+    assert len(collect("웰빙", ["google:web"])) == 14 and route.call_count == 2  # 최대 10쪽이지만 짧은 쪽에서 멈춘다
+
+
+@respx.mock
+def test_serper_out_of_credits_keeps_earlier_pages(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "k")
+    respx.post(SERPER).mock(side_effect=[httpx.Response(200, json=organic("a", 10)),
+                                         httpx.Response(400, json={"message": "Not enough credits", "statusCode": 400})])
+    docs = collect("웰빙", ["google:web"])
+    assert [d["url"] for d in docs] == [f"https://a.kr/{i}" for i in range(10)]
+
+
+@respx.mock
+def test_serper_without_key_sends_nothing():
+    route = respx.post(SERPER).mock(return_value=httpx.Response(200, json=organic("a", 3)))
+    assert collect("웰빙", ["google:web", "google:facebook"]) == [] and route.call_count == 0
+
+
+def test_full_text_skips_facebook_pages(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "k")
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(SERPER).mock(side_effect=lambda req: httpx.Response(200, json=organic(
+            "facebook" if "site:facebook.com" in json.loads(req.content)["q"] else "web", 1)))
+        web = mock.get("https://web.kr/0").mock(return_value=httpx.Response(200, text="<main>원문 본문</main>"))
+        fb = mock.get("https://facebook.kr/0").mock(return_value=httpx.Response(200, text="<main>로그인</main>"))
+        docs = collect("웰빙", ["google:web", "google:facebook"], full_text=True, delay=0)
+    assert web.call_count == 1 and fb.call_count == 0
+    assert [d["content"] for d in docs] == ["원문 본문", "facebook 요약 0"]
+
+
+def test_serper_date_formats():
+    from academic_crawler.local.collect import _serper_date
+    today = date(2026, 10, 24)
+    cases = {"2024. 10. 1.": date(2024, 10, 1), "2024-10-01": date(2024, 10, 1), "2024년 10월 1일": date(2024, 10, 1),
+             "Oct 1, 2024": date(2024, 10, 1), "1 Oct 2024": date(2024, 10, 1), "3일 전": date(2026, 10, 21),
+             "5시간 전": today, "30분 전": today, "1주 전": date(2026, 10, 17), "2개월 전": date(2026, 8, 25),
+             "1년 전": date(2025, 10, 24), "어제": date(2026, 10, 23), "2 days ago": date(2026, 10, 22), "5 hours ago": today,
+             "yesterday": date(2026, 10, 23), "2024. 13. 1.": None, "곧": None, "": None}
+    assert {t: _serper_date(t, today) for t in cases} == cases
+
+
+def test_estimate_counts_serper_credits_and_youtube_searches():
+    from academic_crawler.local.collect import estimate
+    two_months = (date(2026, 9, 1), date(2026, 10, 31))
+    assert estimate(2, ["google:web", "youtube", "naver:blog"], *two_months, "M") == {"serper_credits": 40, "youtube_searches": 4}
+    no_unit = estimate(1, ["youtube", "google:web", "google:facebook"], *two_months, None)
+    assert no_unit == {"serper_credits": 20, "youtube_searches": 10}  # YouTube 는 수집단위가 없으면 검색 10회
+    assert estimate(3, ["google:web", "youtube"], *two_months, "M", limit=15) == {"serper_credits": 12, "youtube_searches": 6}
+    assert estimate(5, ["naver:news"], *two_months, "D") == {"serper_credits": 0, "youtube_searches": 0}
 
 
 def test_kci_parse_success_and_error():
@@ -118,3 +216,21 @@ def test_kci_collect_unions_fields_and_dedups(monkeypatch):
     assert [(c.request.url.params["title"], c.request.url.params.get("keyword"), c.request.url.params.get("abstract")) for c in route.calls[1:]] \
         == [("", "디지털웰빙", None), ("", None, "디지털웰빙")]
     assert [d["id"] for d in docs] == ["ART003090001", "ART002990002"] and docs[0]["keyword"] == "디지털웰빙"
+
+
+def test_readme_and_collect_page_numbers_come_from_limits():
+    import re
+    from pathlib import Path
+
+    from academic_crawler.local import limits as L
+    root = Path(__file__).parent.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    table = readme[readme.index("### API 한도"):]
+    for phrase in (f"최근 {L.NAVER['max']:,}건", f"월 {L.NAVER['month']:,}회", f"보통 {L.DAUM['typical_max']:,}건 미만",
+                   f"하루 {L.DAUM['day']:,}회", f"하루 {L.DAUM['day_total']:,}회", f"최대 {L.DAUM['video_page'] * L.DAUM['video_pages']:,}건",
+                   f"하루 검색 {L.YOUTUBE['day_searches']:,}회", f"최대 {L.YOUTUBE['page'] * L.YOUTUBE['pages']:,}건",
+                   f"약 {L.GOOGLE_NEWS['per_request']:,}건", f"최대 {L.SERPER['page'] * L.SERPER['pages']:,}건",
+                   f"무료 {L.SERPER['free']:,}개", f"최대 {L.KCI['max']:,}건"):
+        assert phrase in table, phrase
+    js = (root / "src/academic_crawler/web/static/js/collect.js").read_text(encoding="utf-8")
+    assert not re.findall(r"\d{1,3},\d{3}", js)  # 화면의 API 수치는 /api/limits 에서 온다
