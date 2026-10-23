@@ -26,22 +26,38 @@ def wait(client, job_id, timeout=60):
     raise AssertionError("job timeout")
 
 
-def test_upload_textom_xlsx_autodetects_columns_and_analyzes(client, tmp_path):
-    src = tmp_path / "textom.xlsx"
+def textom_xlsx(path):
     pd.DataFrame({"번호": [1, 2], "제목": ["사과 가격", "사과 농장"], "본문": ["사과 가격이 올랐다", "사과 농장 체험"],
-                  "채널": ["naver", "daum"], "세부채널": ["news", "blog"], "url": ["u1", "u2"]}).to_excel(src, index=False)
+                  "채널": ["naver", "daum"], "세부채널": ["news", "blog"], "시작 날짜": ["2026-01-01"] * 2, "url": ["u1", "u2"],
+                  "정제데이터": ["사과 가격 사과 가격", "사과 농장 사과 농장 체험"]}).to_excel(path, index=False)
+    return path
+
+
+def test_upload_import_then_refine_and_analyze(client, tmp_path):
+    src = textom_xlsx(tmp_path / "textom.xlsx")
     up = client.post("/api/upload", files={"file": ("textom.xlsx", src.read_bytes())}).json()
     assert up["detected"] == {"title": "제목", "content": "본문"}
 
-    job_id = client.post("/api/upload/analyze", json={
-        "upload_id": up["upload_id"], "title_col": "제목", "content_col": "본문",
-        "options": {"kinds": ["freq", "matrix"], "top": 5}}).json()["job_id"]
-    job = wait(client, job_id)
-    assert job["state"] == "done", job
-    freq = job["result"]["freq"]
-    assert freq["columns"] == ["word", "freq", "percent", "cum_percent"] and freq["rows"][0][:2] == ["사과", 4]
-    assert job["result"]["matrix"]["columns"][0] == "word"
-    assert client.get(f"/api/jobs/{job_id}/download").content.startswith(b"PK")
+    meta = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "title_col": "제목",
+                                                   "content_col": "본문"}).json()
+    assert meta["count"] == 2 and meta["channels"] == {"naver:news": 1, "daum:blog": 1} and meta["period"] is None
+    ds = client.get(f"/api/datasets/{meta['id']}").json()
+    assert ds["versions"][0]["v"] == 1  # TEXTOM 정제데이터 → 버전 1
+
+    job = wait(client, client.post(f"/api/datasets/{meta['id']}/refine", json={"pos": ["noun"]}).json()["job_id"])
+    assert job["state"] == "done" and job["result"]["version"] == 2, job
+    t = client.get(f"/api/datasets/{meta['id']}/versions/2/tables?kinds=freq,matrix&top=5").json()
+    assert t["freq"]["columns"] == ["word", "freq", "percent", "cum_percent"] and t["freq"]["rows"][0][:2] == ["사과", 4]
+    assert t["matrix"]["columns"][0] == "word"
+    assert client.get(f"/api/datasets/{meta['id']}/versions/2/download?kinds=freq").content.startswith(b"PK")
+    refined = pd.read_excel(__import__("io").BytesIO(client.get(f"/api/datasets/{meta['id']}/versions/2/refined").content))
+    assert list(refined.columns)[-1] == "정제데이터" and len(refined) == 2
+    docs = client.get(f"/api/datasets/{meta['id']}/docs?q=농장").json()
+    assert docs["total"] == 1
+
+    assert client.delete(f"/api/datasets/{meta['id']}/versions/1").json()["ok"]
+    assert client.delete(f"/api/datasets/{meta['id']}").json()["ok"]
+    assert client.get(f"/api/datasets/{meta['id']}").status_code == 404
 
 
 def test_upload_rejects_other_types(client):
@@ -70,6 +86,10 @@ class FakeTextom:
     def collect(self, keywords, start, end, channels):
         self.collected = (keywords, start, end, channels)
 
+    def download_content(self, sv_no, out_dir):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        return textom_xlsx(out_dir / f"content_{sv_no}.xlsx")
+
 
 def test_textom_routes_use_client(client):
     fake = FakeTextom()
@@ -82,6 +102,8 @@ def test_textom_routes_use_client(client):
     assert r.status_code == 200
     assert fake.collected == (["사과"], "2026-10-01", "2026-10-07",
                               {"target": ["naver", "google"], "category": {"naver": ["blog"], "google": ["web"]}})
+    meta = client.post("/api/textom/import/1", json={"name": "사과(TEXTOM)"}).json()
+    assert meta["origin"] == "textom" and client.get(f"/api/datasets/{meta['id']}").json()["versions"][0]["count"] == 2
     bad = client.post("/api/textom/collect", json={"keywords": ["사과"], "start": "2026-10-07", "end": "2026-10-01",
                                                     "channels": ["naver_blog"]})
     assert bad.status_code == 400
