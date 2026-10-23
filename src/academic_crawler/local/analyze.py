@@ -32,8 +32,9 @@ def ngram(token_docs: list[list[str]], n: int = 2) -> pd.DataFrame:
     return pd.DataFrame(counts.most_common(), columns=["ngram", "freq"])
 
 
-def matrix(token_docs: list[list[str]], top: int = 50) -> pd.DataFrame:
-    words = freq(token_docs)["word"].head(top).tolist()
+def matrix(token_docs: list[list[str]], top: int = 50, words: list[str] | None = None) -> pd.DataFrame:
+    """words 를 주면 그 단어(TEXTOM '단어 선택하기')로, 아니면 빈도 상위 top 단어로 만든다."""
+    words = list(dict.fromkeys(words)) if words else freq(token_docs)["word"].head(top).tolist()
     index = {w: i for i, w in enumerate(words)}
     m = np.zeros((len(words), len(words)), dtype=int)
     for doc in token_docs:

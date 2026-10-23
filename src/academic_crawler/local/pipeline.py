@@ -29,12 +29,18 @@ def read_table(path: Path, title_col: str | None = None, content_col: str | None
         if c and c not in cols:
             raise ValueError(f"컬럼 '{c}' 이 없습니다. 컬럼: {', '.join(map(str, df.columns))}")
     source = (df["채널"].astype(str) + ":" + df["세부채널"].astype(str)) if {"채널", "세부채널"} <= cols else "upload"
-    return pd.DataFrame({
+    # TEXTOM xlsx 의 '시작 날짜'는 수집 기간 시작일이라 문서 날짜로 쓰지 않는다
+    date_col = next((c for c in ("date", "날짜", "작성일") if c in cols), None)
+    out = pd.DataFrame({
         "source": source,
         "title": df[title_col].astype(str) if title_col else "",
         "content": df[content_col].astype(str),
         "url": df["url"].astype(str) if "url" in cols else "",
-    }).to_dict("records")
+        "date": pd.to_datetime(df[date_col], errors="coerce").dt.strftime("%Y-%m-%d").fillna("") if date_col else "",
+    })
+    if "정제데이터" in cols:  # TEXTOM 정제 결과(공백으로 나눈 단어)
+        out["refined"] = df["정제데이터"].astype(str)
+    return out.to_dict("records")
 
 
 def columns_of(path: Path) -> list[str]:
@@ -43,10 +49,11 @@ def columns_of(path: Path) -> list[str]:
     return [str(c) for c in df.columns]
 
 
-def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 2) -> dict[str, pd.DataFrame]:
+def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 2,
+                   words: list[str] | None = None) -> dict[str, pd.DataFrame]:
     tokens = [d["tokens"] for d in token_docs]
     fns = {"freq": lambda: analyze.freq(tokens), "tfidf": lambda: analyze.tfidf(tokens),
-           "ngram": lambda: analyze.ngram(tokens, n), "matrix": lambda: analyze.matrix(tokens, top)}
+           "ngram": lambda: analyze.ngram(tokens, n), "matrix": lambda: analyze.matrix(tokens, top, words)}
     return {k: fns[k]() for k in kinds}
 
 

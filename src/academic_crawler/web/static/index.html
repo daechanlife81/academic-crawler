@@ -4,195 +4,52 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>acrawl 텍스트 분석</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%23c23a22%22/%3E%3Ctext x=%2216%22 y=%2223%22 font-size=%2220%22 text-anchor=%22middle%22 fill=%22%23fff%22 font-family=%22serif%22%3E%E6%96%87%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%23332845%22/%3E%3Ctext x=%2216%22 y=%2222%22 font-size=%2216%22 font-weight=%22700%22 text-anchor=%22middle%22 fill=%22%2352c2d4%22 font-family=%22sans-serif%22%3Eac%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Nanum+Gothic:wght@400;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/echarts-wordcloud@2.1.0/dist/echarts-wordcloud.min.js"></script>
 </head>
 <body>
-<header class="masthead">
-  <div class="brand">
-    <span class="seal" aria-hidden="true">文</span>
-    <div>
-      <h1>acrawl</h1>
-      <p class="tagline">텍스트를 모으고, 쪼개고, 셉니다</p>
+<aside class="lnb" id="lnb">
+  <a class="logo" href="#/collect">acr<b>awl</b></a>
+  <nav aria-label="메뉴">
+    <div class="group">
+      <span class="group-name"><i class="ico">▤</i>수집</span>
+      <a href="#/collect" data-route="collect">데이터 수집</a>
+      <a href="#/collects" data-route="collects">수집리스트</a>
     </div>
-  </div>
-  <nav class="tabs" role="tablist">
-    <button role="tab" class="tab on" data-tab="textom" aria-selected="true"><span class="num">01</span>TEXTOM</button>
-    <button role="tab" class="tab" data-tab="local" aria-selected="false"><span class="num">02</span>독립 수집</button>
-    <button role="tab" class="tab" data-tab="upload" aria-selected="false"><span class="num">03</span>파일 분석</button>
+    <div class="group">
+      <span class="group-name"><i class="ico">✓</i>정제</span>
+      <a href="#/refine" data-route="refine">데이터 전처리</a>
+      <a href="#/cleans" data-route="cleans">정제리스트</a>
+    </div>
+    <a class="top" href="#/analyze" data-route="analyze"><i class="ico">▥</i>분석</a>
+    <a class="top" href="#/textom" data-route="textom"><i class="ico">⇄</i>TEXTOM 계정</a>
   </nav>
-</header>
+  <p class="lnb-foot">로컬 전용 · 127.0.0.1</p>
+</aside>
+<div class="lnb-dim" id="lnb-dim"></div>
 
-<main>
-  <!-- 01 TEXTOM -->
-  <section class="panel on" id="panel-textom" role="tabpanel">
-    <div class="panel-head">
-      <div>
-        <h2>TEXTOM 계정</h2>
-        <p class="lede">TEXTOM 서버에 요청합니다. 수집과 분석은 TEXTOM이 하고, 여기서는 등록하고 결과를 받아 봅니다.</p>
-      </div>
-      <span class="pill" id="session-pill">로그인 확인 중…</span>
-    </div>
+<div class="shell">
+  <header class="topbar">
+    <button class="menu-btn" id="menu-btn" aria-label="메뉴 열기">☰</button>
+    <h1 id="page-title">데이터 수집</h1>
+    <span class="pill" id="session-pill" title="TEXTOM 로그인 상태 (Chrome DevTools 포트)">TEXTOM 확인 중…</span>
+  </header>
+  <main id="main"></main>
+  <footer class="foot">acrawl · TEXTOM 화면 구성을 따른 로컬 텍스트 분석 도구 · 데이터는 이 컴퓨터의 out/web 에만 저장됩니다</footer>
+</div>
 
-    <details class="card" id="collect-card">
-      <summary><h3>수집 등록</h3><span class="hint">계정 수집 용량을 사용합니다</span></summary>
-      <form id="textom-collect-form" class="grid-form">
-        <label class="wide"><span>키워드 <small>쉼표로 여러 개</small></span>
-          <input name="keywords" required placeholder="디지털웰빙, 디지털 디톡스">
-        </label>
-        <label>시작일<input type="date" name="start" required></label>
-        <label>종료일<input type="date" name="end" required></label>
-        <fieldset class="wide channels">
-          <legend>채널</legend>
-          <div class="channel-group"><b>네이버</b>
-            <label><input type="checkbox" name="ch" value="naver_blog" checked>블로그</label>
-            <label><input type="checkbox" name="ch" value="naver_news" checked>뉴스</label>
-            <label><input type="checkbox" name="ch" value="naver_cafe">카페</label>
-            <label><input type="checkbox" name="ch" value="naver_kin">지식iN</label>
-            <label><input type="checkbox" name="ch" value="naver_web">웹문서</label>
-          </div>
-          <div class="channel-group"><b>다음</b>
-            <label><input type="checkbox" name="ch" value="daum_blog">블로그</label>
-            <label><input type="checkbox" name="ch" value="daum_news">뉴스</label>
-            <label><input type="checkbox" name="ch" value="daum_cafe">카페</label>
-            <label><input type="checkbox" name="ch" value="daum_web">웹문서</label>
-          </div>
-          <div class="channel-group"><b>구글</b>
-            <label><input type="checkbox" name="ch" value="google_web">웹문서</label>
-            <label><input type="checkbox" name="ch" value="google_news">뉴스</label>
-            <label><input type="checkbox" name="ch" value="google_facebook">페이스북</label>
-          </div>
-        </fieldset>
-        <div class="actions wide"><button class="btn primary" type="submit">수집 등록</button></div>
-      </form>
-    </details>
-
-    <div class="card">
-      <div class="card-head">
-        <h3>수집리스트</h3>
-        <div class="tools">
-          <input type="search" id="collect-search" placeholder="검색" aria-label="수집리스트 검색">
-          <button class="btn ghost" id="collect-refresh">새로고침</button>
-        </div>
-      </div>
-      <div class="table-wrap"><table id="collect-table"></table></div>
-      <div class="pager" id="collect-pager"></div>
-      <div id="collect-detail" class="detail" hidden></div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h3>정제리스트</h3>
-        <div class="tools">
-          <input type="search" id="clean-search" placeholder="검색" aria-label="정제리스트 검색">
-          <button class="btn ghost" id="clean-refresh">새로고침</button>
-        </div>
-      </div>
-      <div class="table-wrap"><table id="clean-table"></table></div>
-      <div class="pager" id="clean-pager"></div>
-    </div>
-  </section>
-
-  <!-- 02 독립 수집 -->
-  <section class="panel" id="panel-local" role="tabpanel">
-    <div class="panel-head">
-      <div>
-        <h2>독립 수집</h2>
-        <p class="lede">TEXTOM 없이 이 컴퓨터에서 직접 합니다. 공식 검색 API로 모으고 kiwipiepy로 형태소를 나눕니다.</p>
-      </div>
-    </div>
-    <form id="local-form" class="card grid-form">
-      <label class="wide">키워드<input name="keyword" required placeholder="디지털웰빙"></label>
-      <label><span>시작일 <small>선택</small></span><input type="date" name="start"></label>
-      <label><span>종료일 <small>선택</small></span><input type="date" name="end"></label>
-      <fieldset class="wide">
-        <legend>소스 <small>포털 이름에 마우스를 올리면 수집 한계가 보입니다</small> <small id="key-note"></small></legend>
-        <div id="source-list" class="channels"></div>
-      </fieldset>
-      <label>소스별 최대 건수<input type="number" name="limit" value="100" min="1" max="1000"></label>
-      <label class="check"><input type="checkbox" name="full_text">원문 본문까지 수집 <small>느림</small></label>
-      <div class="wide options-slot"></div>
-      <div class="actions wide"><button class="btn primary" type="submit">수집하고 분석</button></div>
-    </form>
-  </section>
-
-  <!-- 03 파일 분석 -->
-  <section class="panel" id="panel-upload" role="tabpanel">
-    <div class="panel-head">
-      <div>
-        <h2>파일 분석</h2>
-        <p class="lede">TEXTOM에서 받은 정제 데이터 xlsx나 내 xlsx·csv를 올려 이 컴퓨터에서 분석합니다. API 키가 필요 없습니다.</p>
-      </div>
-    </div>
-    <form id="upload-form" class="card grid-form">
-      <label class="wide drop" id="drop">
-        <input type="file" name="file" accept=".xlsx,.csv" required>
-        <span class="drop-text">파일을 끌어다 놓거나 눌러서 고르세요 <small>.xlsx · .csv</small></span>
-      </label>
-      <label><span>제목 컬럼 <small>없으면 비워 둠</small></span><select name="title_col" disabled></select></label>
-      <label>본문 컬럼<select name="content_col" disabled required></select></label>
-      <div class="wide options-slot"></div>
-      <div class="actions wide"><button class="btn primary" type="submit" disabled>분석</button></div>
-    </form>
-  </section>
-
-  <!-- 공용 결과 -->
-  <section class="results" id="results" hidden aria-live="polite">
-    <div class="results-head">
-      <div>
-        <p class="eyebrow">결과</p>
-        <h2 id="result-title">—</h2>
-      </div>
-      <div class="tools">
-        <span class="status" id="result-status"></span>
-        <a class="btn ghost" id="result-download" hidden>xlsx 다운로드</a>
-      </div>
-    </div>
-    <nav class="subtabs" id="result-tabs"></nav>
-    <div id="result-body"></div>
-  </section>
-</main>
-
-<template id="options-tpl">
-  <details class="options">
-    <summary>정제·분석 옵션</summary>
-    <div class="grid-form inner">
-      <fieldset class="wide">
-        <legend>품사</legend>
-        <div class="chips">
-          <label><input type="checkbox" name="pos" value="noun" checked disabled>명사</label>
-          <label><input type="checkbox" name="pos" value="verb">동사</label>
-          <label><input type="checkbox" name="pos" value="adjective">형용사</label>
-          <label><input type="checkbox" name="pos" value="foreign">외국어</label>
-          <label><input type="checkbox" name="pos" value="number">숫자</label>
-        </div>
-      </fieldset>
-      <fieldset class="wide">
-        <legend>분석</legend>
-        <div class="chips">
-          <label><input type="checkbox" name="kinds" value="freq" checked>빈도</label>
-          <label><input type="checkbox" name="kinds" value="tfidf" checked>TF-IDF</label>
-          <label><input type="checkbox" name="kinds" value="ngram" checked>N-gram</label>
-          <label><input type="checkbox" name="kinds" value="matrix" checked>동시출현 매트릭스</label>
-        </div>
-      </fieldset>
-      <label>최소 단어 길이<input type="number" name="min_len" value="2" min="1" max="10"></label>
-      <label>매트릭스 단어 수<input type="number" name="top" value="50" min="2" max="200"></label>
-      <label>N-gram N<input type="number" name="n" value="2" min="2" max="5"></label>
-      <label class="check"><input type="checkbox" name="dedup" checked>중복 문서 제거</label>
-      <label><span>불용어 <small>한 줄에 하나</small></span><textarea name="stopwords" rows="3" placeholder="것&#10;수"></textarea></label>
-      <label><span>유의어 <small>대표어,유의어,…</small></span><textarea name="synonyms" rows="3" placeholder="스마트폰,휴대폰,핸드폰"></textarea></label>
-      <label><span>사용자 사전 <small>한 줄에 한 단어</small></span><textarea name="user_words" rows="3" placeholder="디지털웰빙"></textarea></label>
-    </div>
-  </details>
-</template>
-
+<div class="modal" id="modal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-head"><h3 id="modal-title"></h3><button class="btn sm" data-close>닫기</button></div>
+    <div class="modal-body" id="modal-body"></div>
+  </div>
+</div>
 <div class="toast" id="toast" role="status"></div>
-<script src="/app.js"></script>
+<script type="module" src="/js/app.js"></script>
 </body>
 </html>
