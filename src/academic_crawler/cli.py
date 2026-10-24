@@ -571,7 +571,7 @@ def dict_delete(name: str):
 # ── web ─────────────────────────────────────────────────────────────────
 
 @app.command()
-def web(port: int = 8000, open_browser: bool = typer.Option(True, "--open/--no-open", help="브라우저 자동 열기"),
+def web(port: int = 3001, open_browser: bool = typer.Option(True, "--open/--no-open", help="브라우저 자동 열기"),
         allow: str = typer.Option("", envvar="ACRAWL_WEB_ALLOW", help="다른 컴퓨터를 받을 대역 (예: 192.168.1.0/24, 쉼표로 여러 개). "
                                   "로그인이 없으니 믿을 수 있는 네트워크만 적는다")):
     """웹 화면 실행. 기본은 이 컴퓨터(127.0.0.1)에서만 열리고, --allow(.env 의 ACRAWL_WEB_ALLOW)를 주면 그 대역의 컴퓨터도 접속한다."""

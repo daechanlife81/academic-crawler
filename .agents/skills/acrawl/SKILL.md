@@ -12,8 +12,8 @@ acrawl 은 TEXTOM(빅데이터 텍스트 분석 플랫폼)을 개인 용도로 �
 - API 키는 저장소 루트의 `.env` 에 있다 (항목은 `.env.example`). `.env` 를 열거나 키 값을 출력하지 않는다. 어떤 키가 있는지는 `acrawl_status` 의 `has_key` 로 본다.
 - Claude Code 는 저장소의 `.mcp.json` 으로 MCP 서버를 켠다 (처음 한 번 사용자가 승인한다).
 - Codex 는 한 번 등록한다: `codex mcp add acrawl -- uv --directory <저장소 경로> run acrawl mcp`
-- 웹 화면은 `uv run acrawl web --port 8765` 로 켠다. `acrawl_status` 의 `web_ui` 가 이 주소다. MCP 서버는 웹 서버 없이 돈다.
-- 다른 컴퓨터에서는 켜 둔 `acrawl web` 의 `/mcp/` 로 등록한다: `claude mcp add --transport http acrawl http://<서버 IP>:8765/mcp/`, `codex mcp add acrawl --url http://<서버 IP>:8765/mcp/`.
+- 웹 화면은 `uv run acrawl web` 으로 켠다 (기본 포트 3001). `acrawl_status` 의 `web_ui` 가 이 주소다. MCP 서버는 웹 서버 없이 돈다.
+- 다른 컴퓨터에서는 켜 둔 `acrawl web` 의 `/mcp/` 로 등록한다: `claude mcp add --transport http acrawl http://<서버 IP>:3001/mcp/`, `codex mcp add acrawl --url http://<서버 IP>:3001/mcp/`.
   이렇게 연결하면 `acrawl_import_file` 은 쓸 수 없어 사용자가 웹 화면 보유데이터 탭에서 올리고, `acrawl_export` 는 파일 대신 내려받는 `url` 을 돌려준다. 작업은 웹 서버에서 돌아 웹 화면에 '수집중' 행으로 보인다.
 
 ## MCP 로 작업하는 순서
