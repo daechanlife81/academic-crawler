@@ -264,6 +264,46 @@ acrawl local edit data/tokens.jsonl --change "스크린 타임=스크린타임" 
 - 결과 기준은 TEXTOM과 같다: 최소 단어 길이 1, 명사에 의존명사·수사·대명사 포함, 동사·형용사는 어간만.
   중복·스팸으로 빠진 문서는 빈 행(tokens [])으로 남고 분석에서만 빠진다. 예전처럼 두 글자부터 보려면 `--min-len 2`.
 
+## Claude Code·Codex 에서 쓰기 (MCP)
+
+`acrawl mcp` 는 stdio MCP 서버다. 에이전트가 acrawl 을 도구로 불러 수집·정제·분석한다.
+도구는 웹 API 를 같은 프로세스 안에서 부른다. 그래서 검사 규칙과 결과가 웹 화면과 같고, 에이전트가 만든 데이터셋은 웹 화면 수집리스트·정제리스트에 바로 보인다.
+웹 서버를 켜 둘 필요는 없다.
+
+- Claude Code: 저장소의 `.mcp.json` 에 등록돼 있다. 저장소에서 처음 열 때 서버 사용을 승인한다.
+- Codex: `codex mcp add acrawl -- uv --directory /path/to/academic-crawler run acrawl mcp`
+- 작업 방법(도구 순서, 비용·한도 규칙, 승인 규칙)은 스킬 `.agents/skills/acrawl/SKILL.md` 에 있다.
+  Codex 는 `.agents/skills/` 에서, Claude Code 는 같은 폴더를 가리키는 링크 `.claude/skills/acrawl` 에서 읽는다.
+- `acrawl_status` 가 알려 주는 웹 화면 주소는 `http://127.0.0.1:8765` 다. 같은 주소로 보려면 `uv run acrawl web --port 8765` 로 켠다.
+
+| 도구 | 하는 일 |
+|---|---|
+| `acrawl_status` | 채널별 키 유무, API 한도, Serper 남은 크레딧, 웹 화면 주소 |
+| `acrawl_estimate` | 수집 전에 Serper 크레딧·YouTube 검색 횟수 계산 |
+| `acrawl_collect` | 포털/채널 수집 → 작업 id (단어마다 데이터셋 하나) |
+| `acrawl_collect_academic` | KCI 논문 수집 → 작업 id (`KCI_API_KEY` 가 없으면 바로 오류) |
+| `acrawl_import_file` | 내 파일(txt·xlsx·csv, 빅카인즈 뉴스 엑셀, TEXTOM 정제데이터)을 데이터셋으로 |
+| `acrawl_jobs` | 작업 상태와 결과 |
+| `acrawl_datasets` | 수집리스트, 데이터셋 정보와 정제 버전 |
+| `acrawl_docs` | 원문·정제 행을 쪽으로 나눠 보기 |
+| `acrawl_refine` | 데이터 전처리 → 작업 id |
+| `acrawl_tables` | 빈도·TF-IDF·N-gram·매트릭스·계수·시계열 표 |
+| `acrawl_network` | 전체 속성·중심성·에고·최단경로·CONCOR·클러스터링 |
+| `acrawl_topic` | LDA 토픽모델링·최적 토픽 수 → 작업 id |
+| `acrawl_export` | 분석 표를 xlsx 로 저장하고 경로를 돌려준다 (기본 `out/exports/`) |
+| `acrawl_textom_list`, `acrawl_textom_results` | TEXTOM 계정의 수집·정제리스트와 분석 결과 읽기 |
+| `acrawl_textom_import` | TEXTOM 정제 데이터를 로컬 수집리스트로 가져오기 (TEXTOM 용량을 쓰지 않음) |
+
+결과는 짧게 돌려준다. 표는 앞 `top` 행과 전체 행 수(`total`)만, 문서는 쪽 단위로 온다.
+수집·정제·토픽은 오래 걸리므로 작업 id 를 바로 돌려주고, 에이전트는 `acrawl_jobs` 로 결과를 기다린다.
+작업은 MCP 서버 프로세스 안에서 돈다. 웹 화면의 '수집중' 행에는 보이지 않고, 끝난 데이터셋만 보인다.
+
+도구 범위:
+- TEXTOM 계정에 쓰는 일(수집 등록·전처리·매트릭스)은 계정 용량을 쓰므로 도구로 두지 않았다. 사용자가 확인하고 CLI(`acrawl textom ...`)로 실행한다.
+- Jev 감성분석(유료)과 삭제는 도구로 두지 않았다. 웹 화면이나 CLI 에서 한다.
+- 읽기 도구에는 MCP read-only 표시를, 바깥 서비스(검색 API, Serper, TEXTOM)를 부르는 도구에는 open-world 표시를 붙였다.
+- `ACRAWL_WEB_OUT` 이 없으면 어느 폴더에서 켜도 저장소의 `out/web` 과 `data/dict` 를 쓴다 (저장소 루트에서 켠 `acrawl web` 과 같은 데이터).
+
 ## 개발
 
 ```bash
