@@ -89,6 +89,12 @@ def test_write_tables_xlsx_and_csv(tmp_path):
     assert sorted(p.name for p in paths) == ["r_freq.csv", "r_tfidf.csv"]
 
 
+def test_write_tables_csv_keeps_row_words(tmp_path):
+    m2 = analyze.matrix2([["사과", "배"], ["사과", "포도"]], ["사과"], ["배", "포도"])
+    (path,) = write_tables({"matrix2": m2}, tmp_path / "r.csv")
+    assert pd.read_csv(path, encoding="utf-8-sig").iloc[0].tolist() == ["사과", 1, 1]  # xlsx 처럼 행 단어가 첫 열에 남는다
+
+
 def test_matrix2_similarity_edgelist_series():
     from academic_crawler.local import analyze
     docs = [["a", "b"], ["a", "b", "c"], ["c"], ["a"]]

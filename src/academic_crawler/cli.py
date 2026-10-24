@@ -396,8 +396,10 @@ def local_qap(mode: str = typer.Argument(..., help="corr | reg (reg 는 첫 파�
     if mode not in ("corr", "reg"):
         raise typer.BadParameter("corr 또는 reg")
     try:
-        mats = {f.stem: qap.read_matrix(f) for f in files}
-        tables = qap.qap_corr(mats, kind, permutations) if mode == "corr" else qap.qap_reg(files[0].stem, mats, permutations)
+        mats = {}
+        for f in files:  # 폴더만 다른 같은 이름(before/matrix.xlsx, after/matrix.xlsx)이 덮어쓰지 않게 웹과 같은 규칙으로 이름 붙인다
+            mats[f.stem if f.stem not in mats else f"{f.stem}_{len(mats) + 1}"] = qap.read_matrix(f)
+        tables = qap.qap_corr(mats, kind, permutations) if mode == "corr" else qap.qap_reg(next(iter(mats)), mats, permutations)
     except ValueError as e:
         raise typer.BadParameter(str(e)) from e
     for t in tables.values():

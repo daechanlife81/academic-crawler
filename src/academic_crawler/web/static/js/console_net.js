@@ -181,7 +181,7 @@ export const CLUSTER_COLORS = ["#a47dd3", "#b7ddf5", "#bfead0", "#e2ea97", "#f9d
 const goMode1 = () => { location.hash = `#/console?ds=${ctx.ds}&v=${ctx.v}&m=matrix&s=mode1`; };
 
 async function netPage(sub, left, right, saved) {
-  const def = NET[sub];
+  const def = NET[sub], at = { ...ctx };  // 불러오는 동안 다른 화면으로 옮겨도 바로 계산하는 메뉴의 저장은 이 화면에 남는다
   const mode1 = await api(`${base()}/analysis/matrix_mode1`).catch(() => ({}));
   const words = mode1.words || [];
   const p = { method: "louvain", blocks: 4, ego: "", source: "", target: "", ...(saved.params || {}) };
@@ -220,7 +220,7 @@ async function netPage(sub, left, right, saved) {
     });
     if (sub === "ego" && !p.ego) return ui.alert("에고(Ego) 노드 단어를 입력하세요.");
     if (sub === "shortest" && (!p.source || !p.target)) return ui.alert("시작단어와 도착단어를 입력하세요.");
-    saveState({ params: p });
+    saveState({ params: p }, at);
     res.loading("데이터를 불러오고 있습니다.");
     // 시각화는 노드 크기를 매개중심성으로도 그리므로 중심성도 함께 받는다
     const kinds = sub === "centrality" ? sub : `${sub},centrality`;

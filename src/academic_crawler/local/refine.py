@@ -56,11 +56,11 @@ def load_synonyms(path: Path | None) -> dict[str, str]:
     return parse_synonyms(Path(path).read_text(encoding="utf-8")) if path else {}
 
 
-def tokenize(text: str, pos=("noun",), min_len: int = 1, cats: dict | None = None) -> list[str]:
-    """cats 를 주면 단어마다 품사(noun·verb·…)를 적는다 (분석 정보의 품사별 단어 수)."""
+def tokenize(text: str, pos=("noun",), min_len: int = 1, cats: dict | None = None, kiwi=None) -> list[str]:
+    """cats 를 주면 단어마다 품사(noun·verb·…)를 적는다 (분석 정보의 품사별 단어 수). kiwi 를 주면 공유 분석기 대신 그것으로 나눈다."""
     tags = {t for p in pos for t in POS_TAGS[p]}
     out = []
-    for tok in _kiwi().tokenize(text):
+    for tok in (_kiwi() if kiwi is None else kiwi).tokenize(text):
         tag = tok.tag.split("-")[0]  # 불규칙 활용(VV-I, VA-I …)도 같은 품사로 센다
         if tag in tags and len(tok.form) >= min_len:
             out.append(tok.form)
@@ -116,9 +116,12 @@ def refine(docs: list[dict], columns=("title", "content"), pos=("noun",), dedup=
     stopwords, synonyms = stopwords or set(), synonyms or {}
     phrases = [(b, a) for b, a in dictionary or () if " " in b]
     words = {b: a for b, a in dictionary or () if " " not in b}
-    if morph and language == "ko":
-        for w in {*(user_words or ()), *(a for _, a in dictionary or () if a and " " not in a)}:
-            _kiwi().add_user_word(w, "NNP")
+    kiwi = None
+    if morph and language == "ko" and (new_words := {*(user_words or ()), *(a for _, a in dictionary or () if a and " " not in a)}):
+        from kiwipiepy import Kiwi
+        kiwi = Kiwi()  # 공유 분석기(_kiwi)에 등록하면 되돌릴 수 없어 사전 없는 다음 정제까지 바뀐다 → 이 호출만 쓰는 분석기에 등록한다
+        for w in new_words:
+            kiwi.add_user_word(w, "NNP")
     rules = spam_rules(spam) if spam else []
     spam_columns = (spam or {}).get("columns") or columns
     dedup_columns = tuple(dedup_columns or columns)
@@ -145,7 +148,7 @@ def refine(docs: list[dict], columns=("title", "content"), pos=("noun",), dedup=
         elif language == "en":
             tokens = tokenize_en(text, min_len)
         else:
-            tokens = tokenize(text, pos, min_len, cats)
+            tokens = tokenize(text, pos, min_len, cats, kiwi)
         kept = []
         for t in tokens:
             m = words.get(t, t)

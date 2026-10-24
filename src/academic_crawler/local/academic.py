@@ -68,7 +68,8 @@ def collect(keywords: list[str], start_year: int, end_year: int, limit: int = li
                     # (title 만 비고 다른 조건이 없을 때가 '검색 조건이 없습니다' 오류)
                     r = http.get(URL, params={"apiCode": "articleSearch", "key": key, "title": "", field: kw, "page": page,
                                               "displayCount": page_size, "dateFrom": f"{start_year}01", "dateTo": f"{end_year}12"})
-                    r.raise_for_status()
+                    if not r.is_success:  # raise_for_status 의 메시지에는 key 가 든 URL 이 들어간다
+                        raise KciError(f"KCI 응답 오류 (HTTP {r.status_code})")
                     total, docs = parse(r.content)
                     for d in docs:
                         seen.setdefault(d["id"] or d["url"], d)

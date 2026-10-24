@@ -77,19 +77,22 @@ class TextomClient:
         )
 
     def _request(self, method: str, path: str, data=None) -> httpx.Response:
+        # 쓰기(POST)는 TEXTOM 에 닿기 전에 실패한 연결 오류만 다시 보낸다. 응답만 잃은 요청(읽기 시간 초과·5xx)을 다시 보내면
+        # 유료 수집 등록이 두 번 된다
+        idempotent = method == "GET"
         for attempt in range(3):
             wait = self._last + self.delay - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
             try:
                 r = self.http.request(method, path, data=data)
-            except httpx.TransportError:
-                if attempt == 2:
+            except httpx.TransportError as e:
+                if attempt == 2 or not (idempotent or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))):
                     raise
                 continue
             finally:
                 self._last = time.monotonic()
-            if r.status_code < 500 or attempt == 2:
+            if r.status_code < 500 or attempt == 2 or not idempotent:
                 break
         if r.status_code in (301, 302) or "/login" in str(r.url):
             raise TextomError("TEXTOM 세션이 만료되었습니다. 브라우저에서 다시 로그인하세요.")

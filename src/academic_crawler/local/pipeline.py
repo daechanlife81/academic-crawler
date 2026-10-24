@@ -75,8 +75,8 @@ def read_table(path: Path, title_col: str | None = None, content_col: str | None
         source = "bigkinds:news"
     elif {"채널", "세부채널"} <= cols:
         source = df["채널"].astype(str) + ":" + df["세부채널"].astype(str)
-    elif channel_col:
-        source = df[channel_col].astype(str).str.strip().replace("", "upload")
+    elif channel_col or "채널" in cols:  # 머리글(제목/본문)로 읽은 파일도 채널 열만 있으면 쓴다 (세부채널이 없는 예시파일)
+        source = df[channel_col or "채널"].astype(str).str.strip().replace("", "upload")
     else:
         source = "upload"
     # TEXTOM xlsx 의 '시작 날짜'는 수집 기간 시작일이라 문서 날짜로 쓰지 않는다

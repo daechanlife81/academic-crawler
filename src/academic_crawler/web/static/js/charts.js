@@ -11,6 +11,9 @@ export const PALETTES = {
 const FONT = "Nanum Gothic, Apple SD Gothic Neo, sans-serif";
 const pal = (s) => PALETTES[s?.palette] || PALETTES.기본;
 const label = (v) => (typeof v === "number" && !Number.isInteger(v) ? v.toFixed(3) : Number(v).toLocaleString());
+// 함수 formatter 의 툴팁은 ECharts 가 innerHTML 로 넣으므로 단어·노드 이름을 이스케이프한다 ("{b}" 문자열 템플릿은 ECharts 가 알아서 한다).
+// util.js 의 esc 와 같다. cli.py 가 이 파일을 HTML 에 그대로 끼워 넣으므로 import 하지 않는다
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 // TEXTOM 워드클라우드 기본값·선택지
 export const WC_SHAPES = { circle: "기본", triangle: "삼각형", square: "사각형", diamond: "다이아몬드형", pentagon: "오각형", star: "별형" };
@@ -32,7 +35,7 @@ export function wordcloud(data, s = {}) {
     data,
   };
   if (s.maskImage) { series.maskImage = s.maskImage; series.keepAspect = true; }
-  const o = { tooltip: { formatter: (p) => `${p.name}: ${label(p.value)}` }, series: [series] };
+  const o = { tooltip: { formatter: (p) => `${esc(p.name)}: ${label(p.value)}` }, series: [series] };
   if (s.maskImage && s.outline) o.graphic = [{ type: "image", left: "center", top: "center", z: -1, style: { image: s.maskImage, opacity: 0.15, width: 300 } }];
   return o;
 }
@@ -43,7 +46,7 @@ export function bubble(data, s = {}) {
     : s.shape === "3d" ? { color: { type: "radial", x: 0.35, y: 0.35, r: 0.8, colorStops: [{ offset: 0, color: "#fff" }, { offset: 1, color: c }] } }
     : { color: c, opacity: 0.92 };
   return {
-    tooltip: { formatter: (p) => `${p.name}: ${label(p.value)}` },
+    tooltip: { formatter: (p) => `${esc(p.name)}: ${label(p.value)}` },
     series: [{
       type: "graph", layout: "force", roam: true, force: { repulsion: s.repulsion ?? 140, gravity: 0.2, edgeLength: 10 },
       label: { show: true, fontFamily: FONT, fontWeight: 700, color: s.shape === "empty" ? (s.color || colors[0]) : s.shape === "3d" ? "#333" : "#fff", fontSize: s.fontSize ?? 12, overflow: "truncate" },
@@ -85,7 +88,7 @@ export function network(g, s = {}) {
   const maxV = Math.max(...g.nodes.map((n) => n.value), 1), maxL = Math.max(...links.map((l) => l.value), 1);
   const groups = [...new Set(g.nodes.map((n) => n.group ?? 0))];
   return {
-    tooltip: { formatter: (p) => (p.dataType === "edge" ? `${p.data.source} — ${p.data.target}: ${label(p.data.value)}` : `${p.name}: ${label(p.value)}`) },
+    tooltip: { formatter: (p) => (p.dataType === "edge" ? `${esc(p.data.source)} — ${esc(p.data.target)}: ${label(p.data.value)}` : `${esc(p.name)}: ${label(p.value)}`) },
     legend: groups.length > 1 ? { data: groups.map(String), top: 4, textStyle: { fontFamily: FONT } } : undefined,
     series: [{
       type: "graph", layout: s.layout || "force", circular: { rotateLabel: true }, roam: true, draggable: true, zoom: s.layout === "circular" ? 1 : 0.8,
@@ -255,7 +258,7 @@ export function customOption(type, model, st) {
       textStyle: { fontFamily: WC_FONTS[st.font] || FONT, fontWeight: { 1: 700, 2: 400, 3: 300 }[st.weight], color: (p) => st.colors[p.dataIndex < t1 ? 0 : p.dataIndex < t2 ? 1 : 2] },
       data };
     if (st.maskImage) series.maskImage = st.maskImage;
-    return { tooltip: { show: true, formatter: (p) => `<b>${p.name}</b> (${p.value})` }, series: [series] };
+    return { tooltip: { show: true, formatter: (p) => `<b>${esc(p.name)}</b> (${p.value})` }, series: [series] };
   }
   if (type === "bar") {
     const h = st.dir === "horizontal", vals = sel.map((x) => x.value);
@@ -278,7 +281,7 @@ export function customOption(type, model, st) {
     const [lo, hi] = range(sel.map((x) => x.value));
     const links = sel.map((x) => { const w = hi > lo ? ((x.value - lo) / (hi - lo)) * 10 + 1 : 1; return { source: x.source, target: x.target, org: x.org, lineStyle: { width: w, cap: "round" }, symbolSize: w + 10 }; });
     const nodes = [...new Set(sel.flatMap((x) => [x.source, x.target]))].map((name) => ({ name, category: 0 }));
-    return { tooltip: { formatter: (p) => (p.dataType === "edge" ? `${p.data.source} > ${p.data.target} (<strong>${p.data.org}</strong>)` : p.name) },
+    return { tooltip: { formatter: (p) => (p.dataType === "edge" ? `${esc(p.data.source)} > ${esc(p.data.target)} (<strong>${p.data.org}</strong>)` : esc(p.name)) },
       series: [{ name: "ngram graph", type: "graph", layout: "force", force: { repulsion: 100, gravity: 1, friction: 0.1 }, categories: [{ name: "A" }, { name: "B" }],
         roam: true, draggable: true, zoom: 100 / (links.length + 10), label: netLabel(st.fontSize), lineStyle: { color: st.edgeColor },
         emphasis: { focus: "adjacency", lineStyle: { width: 10 } }, edgeSymbol: ["none", { 1: "arrow", 2: "triangle", 3: "diamond" }[st.arrow]],
@@ -330,7 +333,7 @@ export function customOption(type, model, st) {
   const size = SIZES[st.nodeSize];
   if (type === "matrix") {
     const links = sel.filter((x) => x.value > 0).map((x) => ({ source: x.source, target: x.target, org: x.org }));
-    return { tooltip: { formatter: (p) => (p.dataType === "edge" ? `${p.data.source} > ${p.data.target} <strong>(${p.data.org})</strong>` : "") },
+    return { tooltip: { formatter: (p) => (p.dataType === "edge" ? `${esc(p.data.source)} > ${esc(p.data.target)} <strong>(${p.data.org})</strong>` : "") },
       series: [{ type: "graph", layout: "none", zoom: 1, roam: true, draggable: true, label: netLabel(st.fontSize),
         lineStyle: { color: st.edgeColor, curveness: 0.3, width: { 1: 3, 2: 6, 3: 9 }[st.edgeWidth], type: EDGE_TYPES[st.edgeType] }, emphasis: { focus: "adjacency", lineStyle: { width: 10 } },
         data: shapedNodes(model.nodes.map((n) => ({ name: n.name, x: n.x, y: n.y })), st.nodeShape, () => st.nodeColor, size, st.fontSize, (w, s) => [Math.max(w + 5, 35), s * 2]), links }] };

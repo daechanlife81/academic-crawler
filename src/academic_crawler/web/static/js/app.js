@@ -49,10 +49,9 @@ function render() {
   $$("#gnb a[data-route]").forEach((a) => a.classList.toggle("on", a.dataset.route === active));
   $$("#gnb a[data-group]").forEach((a) => a.classList.toggle("on", a.dataset.group === route.group));
   $("#util_menu").hidden = true;
-  const main = $("#main");
-  main.innerHTML = "";
+  const old = $("#main"), main = old.cloneNode(false);  // 화면마다 새 요소: 이전 화면의 리스너와 늦게 끝난 그리기는 떨어져 나간 요소에 남는다
+  old.replaceWith(main);
   main.dataset.page = name;
-  main.scrollTop = 0;
   Promise.resolve(current.render(main, params)).catch((e) => toast(e.message, true)).finally(() => attachAside(main));
   attachAside(main);
 }

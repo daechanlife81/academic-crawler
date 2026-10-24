@@ -196,7 +196,10 @@ export async function render(main, params) {
       const r = await api(`${base}/edit`, { json: body });
       await ui.alert(how === "apply" ? "기존버전에 적용되었습니다." : "신규버전이 생성되었습니다.");
       refreshOpener();
+      const before = location.href;
       location.hash = `#/edit?ds=${meta.id}&v=${r.v}`;
+      // 기존버전 적용은 주소가 그대로라 hashchange 가 나지 않는다: 직접 띄워 서버 상태로 다시 그린다 (안 그러면 같은 수정내역이 다음 저장에 또 올라간다)
+      if (location.href === before) window.dispatchEvent(new HashChangeEvent("hashchange"));
     } catch (e) {
       ui.alert(e.message);
     }

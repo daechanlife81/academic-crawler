@@ -11,6 +11,7 @@ const DESC = {
 
 // 단어 빈도 · TF-IDF · N-gram: 왼쪽 단어표 → [선택단어 시각화] → 오른쪽 시각화
 async function wordPage(left, right, saved, { title, kind, viz, ngram = false }) {
+  const at = { ...ctx };  // 표를 받는 동안 다른 화면으로 옮겨도 저장된 단어 표시(markWords)의 저장은 이 화면에 남는다
   let n = saved.params?.n || 2;
   left.innerHTML = `${panelTop(title)}${descBox(DESC[kind])}
     ${ngram ? `<div class="text_tabs" id="ng_tabs">${[2, 3, 4].map((k) => `<button data-n="${k}" class="${k === n ? "on" : ""}">${["", "", "Bigram", "Trigram", "Tetragram"][k]}(${k})</button>`).join("")}</div>` : ""}
@@ -27,7 +28,7 @@ async function wordPage(left, right, saved, { title, kind, viz, ngram = false })
     const q = ngram ? { n } : {};
     const t = await tables(kind, q);
     wt = wordTable($("#wt", left), t, { ngram, name: title, dl: downloadAll({ kinds: kind, ...q }),
-      onChange: (rows) => saveState({ words: rows.map((r) => String(r[0])), params: { n } }) });
+      onChange: (rows) => saveState({ words: rows.map((r) => String(r[0])), params: { n } }, at) });
     if (saved.words?.length && (saved.params?.n || 2) === n) { wt.markWords(saved.words); draw(); }
   };
   $("#apply", left).onclick = () => {
