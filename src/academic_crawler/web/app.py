@@ -1,5 +1,7 @@
-"""acrawl 웹 화면 API. 127.0.0.1 전용 (TEXTOM 로그인 세션을 빌려 쓴다)."""
+"""acrawl 웹 화면 API. 기본은 이 컴퓨터(127.0.0.1)만 쓴다.
+ACRAWL_WEB_ALLOW 에 적은 대역(예: 192.168.1.0/24)의 다른 컴퓨터도 받는다 (로그인이 없어 TEXTOM 세션·API 키를 함께 쓰게 된다)."""
 
+import ipaddress
 import json
 import os
 import re
@@ -39,6 +41,34 @@ app = FastAPI(title="acrawl")
 executor = ThreadPoolExecutor(max_workers=2)
 # ponytail: 메모리 job 레지스트리 — 서버를 재시작하면 진행 중 작업 목록은 사라진다(결과 파일은 out/web 에 남음)
 JOBS: dict[str, dict] = {}
+
+
+def parse_allow(spec: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """'192.168.1.0/24, 10.0.0.5' → 허용 대역 목록."""
+    try:
+        return [ipaddress.ip_network(n.strip(), strict=False) for n in spec.split(",") if n.strip()]
+    except ValueError as e:
+        raise ValueError(f"ACRAWL_WEB_ALLOW 형식이 맞지 않습니다 (예: 192.168.1.0/24): {e}") from e
+
+
+ALLOW = parse_allow(os.environ.get("ACRAWL_WEB_ALLOW", ""))
+
+
+def client_allowed(host: str | None) -> bool:
+    """이 컴퓨터이거나 ACRAWL_WEB_ALLOW 대역이면 받는다."""
+    try:
+        ip = ipaddress.ip_address(host or "")
+    except ValueError:  # 소켓을 거치지 않는 앱 안 호출(TestClient·MCP)은 주소가 이름이다
+        return True
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_loopback or any(ip in net for net in ALLOW)
+
+
+@app.middleware("http")
+async def _only_allowed_clients(request: Request, call_next):
+    if not client_allowed(request.client.host if request.client else None):
+        return JSONResponse(status_code=403, content={"detail": "이 주소에서는 acrawl 에 접속할 수 없습니다 (ACRAWL_WEB_ALLOW)."})
+    return await call_next(request)
 
 
 @app.middleware("http")

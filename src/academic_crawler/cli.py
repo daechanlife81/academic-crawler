@@ -571,14 +571,29 @@ def dict_delete(name: str):
 # ── web ─────────────────────────────────────────────────────────────────
 
 @app.command()
-def web(port: int = 8000, open_browser: bool = typer.Option(True, "--open/--no-open", help="브라우저 자동 열기")):
-    """웹 화면 실행 (이 컴퓨터에서만 접속: 127.0.0.1)."""
+def web(port: int = 8000, open_browser: bool = typer.Option(True, "--open/--no-open", help="브라우저 자동 열기"),
+        allow: str = typer.Option("", envvar="ACRAWL_WEB_ALLOW", help="다른 컴퓨터를 받을 대역 (예: 192.168.1.0/24, 쉼표로 여러 개). "
+                                  "로그인이 없으니 믿을 수 있는 네트워크만 적는다")):
+    """웹 화면 실행. 기본은 이 컴퓨터(127.0.0.1)에서만 열리고, --allow(.env 의 ACRAWL_WEB_ALLOW)를 주면 그 대역의 컴퓨터도 접속한다."""
+    import ipaddress
+    import socket
     import threading
     import webbrowser
+    from contextlib import suppress
 
     import uvicorn
+    try:
+        from .web import app as web_app  # 처음 불러올 때 .env 의 ACRAWL_WEB_ALLOW 를 읽는다
+        web_app.ALLOW = web_app.parse_allow(allow)
+    except ValueError as e:
+        raise typer.BadParameter(str(e), param_hint="--allow") from e
     url = f"http://127.0.0.1:{port}"
     if open_browser:
         threading.Timer(1.5, webbrowser.open, [url]).start()
     typer.echo(f"{url} (종료: Ctrl+C)")
-    uvicorn.run("academic_crawler.web.app:app", host="127.0.0.1", port=port, log_level="warning")
+    for net in web_app.ALLOW:  # 그 대역으로 나가는 이 컴퓨터의 주소 (UDP connect 는 패킷을 보내지 않는다)
+        with suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((str(next(net.hosts(), net.network_address)), 9))
+            if ipaddress.ip_address(s.getsockname()[0]) in net:
+                typer.echo(f"다른 컴퓨터에서: http://{s.getsockname()[0]}:{port} (허용 대역 {net}, 로그인 없음)")
+    uvicorn.run(web_app.app, host="0.0.0.0" if web_app.ALLOW else "127.0.0.1", port=port, log_level="warning")
