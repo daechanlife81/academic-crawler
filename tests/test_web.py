@@ -520,3 +520,23 @@ def test_refine_merge_names_and_groups(client, tmp_path):
     edited = client.post(f"/api/datasets/{ids[0]}/versions/2/edit", json={"changes": [["사과", "능금"]]}).json()
     assert edited["root"] == 2
     assert client.patch(f"/api/datasets/{ids[0]}/versions/2", json={"name": "새 이름", "memo": " 메모 "}).json()["memo"] == "메모"
+
+
+def test_lan_clients_only_from_allowed_networks(monkeypatch):
+    from academic_crawler.web import app as web
+    monkeypatch.setattr(web, "ALLOW", web.parse_allow("192.168.1.0/24"))
+    get = lambda host: TestClient(web.app, client=(host, 50000)).get("/api/limits")  # noqa: E731
+    assert get("127.0.0.1").status_code == 200 and get("192.168.1.42").status_code == 200
+    blocked = get("10.0.0.7")
+    assert blocked.status_code == 403 and "ACRAWL_WEB_ALLOW" in blocked.json()["detail"]
+    assert get("::ffff:192.168.1.42").status_code == 200
+    monkeypatch.setattr(web, "ALLOW", [])  # 비우면 이 컴퓨터만
+    assert get("192.168.1.42").status_code == 403 and get("127.0.0.1").status_code == 200
+
+
+def test_web_command_rejects_bad_allow():
+    from typer.testing import CliRunner
+
+    from academic_crawler.cli import app as cli
+    r = CliRunner().invoke(cli, ["web", "--no-open", "--allow", "192.168.1.0/33"])
+    assert r.exit_code == 2 and "ACRAWL_WEB_ALLOW" in r.output
