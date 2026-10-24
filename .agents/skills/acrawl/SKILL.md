@@ -13,6 +13,8 @@ acrawl 은 TEXTOM(빅데이터 텍스트 분석 플랫폼)을 개인 용도로 �
 - Claude Code 는 저장소의 `.mcp.json` 으로 MCP 서버를 켠다 (처음 한 번 사용자가 승인한다).
 - Codex 는 한 번 등록한다: `codex mcp add acrawl -- uv --directory <저장소 경로> run acrawl mcp`
 - 웹 화면은 `uv run acrawl web --port 8765` 로 켠다. `acrawl_status` 의 `web_ui` 가 이 주소다. MCP 서버는 웹 서버 없이 돈다.
+- 다른 컴퓨터에서는 켜 둔 `acrawl web` 의 `/mcp/` 로 등록한다: `claude mcp add --transport http acrawl http://<서버 IP>:8765/mcp/`, `codex mcp add acrawl --url http://<서버 IP>:8765/mcp/`.
+  이렇게 연결하면 `acrawl_import_file` 은 쓸 수 없어 사용자가 웹 화면 보유데이터 탭에서 올리고, `acrawl_export` 는 파일 대신 내려받는 `url` 을 돌려준다. 작업은 웹 서버에서 돌아 웹 화면에 '수집중' 행으로 보인다.
 
 ## MCP 로 작업하는 순서
 
@@ -23,7 +25,7 @@ acrawl 은 TEXTOM(빅데이터 텍스트 분석 플랫폼)을 개인 용도로 �
 5. `acrawl_datasets` 와 `acrawl_docs` 로 모인 문서를 확인한다.
 6. `acrawl_refine` 으로 형태소 분석과 정제를 한다. 작업이 끝나면 `result.version` 이 정제 버전이다.
 7. `acrawl_tables`, `acrawl_network` 로 분석 표를 받는다. 토픽 분석은 `acrawl_topic` 작업을 만들고 `acrawl_jobs` 로 결과를 본다.
-8. `acrawl_export` 로 분석 표를 xlsx 로 저장하고 경로를 사용자에게 알린다.
+8. `acrawl_export` 로 분석 표를 xlsx 로 저장하고 경로(HTTP 연결이면 `url`)를 사용자에게 알린다.
 
 표 결과는 앞 `top` 행만 오고, `total` 이 전체 행 수다. 문서는 `page`·`size` 로 나눠 받는다.
 
@@ -50,4 +52,4 @@ TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 
 
 - 데이터셋은 저장소의 `out/web/datasets/<id>/` 에 있다. `raw.jsonl` 이 원문, `versions/<v>.jsonl` 이 정제 버전이다. 웹 화면과 같은 곳이라 수집리스트·정제리스트에 바로 보인다.
 - 사용자사전은 `data/dict/<그룹>.tsv`, 내보낸 xlsx 는 `out/exports/` 에 있다.
-- 작업 목록은 MCP 서버 프로세스의 메모리에 있다. 웹 화면의 '수집중' 행에는 MCP 작업이 보이지 않고, 끝난 데이터셋만 보인다. MCP 서버가 꺼지면 진행 중인 작업도 멈춘다.
+- stdio 에서는 작업 목록이 MCP 서버 프로세스의 메모리에 있다. 웹 화면의 '수집중' 행에는 MCP 작업이 보이지 않고, 끝난 데이터셋만 보인다. MCP 서버가 꺼지면 진행 중인 작업도 멈춘다.

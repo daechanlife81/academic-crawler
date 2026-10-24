@@ -590,12 +590,13 @@ def web(port: int = 8000, open_browser: bool = typer.Option(True, "--open/--no-o
     url = f"http://127.0.0.1:{port}"
     if open_browser:
         threading.Timer(1.5, webbrowser.open, [url]).start()
-    typer.echo(f"{url} (종료: Ctrl+C)")
+    typer.echo(f"{url} (종료: Ctrl+C)\nMCP: {url}/mcp/")
     for net in web_app.ALLOW:  # 그 대역으로 나가는 이 컴퓨터의 주소 (UDP connect 는 패킷을 보내지 않는다)
         with suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect((str(next(net.hosts(), net.network_address)), 9))
             if ipaddress.ip_address(s.getsockname()[0]) in net:
-                typer.echo(f"다른 컴퓨터에서: http://{s.getsockname()[0]}:{port} (허용 대역 {net}, 로그인 없음)")
+                lan = f"http://{s.getsockname()[0]}:{port}"
+                typer.echo(f"다른 컴퓨터에서: {lan} (허용 대역 {net}, 로그인 없음)\nMCP: {lan}/mcp/")
     uvicorn.run(web_app.app, host="0.0.0.0" if web_app.ALLOW else "127.0.0.1", port=port, log_level="warning")
 
 

@@ -8,15 +8,16 @@ import re
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pandas as pd
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -37,7 +38,21 @@ STATIC = Path(__file__).parent / "static"
 ROW_LIMIT = 500
 LONG_TABLES = {"documents"}  # 화면에는 앞 ROW_LIMIT 행만 (전체는 xlsx). 토픽·감성 문서표는 화면이 100행씩 나눠 그리므로 다 보낸다
 
-app = FastAPI(title="acrawl")
+
+@asynccontextmanager
+async def _lifespan(_):
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from ..mcp_server import server
+    # 세션 매니저는 한 번만 run 할 수 있어 켤 때마다 새로 만든다. SDK 의 Host 검사는 정확한 host:port 만 맞춰 보므로
+    # 끄고, 모든 경로의 Host 를 _only_allowed_clients 가 본다
+    mcp = server.streamable_http_app(streamable_http_path="/",
+                                     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
+    async with server.session_manager.run():
+        yield {"mcp": mcp}
+
+
+app = FastAPI(title="acrawl", lifespan=_lifespan)
 executor = ThreadPoolExecutor(max_workers=2)
 # ponytail: 메모리 job 레지스트리 — 서버를 재시작하면 진행 중 작업 목록은 사라진다(결과 파일은 out/web 에 남음)
 JOBS: dict[str, dict] = {}
@@ -54,20 +69,29 @@ def parse_allow(spec: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network
 ALLOW = parse_allow(os.environ.get("ACRAWL_WEB_ALLOW", ""))
 
 
-def client_allowed(host: str | None) -> bool:
-    """이 컴퓨터이거나 ACRAWL_WEB_ALLOW 대역이면 받는다."""
+def refusal(client: str | None, host: str) -> str | None:
+    """받지 않을 요청이면 그 이유. 접속한 주소는 이 컴퓨터이거나 ACRAWL_WEB_ALLOW 대역이어야 하고, Host 는 IP·localhost·*.local
+    이어야 한다 (남의 도메인 이름을 이 컴퓨터 주소로 바꿔 브라우저가 API 를 부르게 하는 DNS 리바인딩을 막는다)."""
     try:
-        ip = ipaddress.ip_address(host or "")
+        ip = ipaddress.ip_address(client or "")
     except ValueError:  # 소켓을 거치지 않는 앱 안 호출(TestClient·MCP)은 주소가 이름이다
-        return True
+        return None
     ip = getattr(ip, "ipv4_mapped", None) or ip
-    return ip.is_loopback or any(ip in net for net in ALLOW)
+    if not (ip.is_loopback or any(ip in net for net in ALLOW)):
+        return "이 주소에서는 acrawl 에 접속할 수 없습니다 (ACRAWL_WEB_ALLOW)."
+    with suppress(ValueError):  # 깨진 Host(괄호가 맞지 않는 IPv6 등)도 받지 않는다
+        name = urlsplit(f"//{host}").hostname or ""
+        if name == "localhost" or name.endswith(".local"):
+            return None
+        if not ipaddress.ip_address(name).is_unspecified:  # IP 로 접속하면 바꿔칠 도메인 이름이 없다 (0.0.0.0 은 빼고)
+            return None
+    return f"'{host}' 이름으로는 acrawl 에 접속할 수 없습니다. IP 주소나 localhost, <컴퓨터 이름>.local 로 접속하세요."
 
 
 @app.middleware("http")
 async def _only_allowed_clients(request: Request, call_next):
-    if not client_allowed(request.client.host if request.client else None):
-        return JSONResponse(status_code=403, content={"detail": "이 주소에서는 acrawl 에 접속할 수 없습니다 (ACRAWL_WEB_ALLOW)."})
+    if reason := refusal(request.client.host if request.client else None, request.headers.get("host", "")):
+        return JSONResponse(status_code=403, content={"detail": reason})
     return await call_next(request)
 
 
@@ -1166,4 +1190,16 @@ def textom_import(sv_no: int, req: TextomImport, c: TextomClient = Depends(get_c
     return _import_docs(req.name, "textom", read_table(path), {"sv_no": sv_no, "file": path.name})
 
 
+async def _mcp(scope, receive, send):
+    """MCP Streamable HTTP (/mcp/). 다른 컴퓨터의 Claude Code·Codex 가 이 서버의 acrawl 도구를 쓴다."""
+    await scope["state"]["mcp"](scope, receive, send)
+
+
+@app.api_route("/mcp", methods=["GET", "POST", "DELETE"], include_in_schema=False)
+def _mcp_no_slash():
+    """'/' 를 빼고 등록해도 붙게 /mcp/ 로 넘긴다 (308 은 POST 본문을 그대로 다시 보낸다)."""
+    return RedirectResponse("/mcp/", status_code=308)
+
+
+app.mount("/mcp", _mcp)
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
