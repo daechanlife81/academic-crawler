@@ -1,0 +1,53 @@
+---
+name: acrawl
+description: acrawl(TEXTOM 을 재현한 한국어 텍스트마이닝 도구)로 문서를 수집·정제·분석할 때 쓴다. 네이버·다음·구글·YouTube·KCI 수집, 보유데이터·빅카인즈 엑셀 가져오기, 형태소 정제, 빈도·TF-IDF·N-gram·동시출현 매트릭스·네트워크·토픽 분석, xlsx 내보내기. acrawl MCP 도구(acrawl_*)를 부르는 순서, 비용·한도 규칙, TEXTOM 계정 작업의 승인 규칙이 있다. Use for acrawl, TEXTOM, Korean text mining, news or blog collection, word frequency, topic modeling.
+---
+
+# acrawl
+
+acrawl 은 TEXTOM(빅데이터 텍스트 분석 플랫폼)을 개인 용도로 재현한 도구다. 공식 검색 API 로 문서를 모으고, kiwipiepy 로 형태소를 나누고, TEXTOM 과 같은 분석 표를 만든다. 웹 화면(`acrawl web`), CLI(`acrawl`), MCP 서버(`acrawl mcp`)는 같은 코드와 같은 데이터 저장소를 쓴다.
+
+## 준비
+
+- API 키는 저장소 루트의 `.env` 에 있다 (항목은 `.env.example`). `.env` 를 열거나 키 값을 출력하지 않는다. 어떤 키가 있는지는 `acrawl_status` 의 `has_key` 로 본다.
+- Claude Code 는 저장소의 `.mcp.json` 으로 MCP 서버를 켠다 (처음 한 번 사용자가 승인한다).
+- Codex 는 한 번 등록한다: `codex mcp add acrawl -- uv --directory <저장소 경로> run acrawl mcp`
+- 웹 화면은 `uv run acrawl web --port 8765` 로 켠다. `acrawl_status` 의 `web_ui` 가 이 주소다. MCP 서버는 웹 서버 없이 돈다.
+
+## MCP 로 작업하는 순서
+
+1. `acrawl_status` 로 채널별 키 유무, 한도 수치, Serper 남은 크레딧을 본다.
+2. `acrawl_estimate` 로 수집 조건의 Serper 크레딧과 YouTube 검색 횟수를 계산한다. Serper 채널을 고르면 결과를 사용자에게 알리고 진행할지 묻는다.
+3. `acrawl_collect` 로 수집한다. 학술 논문은 `acrawl_collect_academic`, 내 파일(txt·xlsx·csv, 빅카인즈 뉴스 엑셀, TEXTOM 정제데이터)은 `acrawl_import_file` 이다. 수집 도구는 작업 id 를 바로 돌려준다.
+4. `acrawl_jobs(job_id)` 를 몇 초 간격으로 부른다. `state` 가 `done` 이면 `result.dataset` 이 데이터셋 id 다. `error` 면 `message` 가 이유다.
+5. `acrawl_datasets` 와 `acrawl_docs` 로 모인 문서를 확인한다.
+6. `acrawl_refine` 으로 형태소 분석과 정제를 한다. 작업이 끝나면 `result.version` 이 정제 버전이다.
+7. `acrawl_tables`, `acrawl_network` 로 분석 표를 받는다. 토픽 분석은 `acrawl_topic` 작업을 만들고 `acrawl_jobs` 로 결과를 본다.
+8. `acrawl_export` 로 분석 표를 xlsx 로 저장하고 경로를 사용자에게 알린다.
+
+표 결과는 앞 `top` 행만 오고, `total` 이 전체 행 수다. 문서는 `page`·`size` 로 나눠 받는다.
+
+TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 읽고 `acrawl_textom_import` 로 로컬 수집리스트에 가져온다. 셋 다 브라우저의 TEXTOM 로그인 세션이 있어야 하고, TEXTOM 용량을 쓰지 않는다.
+
+## 비용과 한도
+
+수치는 `acrawl_status` 의 `limits` 에서 읽는다. 이 문서에 옮겨 적지 않는다.
+
+- google:web 과 google:facebook 은 유료 Serper 크레딧을 쓴다. 수집 전에 `acrawl_estimate` 로 사용량과 남은 크레딧을 사용자에게 알린다.
+- YouTube 는 하루에 검색 100회까지다.
+- 네이버 검색 API 는 모든 네이버 채널이 월 호출 한도 하나를 나눠 쓴다.
+- 수집 중에 Serper 크레딧이 떨어지거나 YouTube 한도를 넘으면 그 채널만 멈추고, 받은 문서와 다른 채널은 저장된다.
+- KCI 는 `KCI_API_KEY` 가 있어야 수집할 수 있다. `acrawl_status` 의 `kci:article` 에 `requested` 가 있으면 키를 신청해 두고 발급을 기다리는 중이다.
+
+## MCP 에 없는 일
+
+- TEXTOM 계정에 쓰는 일(`acrawl textom collect`, `acrawl textom refine`, `acrawl textom analyze --kind matrix`)은 계정의 유료 수집 용량과 분석을 쓴다. 사용자가 명시적으로 승인한 뒤에만 실행하고, `-y` 로 확인을 건너뛰지 않는다.
+- Jev 감성분석은 유료 API 다. 웹 화면 분석 메뉴의 감성분석, 또는 `acrawl local senti doc out/web/datasets/<id>/versions/<v>.jsonl --method jev` 를 쓴다. CLI 는 실행 전에 예상 비용을 보여 준다. 사용자가 승인한 뒤에만 진행한다.
+- 사용자사전은 `acrawl dict add`, `rm`, `use`, `import`, `list`, `show` 로 고친다 (웹 화면 사용자사전과 같은 파일). 정제할 때 `acrawl_refine` 의 `options.dictionary` 에 그룹 이름을 넣는다.
+- 데이터셋·정제 버전 삭제, 이름 바꾸기, 키워드 정제(바로편집)는 웹 화면에서 한다.
+
+## 데이터 위치
+
+- 데이터셋은 저장소의 `out/web/datasets/<id>/` 에 있다. `raw.jsonl` 이 원문, `versions/<v>.jsonl` 이 정제 버전이다. 웹 화면과 같은 곳이라 수집리스트·정제리스트에 바로 보인다.
+- 사용자사전은 `data/dict/<그룹>.tsv`, 내보낸 xlsx 는 `out/exports/` 에 있다.
+- 작업 목록은 MCP 서버 프로세스의 메모리에 있다. 웹 화면의 '수집중' 행에는 MCP 작업이 보이지 않고, 끝난 데이터셋만 보인다. MCP 서버가 꺼지면 진행 중인 작업도 멈춘다.

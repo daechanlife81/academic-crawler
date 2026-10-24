@@ -597,3 +597,10 @@ def web(port: int = 8000, open_browser: bool = typer.Option(True, "--open/--no-o
             if ipaddress.ip_address(s.getsockname()[0]) in net:
                 typer.echo(f"다른 컴퓨터에서: http://{s.getsockname()[0]}:{port} (허용 대역 {net}, 로그인 없음)")
     uvicorn.run(web_app.app, host="0.0.0.0" if web_app.ALLOW else "127.0.0.1", port=port, log_level="warning")
+
+
+@app.command()
+def mcp():
+    """MCP 서버 (stdio): Claude Code·Codex 가 acrawl 도구로 수집·정제·분석한다. 데이터는 웹 화면과 같은 저장소에 쌓인다."""
+    from .mcp_server import server
+    server.run()

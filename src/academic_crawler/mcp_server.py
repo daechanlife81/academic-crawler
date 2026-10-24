@@ -1,0 +1,252 @@
+"""acrawl MCP 서버 (stdio, `acrawl mcp`). Claude Code·Codex 가 acrawl 을 도구로 쓴다.
+
+도구는 웹 API(web/app.py)를 같은 프로세스 안에서 부른다. 검사·작업·데이터셋 만들기는 웹 화면과 같은 코드이고,
+데이터는 웹 화면과 같은 저장소에 쌓여 수집리스트·정제리스트에 바로 보인다.
+TEXTOM 계정에 쓰는 일(수집·전처리·매트릭스 등록)과 Jev 감성분석(유료)은 없다. 사용자 확인을 받고 CLI 로 한다.
+"""
+
+import functools
+import json
+import os
+from email.message import Message
+from pathlib import Path
+from typing import Literal
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+REPO = Path(__file__).resolve().parents[2]
+WEB_UI = "http://127.0.0.1:8765"
+
+Unit = Literal["D", "W", "M", "Y"]
+
+server = MCPServer("acrawl", instructions=(
+    "acrawl: TEXTOM 을 재현한 한국어 텍스트마이닝 도구. 흐름: acrawl_status → acrawl_estimate → acrawl_collect → acrawl_jobs → "
+    "acrawl_datasets → acrawl_refine → acrawl_tables·acrawl_network·acrawl_topic → acrawl_export. "
+    "google:web·google:facebook 은 유료 Serper 크레딧을 쓰니 acrawl_estimate 결과를 사용자에게 먼저 알린다. "
+    "TEXTOM 계정에 쓰는 일과 Jev 감성분석은 이 서버에 없다 (사용자 확인 후 CLI)."))
+
+READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+READ_REMOTE = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
+WRITE_REMOTE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
+
+
+def _tool(annotations: ToolAnnotations):
+    """도구로 등록한다. 결과는 들여쓰기 없는 JSON 글자 (표 행마다 줄을 바꾸면 토큰이 몇 배가 된다)."""
+    def register(fn):
+        @functools.wraps(fn)
+        def run(*args, **kwargs):
+            return json.dumps(fn(*args, **kwargs), ensure_ascii=False, separators=(",", ":"))
+        server.add_tool(run, annotations=annotations, structured_output=False)
+        return fn
+    return register
+
+
+@functools.cache
+def _client():
+    # 웹 앱 import 는 몇 초 걸려 첫 도구 호출 때 한다 (Codex 의 MCP 서버 시작 제한은 10초).
+    # MCP 클라이언트마다 작업 폴더가 달라도 저장소 루트에서 켠 acrawl web 과 같은 데이터·사용자사전을 쓴다
+    os.environ.setdefault("ACRAWL_WEB_OUT", str(REPO / "out" / "web"))
+    os.environ.setdefault("ACRAWL_DICT_DIR", str(REPO / "data" / "dict"))
+    from fastapi.testclient import TestClient
+
+    from .web.app import app
+    return TestClient(app)
+
+
+def _api(method: str, path: str, **kw):
+    """웹 API 요청. 4xx 는 API 의 detail 문구를 그대로 도구 오류로 돌려준다."""
+    res = _client().request(method, path, **kw)
+    if res.is_error:
+        detail = res.json()["detail"] if res.headers.get("content-type") == "application/json" else res.text
+        if isinstance(detail, list):  # 요청 모델 검사(422): 어느 값이 왜 틀렸는지
+            detail = "; ".join(f"{'.'.join(map(str, e['loc'][1:]))}: {e['msg']}" for e in detail)
+        raise ToolError(detail)
+    return res
+
+
+def _top(tables: dict, top: int) -> dict:
+    """표({columns, rows, total})는 앞 top 행만 남긴다. total 은 전체 행 수 그대로."""
+    return {k: {**t, "rows": t["rows"][:top]} if isinstance(t, dict) and "rows" in t else t for k, t in tables.items()}
+
+
+@_tool(READ_REMOTE)
+def acrawl_status() -> dict:
+    """acrawl 상태. 수집 전에 먼저 부른다. web_ui: 웹 화면 주소 (수집리스트·정제리스트에서 결과를 본다).
+    sources: 채널마다 id(acrawl_collect 의 sources 값)·label·has_key(.env 키 유무, 키 값은 내보내지 않음)·
+    serper(Serper 크레딧을 쓰는 유료 채널)·unavailable(공식 API 가 없어 수집할 수 없는 이유)·requested(KCI 키 신청일).
+    limits: 채널별 요청당 건수(page)·최대 건수(max)와 벤더 한도 (naver.month 월 호출, youtube.day_searches 하루 검색 등).
+    serper: Serper 남은 크레딧 {state: ok|no_key|error, balance}."""
+    from .local.analyze import channel_label
+    sources = [{**s, "label": channel_label(s["id"])} for s in _api("GET", "/api/sources").json()]
+    return {"web_ui": WEB_UI, "sources": sources, "limits": _api("GET", "/api/limits").json(),
+            "serper": _api("GET", "/api/serper/balance").json()}
+
+
+@_tool(READ_REMOTE)
+def acrawl_estimate(keywords: list[str], sources: list[str], start: str, end: str, unit: Unit | None = None) -> dict:
+    """acrawl_collect 를 같은 값으로 부르기 전의 예상 사용량. serper_credits: Serper 크레딧 최대 사용량,
+    youtube_searches: YouTube 최대 검색 횟수, serper_balance: 남은 크레딧 (Serper 채널을 골랐고 키가 있을 때, 아니면 null).
+    수집 조건 검사는 acrawl_collect 와 같다."""
+    body = {"keywords": keywords, "sources": sources, "start": start, "end": end, "unit": unit}
+    return _api("POST", "/api/collect/estimate", json=body).json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_collect(keywords: list[str], sources: list[str], start: str, end: str, unit: Unit | None = None,
+                   full_text: bool = False) -> dict:
+    """공식 검색 API 로 문서를 수집해 수집리스트를 만든다. 단어마다 데이터셋 하나. 작업 id 들(jobs)을 바로 돌려주고
+    수집은 뒤에서 돈다 → acrawl_jobs(job_id) 가 done 이 되면 result.dataset 이 데이터셋 id.
+    keywords: 1~5개, 중복 불가. sources: acrawl_status 의 sources id (예 naver:blog, naver:news, daum:cafe, google:news, youtube).
+    start·end: YYYY-MM-DD, 수집단위 없이 최대 3년. unit: 수집단위 D(60일까지)·W(6개월)·M(36개월)·Y(10년), 기간을 나눠 요청한다.
+    full_text: 원문 페이지 본문까지 받는다 (느리다).
+    비용: google:web·google:facebook 은 Serper 크레딧을 쓴다 (유료). 반드시 먼저 acrawl_estimate 로
+    크레딧 사용량과 남은 크레딧을 확인해 사용자에게 알린다. YouTube 는 하루 검색 한도, 네이버는 월 호출 한도가 있다
+    (acrawl_status 의 limits). 크레딧이 떨어지거나 한도를 넘으면 그 채널만 멈추고 나머지는 저장한다."""
+    body = {"keywords": keywords, "sources": sources, "start": start, "end": end, "unit": unit, "full_text": full_text}
+    return _api("POST", "/api/collect", json=body).json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_collect_academic(keywords: list[str], start_year: int, end_year: int) -> dict:
+    """KCI 학술 논문 수집 (논문명·키워드·초록 검색, 단어마다 데이터셋 하나) → 작업 id 들(jobs). 단어마다 최대 건수는
+    acrawl_status 의 limits.kci.max. .env 에 KCI_API_KEY 가 있어야 한다 (없으면 바로 오류)."""
+    kci = next(s for s in _api("GET", "/api/sources").json() if s["id"] == "kci:article")
+    if not kci["has_key"]:  # 웹 화면 학술(KCI) 탭과 같은 안내
+        raise ToolError("KCI Open API 인증키가 아직 발급되지 않아 학술 데이터를 수집할 수 없습니다." if kci["requested"]
+                        else "KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.")
+    body = {"keywords": keywords, "start_year": start_year, "end_year": end_year}
+    return _api("POST", "/api/collect/academic", json=body).json()
+
+
+@_tool(WRITE)
+def acrawl_import_file(path: str, name: str | None = None) -> dict:
+    """내 컴퓨터의 파일을 수집리스트(데이터셋)로 가져온다 (웹 화면 보유데이터와 같다). txt 는 한 줄이 문서 하나,
+    xlsx·csv 는 제목/본문 머리글이 있으면 그 열, 없으면 A 제목·B 본문·C 채널·D 날짜. TEXTOM 정제데이터 xlsx 는 정제 버전 1 까지
+    만들고, 빅카인즈 뉴스 엑셀은 bigkinds:news 채널로 읽는다. path: 절대 경로. name: 데이터명 (기본: 파일 이름).
+    만든 데이터셋 정보(id·count·channels·period)를 돌려준다."""
+    file = Path(path).expanduser()
+    if not file.is_file():
+        raise ToolError(f"파일을 찾을 수 없습니다: {file}")
+    up = _api("POST", "/api/upload", files={"file": (file.name, file.read_bytes())}).json()
+    return _api("POST", "/api/upload/import", json={"upload_id": up["upload_id"], "name": name or file.stem}).json()
+
+
+@_tool(READ)
+def acrawl_jobs(job_id: str | None = None, kind: str = "", top: int = 50) -> dict:
+    """작업 상태. job_id 가 없으면 이 서버에서 시작한 최근 작업 50개 (kind 로 거르기: collect·academic·refine·topic).
+    job_id 를 주면 state(running·done·error)·message(진행 문구 또는 오류 이유)·result.
+    수집 result 는 dataset(데이터셋 id), 정제 result 는 dataset·version(정제 버전), 토픽 result 는 표들
+    (표마다 앞 top 행, total = 전체 행)과 ldavis(웹 화면에서 여는 LDAvis 주소).
+    작업은 이 MCP 서버 프로세스 안에서 돈다. running 이면 몇 초 뒤 다시 부른다."""
+    if not job_id:
+        return {"jobs": _api("GET", "/api/jobs", params={"kind": kind}).json()}
+    job = _api("GET", f"/api/jobs/{job_id}").json()
+    if job.get("result"):
+        job["result"] = _top(job["result"], top)
+        if "ldavis" in job["result"]:
+            job["result"]["ldavis"] = f"{WEB_UI}/api/jobs/{job_id}/ldavis"
+    return job
+
+
+@_tool(READ)
+def acrawl_datasets(ds_id: str | None = None) -> dict:
+    """수집리스트. ds_id 가 없으면 데이터셋 목록 (최신 순. id·name·origin(local·academic·upload·merge·textom)·created·
+    count(문서 수)·period(문서 날짜 범위)·channels(채널별 문서 수)·versions(정제 버전 번호)).
+    ds_id 를 주면 그 데이터셋 정보와 정제 버전들 (v·count(전체 행)·docs(분석 대상 문서 수)·options(전처리 옵션)·memo 등)."""
+    if ds_id:
+        return _api("GET", f"/api/datasets/{ds_id}").json()
+    keep = ("id", "name", "origin", "created", "count", "period", "channels")
+    return {"datasets": [{**{k: m[k] for k in keep}, "versions": [v["v"] for v in m["versions"]]}
+                         for m in _api("GET", "/api/datasets").json()]}
+
+
+@_tool(READ)
+def acrawl_docs(ds_id: str, version: int | None = None, page: int = 1, size: int = 20, q: str = "", src: str = "") -> dict:
+    """데이터셋 문서를 쪽으로 나눠 본다 (size 는 1~200). version 을 주면 그 정제 버전의 행 (tokens = 정제 단어를 띄어 쓴 것,
+    빈 칸은 중복·스팸으로 빠진 문서). q: 제목·본문 검색어, src: 채널 (예 naver:blog). total = 조건에 맞는 전체 문서 수."""
+    params = {"page": page, "size": size, "q": q, "src": src, **({"v": version} if version else {})}
+    return _api("GET", f"/api/datasets/{ds_id}/docs", params=params).json()
+
+
+@_tool(WRITE)
+def acrawl_refine(ds_ids: list[str], merge: bool = True, options: dict | None = None) -> dict:
+    """데이터 전처리 (형태소 분석 + 데이터 정제) → 정제 버전. 작업 id 들(jobs)을 돌려준다 → acrawl_jobs 의 result.dataset·
+    result.version. ds_ids 가 여럿이면 merge=True 는 하나로 합친 새 데이터셋('첫 데이터 외 N개의 데이터')을 정제하고,
+    False 는 데이터마다 정제한다. options 는 모두 생략 가능: columns 분석 컬럼 [title, content, abstract_en] (기본 title·content),
+    morph 형태소 분석 (기본 true), language ko|en, pos 품사 [noun, verb, adjective, foreign, number] (기본 [noun]),
+    dictionary 사용자사전 그룹 이름 (acrawl dict list), clean 데이터 정제 (기본 true), dedup 중복제거 (기본 true)·dedup_columns,
+    spam 스팸 필터링 (기본 false)·spam_columns·spam_rules [{word, type: include|exclude, op: and|or}] 최대 5개."""
+    return _api("POST", "/api/refine", json={"ids": ds_ids, "merge": merge, "options": options or {}}).json()
+
+
+@_tool(READ)
+def acrawl_tables(ds_id: str, version: int, kinds: str = "freq", top: int = 50, n: int = 2, words: str = "", rows: str = "",
+                  cols: str = "", coef: Literal["pearson", "euclidean", "cosine", "jaccard"] = "cosine", unit: Unit = "M",
+                  trend: bool = False) -> dict:
+    """정제 버전의 단어 분석 표. kinds (쉼표로 여럿): freq 빈도, tfidf, ngram (n 단어 연속, 2~4),
+    matrix 동시출현 1-mode (빈도 상위 top 단어 또는 words), edgelist, similarity·similarity2 (계수 coef),
+    matrix2 2-mode (rows × cols), series 시계열 (기간 unit, words 단어별 또는 채널별, trend 선형 추세선).
+    top: 2~200. 표마다 앞 top 행만 돌려준다 (total = 전체 행). words·rows·cols: 쉼표로 구분한 단어."""
+    params = {"kinds": kinds, "top": top, "n": n, "words": words, "rows": rows, "cols": cols, "coef": coef, "unit": unit,
+              "trend": trend}
+    return _top(_api("GET", f"/api/datasets/{ds_id}/versions/{version}/tables", params=params).json(), top)
+
+
+@_tool(READ)
+def acrawl_network(ds_id: str, version: int, kinds: str = "attr", top: int = 30, words: str = "", ego: str = "", source: str = "",
+                   target: str = "", blocks: int = 4,
+                   method: Literal["louvain", "leiden", "girvan_newman", "cnm"] = "louvain") -> dict:
+    """정제 버전의 네트워크 분석 (빈도 상위 top 단어 또는 words 의 동시출현 네트워크). kinds (쉼표로 여럿): attr 전체 속성,
+    centrality 중심성, ego 에고 네트워크 (ego 단어), shortest 최단경로 (source → target), concor (blocks 2|4|8|16 군집),
+    cluster 클러스터링 (method). top: 2~200. 표마다 앞 top 행 (total = 전체 행)."""
+    params = {"kinds": kinds, "top": top, "words": words, "ego": ego, "source": source, "target": target, "blocks": blocks,
+              "method": method}
+    return _top(_api("GET", f"/api/datasets/{ds_id}/versions/{version}/network", params=params).json(), top)
+
+
+@_tool(WRITE)
+def acrawl_topic(ds_id: str, version: int, k: int = 10, mode: Literal["lda", "perf"] = "lda", alpha: float = 0.5,
+                 beta: float = 0.01, iterations: int = 50, n_words: int = 30, random: bool = False) -> dict:
+    """토픽 분석 작업 → 작업 id (job_id). 결과는 acrawl_jobs 로 본다. mode=lda: LDA 토픽모델링 (토픽 k개, topic_words·
+    topic_docs·topic_info 표와 LDAvis), mode=perf: 토픽 수 2~k 마다 Perplexity·Coherence (토픽 수 고르기).
+    범위는 TEXTOM 과 같다: k 2~30, alpha 0.01~1, beta 0.01~1, iterations 50~2000, n_words(토픽 단어 수) 1~100.
+    random=false 면 같은 값으로 늘 같은 결과."""
+    body = {"mode": mode, "k": k, "alpha": alpha, "beta": beta, "iterations": iterations, "n_words": n_words, "random": random}
+    return _api("POST", f"/api/datasets/{ds_id}/versions/{version}/topic", json=body).json()
+
+
+@_tool(WRITE)
+def acrawl_export(ds_id: str, version: int, kinds: str = "freq,tfidf,ngram", path: str | None = None) -> dict:
+    """정제 버전의 분석 표를 xlsx 로 저장하고 절대 경로를 돌려준다 (표마다 시트 하나, 전체 행). kinds 는 acrawl_tables 와 같다.
+    path: 저장할 xlsx 파일의 절대 경로 (기본: 저장소의 out/exports/<데이터명>_v<버전>_<분석>.xlsx)."""
+    res = _api("GET", f"/api/datasets/{ds_id}/versions/{version}/download", params={"kinds": kinds})
+    disposition = Message()
+    disposition["content-disposition"] = res.headers["content-disposition"]
+    out = Path(path).expanduser() if path else REPO / "out" / "exports" / Path(disposition.get_filename()).name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(res.content)
+    return {"path": str(out.resolve())}
+
+
+@_tool(READ_REMOTE)
+def acrawl_textom_list(what: Literal["collects", "cleans"] = "collects", keyword: str = "", page: int = 1) -> dict:
+    """내 TEXTOM 계정의 수집리스트(collects) 또는 정제리스트(cleans) 한 쪽. Chrome 에 TEXTOM 이 로그인돼 있어야 한다
+    (DevTools 포트, .env 의 TEXTOM_CDP). 읽기만 하고 TEXTOM 용량은 쓰지 않는다. 정제리스트의 no 가 sv_no 다."""
+    return {"rows": _api("GET", f"/api/textom/{what}", params={"keyword": keyword, "page": page}).json()}
+
+
+@_tool(READ_REMOTE)
+def acrawl_textom_results(sv_no: int, kinds: str = "freq,tfidf,ngram", top: int = 50) -> dict:
+    """TEXTOM 정제 버전(sv_no: acrawl_textom_list cleans 의 no)의 분석 결과 표. kinds: freq·tfidf·ngram (쉼표).
+    표마다 앞 top 행 (total = 전체 행). 읽기만 한다."""
+    return _top(_api("GET", f"/api/textom/results/{sv_no}", params={"kinds": kinds}).json(), top)
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_textom_import(sv_no: int, name: str) -> dict:
+    """TEXTOM 정제 데이터(sv_no)를 내려받아 로컬 수집리스트에 넣는다 (정제 버전 1 포함). TEXTOM 에서 받기만 하고 용량은
+    쓰지 않는다. 만든 데이터셋 정보를 돌려준다."""
+    return _api("POST", f"/api/textom/import/{sv_no}", json={"name": name}).json()
