@@ -1,13 +1,19 @@
+import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import anyio
+import httpx
 import pandas as pd
 import pytest
+import uvicorn
 from conftest import PAID_KEYS
 from mcp import Client
 
@@ -193,6 +199,56 @@ async def test_textom_tools_use_the_logged_in_session(acrawl, tmp_path):
     assert res["freq"]["rows"] == [["사과", "3"], ["배", "3"]] and res["freq"]["total"] == 3
     meta = await call(acrawl, "acrawl_textom_import", sv_no=7, name="사과(TEXTOM)")
     assert meta["origin"] == "textom" and (await call(acrawl, "acrawl_datasets", ds_id=meta["id"]))["versions"][0]["count"] == 2
+
+
+@contextmanager
+def live_web():
+    """웹 서버를 uvicorn 으로 진짜로 켠다 (127.0.0.1 의 빈 포트, lifespan 포함)."""
+    sock = socket.create_server(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(web.app, lifespan="on", log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
+    thread.start()
+    deadline = time.time() + 30
+    while not server.started and thread.is_alive() and time.time() < deadline:
+        time.sleep(0.05)
+    assert server.started, "웹 서버가 켜지지 않았다"
+    try:
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        server.should_exit = True
+        thread.join(30)
+        assert not thread.is_alive(), "웹 서버가 꺼지지 않았다"
+
+
+@pytest.mark.anyio
+async def test_web_server_serves_the_tools_over_http(tmp_path, monkeypatch):
+    import academic_crawler.local.collect as lc
+    monkeypatch.setattr(web, "OUT", tmp_path / "web")
+    monkeypatch.setenv("ACRAWL_DICT_DIR", str(tmp_path / "dict"))
+    monkeypatch.setattr(mcp_server, "REPO", tmp_path)
+    monkeypatch.setattr(lc, "collect", lambda keywords, sources, limit, start, end, full_text, unit=None: [
+        {"source": "naver:news", "title": f"{k} 기사", "content": "본문", "url": f"u{k}", "date": "2026-02-01"} for k in keywords])
+    src = textom_xlsx(tmp_path / "textom.xlsx")
+    with live_web() as base:
+        up = httpx.post(f"{base}/api/upload", files={"file": (src.name, src.read_bytes())}).json()
+        ds = httpx.post(f"{base}/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과"}).json()["id"]
+        async with Client(f"{base}/mcp/") as client:
+            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS
+            assert (await call(client, "acrawl_status"))["web_ui"] == base
+            refused = await tool_error(client, "acrawl_import_file", path=str(src))
+            assert "보유데이터" in refused and f"{base}/#/collect" in refused
+
+            url = (await call(client, "acrawl_export", ds_id=ds, version=1, kinds="freq"))["url"]
+            assert url.startswith(f"{base}/") and not (tmp_path / "out").exists()  # 서버 컴퓨터에 파일을 쓰지 않는다
+            assert pd.read_excel(io.BytesIO(httpx.get(url).content), sheet_name=None)["freq"]["word"].tolist()[0] == "사과"
+            assert "path" in await tool_error(client, "acrawl_export", ds_id=ds, version=1, path=str(tmp_path / "x.xlsx"))
+            assert (await tool_error(client, "acrawl_export", ds_id="nope", version=1)).startswith("데이터를 찾을 수 없습니다")
+
+            job = await wait(client, (await call(client, "acrawl_collect", **COLLECT))["jobs"][0])
+            assert job["state"] == "done" and job["id"] in [j["id"] for j in httpx.get(f"{base}/api/jobs").json()]
+    with live_web() as base:  # 같은 프로세스에서 다시 켜도 된다 (세션 매니저는 켤 때마다 새로)
+        async with Client(f"{base}/mcp/") as client:
+            assert (await call(client, "acrawl_status"))["web_ui"] == base
 
 
 def test_store_and_dictionary_default_to_the_repository_from_any_directory(tmp_path):

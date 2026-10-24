@@ -525,13 +525,31 @@ def test_refine_merge_names_and_groups(client, tmp_path):
 def test_lan_clients_only_from_allowed_networks(monkeypatch):
     from academic_crawler.web import app as web
     monkeypatch.setattr(web, "ALLOW", web.parse_allow("192.168.1.0/24"))
-    get = lambda host: TestClient(web.app, client=(host, 50000)).get("/api/limits")  # noqa: E731
+    get = lambda host: TestClient(web.app, base_url="http://localhost:8765", client=(host, 50000)).get("/api/limits")  # noqa: E731
     assert get("127.0.0.1").status_code == 200 and get("192.168.1.42").status_code == 200
     blocked = get("10.0.0.7")
     assert blocked.status_code == 403 and "ACRAWL_WEB_ALLOW" in blocked.json()["detail"]
     assert get("::ffff:192.168.1.42").status_code == 200
     monkeypatch.setattr(web, "ALLOW", [])  # 비우면 이 컴퓨터만
     assert get("192.168.1.42").status_code == 403 and get("127.0.0.1").status_code == 200
+
+
+def test_host_must_be_an_address_or_a_local_name(monkeypatch):
+    """DNS 리바인딩: 남의 도메인 이름을 이 컴퓨터 주소로 바꿔 놓은 페이지의 요청은 접속 주소가 허용돼도 받지 않는다."""
+    monkeypatch.setattr(web, "ALLOW", web.parse_allow("192.168.1.0/24"))
+
+    def get(client, host):
+        return TestClient(web.app, client=(client, 50000)).get("/api/limits", headers={"host": host}).status_code
+    assert get("192.168.1.42", "evil.example") == 403 and get("127.0.0.1", "evil.example:8765") == 403
+    assert get("192.168.1.42", "192.168.1.28:8765") == 200 and get("127.0.0.1", "localhost:8765") == 200
+    assert get("127.0.0.1", "[::1]:8765") == 200 and get("192.168.1.42", "my-mac.local:8765") == 200
+    assert get("127.0.0.1", "[::1") == 403 and get("127.0.0.1", "0.0.0.0:8765") == 403
+    assert TestClient(web.app).get("/api/limits", headers={"host": "evil.example"}).status_code == 200  # 앱 안 호출(MCP stdio)
+
+
+def test_mcp_without_slash_moves_to_mcp_slash():
+    res = TestClient(web.app, base_url="http://localhost:8765").post("/mcp", json={}, follow_redirects=False)
+    assert res.status_code == 308 and res.headers["location"] == "/mcp/"
 
 
 def test_web_command_rejects_bad_allow():

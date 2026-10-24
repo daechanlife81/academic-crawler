@@ -296,13 +296,31 @@ acrawl local edit data/tokens.jsonl --change "스크린 타임=스크린타임" 
 
 결과는 짧게 돌려준다. 표는 앞 `top` 행과 전체 행 수(`total`)만, 문서는 쪽 단위로 온다.
 수집·정제·토픽은 오래 걸리므로 작업 id 를 바로 돌려주고, 에이전트는 `acrawl_jobs` 로 결과를 기다린다.
-작업은 MCP 서버 프로세스 안에서 돈다. 웹 화면의 '수집중' 행에는 보이지 않고, 끝난 데이터셋만 보인다.
+stdio 서버(`acrawl mcp`)의 작업은 그 프로세스 안에서 돈다. 웹 화면의 '수집중' 행에는 보이지 않고, 끝난 데이터셋만 보인다.
 
 도구 범위:
 - TEXTOM 계정에 쓰는 일(수집 등록·전처리·매트릭스)은 계정 용량을 쓰므로 도구로 두지 않았다. 사용자가 확인하고 CLI(`acrawl textom ...`)로 실행한다.
 - Jev 감성분석(유료)과 삭제는 도구로 두지 않았다. 웹 화면이나 CLI 에서 한다.
 - 읽기 도구에는 MCP read-only 표시를, 바깥 서비스(검색 API, Serper, TEXTOM)를 부르는 도구에는 open-world 표시를 붙였다.
 - `ACRAWL_WEB_OUT` 이 없으면 어느 폴더에서 켜도 저장소의 `out/web` 과 `data/dict` 를 쓴다 (저장소 루트에서 켠 `acrawl web` 과 같은 데이터).
+
+### 다른 컴퓨터에서 쓰기 (HTTP)
+
+`acrawl web` 이 켜져 있으면 같은 도구를 `/mcp/` 주소(Streamable HTTP)로도 쓴다. 웹 서버가 꺼져 있으면 연결되지 않는다.
+접속 허용은 웹 화면과 같다(`--allow`, `ACRAWL_WEB_ALLOW`). `acrawl web` 은 켤 때 주소마다 `MCP:` 줄을 보여 준다. 주소는 `/mcp/` 로 적는다 (`/mcp` 는 `/mcp/` 로 넘긴다).
+웹 화면과 MCP 는 IP 주소, `localhost`, `<컴퓨터 이름>.local` 로만 접속한다. 다른 이름(도메인)으로 오는 요청은 DNS 리바인딩을 막으려고 403 으로 거절한다.
+
+```bash
+uv run acrawl web --port 8765 --allow 192.168.1.0/24                  # 서버 컴퓨터 (예: 192.168.1.28)
+claude mcp add --transport http acrawl http://192.168.1.28:8765/mcp/  # 다른 컴퓨터의 Claude Code
+codex mcp add acrawl --url http://192.168.1.28:8765/mcp/              # 다른 컴퓨터의 Codex
+```
+
+HTTP 로 연결하면 stdio 와 이렇게 다르다.
+- `acrawl_status` 의 `web_ui` 와 토픽 결과의 LDAvis 주소는 접속한 서버 주소(`http://192.168.1.28:8765`)다.
+- `acrawl_import_file` 은 오류를 돌려준다. 경로는 내 컴퓨터가 아니라 서버 컴퓨터의 파일을 가리키기 때문이다. 내 파일은 웹 화면 데이터 수집의 보유데이터 탭에서 올린다.
+- `acrawl_export` 는 서버에 파일을 쓰지 않고 내려받는 주소(`url`)를 돌려준다. `path` 를 주면 오류다.
+- 작업은 웹 서버 안에서 돈다. 그래서 웹 화면 수집리스트에 '수집중' 행으로 보인다.
 
 ## 개발
 

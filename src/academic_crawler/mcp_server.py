@@ -1,4 +1,4 @@
-"""acrawl MCP 서버 (stdio, `acrawl mcp`). Claude Code·Codex 가 acrawl 을 도구로 쓴다.
+"""acrawl MCP 서버. Claude Code·Codex 가 acrawl 을 도구로 쓴다. stdio(`acrawl mcp`)와 웹 서버의 /mcp/(Streamable HTTP)로 연다.
 
 도구는 웹 API(web/app.py)를 같은 프로세스 안에서 부른다. 검사·작업·데이터셋 만들기는 웹 화면과 같은 코드이고,
 데이터는 웹 화면과 같은 저장소에 쌓여 수집리스트·정제리스트에 바로 보인다.
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
@@ -67,21 +68,26 @@ def _api(method: str, path: str, **kw):
     return res
 
 
+def _http_base(ctx: Context) -> str | None:
+    """웹 서버의 /mcp/ 로 부른 요청이면 그 요청이 찾아온 서버 주소 (예 http://192.168.1.28:8765), stdio 면 None."""
+    return f"http://{ctx.headers['host']}" if ctx.headers is not None else None
+
+
 def _top(tables: dict, top: int) -> dict:
     """표({columns, rows, total})는 앞 top 행만 남긴다. total 은 전체 행 수 그대로."""
     return {k: {**t, "rows": t["rows"][:top]} if isinstance(t, dict) and "rows" in t else t for k, t in tables.items()}
 
 
 @_tool(READ_REMOTE)
-def acrawl_status() -> dict:
-    """acrawl 상태. 수집 전에 먼저 부른다. web_ui: 웹 화면 주소 (수집리스트·정제리스트에서 결과를 본다).
+def acrawl_status(ctx: Context) -> dict:
+    """acrawl 상태. 수집 전에 먼저 부른다. web_ui: 웹 화면 주소 (수집리스트·정제리스트에서 결과를 본다. HTTP 연결이면 그 서버 주소).
     sources: 채널마다 id(acrawl_collect 의 sources 값)·label·has_key(.env 키 유무, 키 값은 내보내지 않음)·
     serper(Serper 크레딧을 쓰는 유료 채널)·unavailable(공식 API 가 없어 수집할 수 없는 이유)·requested(KCI 키 신청일).
     limits: 채널별 요청당 건수(page)·최대 건수(max)와 벤더 한도 (naver.month 월 호출, youtube.day_searches 하루 검색 등).
     serper: Serper 남은 크레딧 {state: ok|no_key|error, balance}."""
     from .local.analyze import channel_label
     sources = [{**s, "label": channel_label(s["id"])} for s in _api("GET", "/api/sources").json()]
-    return {"web_ui": WEB_UI, "sources": sources, "limits": _api("GET", "/api/limits").json(),
+    return {"web_ui": _http_base(ctx) or WEB_UI, "sources": sources, "limits": _api("GET", "/api/limits").json(),
             "serper": _api("GET", "/api/serper/balance").json()}
 
 
@@ -122,11 +128,14 @@ def acrawl_collect_academic(keywords: list[str], start_year: int, end_year: int)
 
 
 @_tool(WRITE)
-def acrawl_import_file(path: str, name: str | None = None) -> dict:
+def acrawl_import_file(ctx: Context, path: str, name: str | None = None) -> dict:
     """내 컴퓨터의 파일을 수집리스트(데이터셋)로 가져온다 (웹 화면 보유데이터와 같다). txt 는 한 줄이 문서 하나,
     xlsx·csv 는 제목/본문 머리글이 있으면 그 열, 없으면 A 제목·B 본문·C 채널·D 날짜. TEXTOM 정제데이터 xlsx 는 정제 버전 1 까지
     만들고, 빅카인즈 뉴스 엑셀은 bigkinds:news 채널로 읽는다. path: 절대 경로. name: 데이터명 (기본: 파일 이름).
-    만든 데이터셋 정보(id·count·channels·period)를 돌려준다."""
+    만든 데이터셋 정보(id·count·channels·period)를 돌려준다. HTTP 연결에서는 쓸 수 없다 (웹 화면 보유데이터 탭에서 올린다)."""
+    if base := _http_base(ctx):
+        raise ToolError("HTTP 로 연결한 MCP 에서는 경로가 내 컴퓨터가 아니라 서버 컴퓨터의 파일을 가리켜 가져올 수 없습니다. "
+                        f"웹 화면 데이터 수집의 보유데이터 탭에서 파일을 올리세요: {base}/#/collect")
     file = Path(path).expanduser()
     if not file.is_file():
         raise ToolError(f"파일을 찾을 수 없습니다: {file}")
@@ -135,19 +144,20 @@ def acrawl_import_file(path: str, name: str | None = None) -> dict:
 
 
 @_tool(READ)
-def acrawl_jobs(job_id: str | None = None, kind: str = "", top: int = 50) -> dict:
+def acrawl_jobs(ctx: Context, job_id: str | None = None, kind: str = "", top: int = 50) -> dict:
     """작업 상태. job_id 가 없으면 이 서버에서 시작한 최근 작업 50개 (kind 로 거르기: collect·academic·refine·topic).
     job_id 를 주면 state(running·done·error)·message(진행 문구 또는 오류 이유)·result.
     수집 result 는 dataset(데이터셋 id), 정제 result 는 dataset·version(정제 버전), 토픽 result 는 표들
     (표마다 앞 top 행, total = 전체 행)과 ldavis(웹 화면에서 여는 LDAvis 주소).
-    작업은 이 MCP 서버 프로세스 안에서 돈다. running 이면 몇 초 뒤 다시 부른다."""
+    stdio 면 작업은 이 MCP 서버 프로세스 안에서, HTTP 연결이면 웹 서버 안에서 돌아 웹 화면에 수집중 행으로 보인다.
+    running 이면 몇 초 뒤 다시 부른다."""
     if not job_id:
         return {"jobs": _api("GET", "/api/jobs", params={"kind": kind}).json()}
     job = _api("GET", f"/api/jobs/{job_id}").json()
     if job.get("result"):
         job["result"] = _top(job["result"], top)
         if "ldavis" in job["result"]:
-            job["result"]["ldavis"] = f"{WEB_UI}/api/jobs/{job_id}/ldavis"
+            job["result"]["ldavis"] = f"{_http_base(ctx) or WEB_UI}/api/jobs/{job_id}/ldavis"
     return job
 
 
@@ -219,9 +229,15 @@ def acrawl_topic(ds_id: str, version: int, k: int = 10, mode: Literal["lda", "pe
 
 
 @_tool(WRITE)
-def acrawl_export(ds_id: str, version: int, kinds: str = "freq,tfidf,ngram", path: str | None = None) -> dict:
+def acrawl_export(ctx: Context, ds_id: str, version: int, kinds: str = "freq,tfidf,ngram", path: str | None = None) -> dict:
     """정제 버전의 분석 표를 xlsx 로 저장하고 절대 경로를 돌려준다 (표마다 시트 하나, 전체 행). kinds 는 acrawl_tables 와 같다.
-    path: 저장할 xlsx 파일의 절대 경로 (기본: 저장소의 out/exports/<데이터명>_v<버전>_<분석>.xlsx)."""
+    path: 저장할 xlsx 파일의 절대 경로 (기본: 저장소의 out/exports/<데이터명>_v<버전>_<분석>.xlsx).
+    HTTP 연결이면 파일을 쓰지 않고 내려받는 주소(url)를 돌려준다 (path 는 쓸 수 없다)."""
+    if base := _http_base(ctx):
+        if path:
+            raise ToolError("HTTP 로 연결한 MCP 에서는 서버 컴퓨터에 파일을 쓰지 않으니 path 를 줄 수 없습니다. 돌려주는 url 로 내려받으세요.")
+        _api("GET", f"/api/datasets/{ds_id}")
+        return {"url": f"{base}/api/datasets/{ds_id}/versions/{version}/download?kinds={kinds}"}
     res = _api("GET", f"/api/datasets/{ds_id}/versions/{version}/download", params={"kinds": kinds})
     disposition = Message()
     disposition["content-disposition"] = res.headers["content-disposition"]
