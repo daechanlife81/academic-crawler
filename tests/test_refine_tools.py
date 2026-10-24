@@ -29,6 +29,15 @@ def test_refine_options():
     assert kept(refine(DOCS, spam={"include": ["스마트폰"], "exclude": ["대출"]})) == 1
 
 
+def test_dictionary_words_stay_in_their_own_refine():
+    docs = [{"title": "디지털웰빙 확산", "content": "숏폼중독 청소년과 디지털디톡스 캠프"}]
+    before = refine(docs)[0]["tokens"]
+    joined = refine([{"title": "디지털 웰빙", "content": "숏폼 중독"}],
+                    dictionary=[("디지털 웰빙", "디지털웰빙"), ("숏폼 중독", "숏폼중독")])[0]["tokens"]
+    assert {"디지털웰빙", "숏폼중독"} <= set(joined)
+    assert refine(docs)[0]["tokens"] == before  # 사전 단어가 형태소 분석기에 남아 사전 없는 다음 정제까지 바꾸지 않는다
+
+
 def test_spam_rules_left_to_right():
     from academic_crawler.local.refine import spam_keep
     rules = [{"word": "스마트폰", "type": "include"}, {"word": "대출", "type": "exclude", "op": "and"},

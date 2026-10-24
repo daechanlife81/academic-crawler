@@ -112,3 +112,18 @@ def test_qap_matrix_files_and_textom_messages(tmp_path):
         qap.qap_corr({"A": a}, permutations=10)
     with pytest.raises(ValueError, match="^종속변수 매트릭스는 1개, 독립변수 매트릭스는 1개 이상 선택 해 주세요.$"):
         qap.qap_reg("A", {"A": a}, permutations=10)
+
+
+def test_qap_cli_keeps_same_named_files_apart(tmp_path):
+    from typer.testing import CliRunner
+
+    from academic_crawler.cli import app
+    files = [tmp_path / "before" / "matrix.xlsx", tmp_path / "after" / "matrix.xlsx", tmp_path / "control.xlsx"]
+    for seed, f in enumerate(files):
+        f.parent.mkdir(exist_ok=True)
+        _m(seed).rename_axis("word").to_excel(f)
+    r = CliRunner().invoke(app, ["local", "qap", "reg", *map(str, files), "--permutations", "20", "-o", str(tmp_path / "qap.xlsx")])
+    assert r.exit_code == 0, r.output
+    out = pd.read_excel(tmp_path / "qap.xlsx", sheet_name=None)
+    # 첫 파일(before/matrix)이 종속, 이름이 같은 둘째 파일은 덮어쓰이지 않고 독립변수로 남는다 (웹과 같은 이름 규칙)
+    assert dict(out["qap_info"].values)["종속변수"] == "matrix" and out["qap_coef"]["변수"].tolist() == ["matrix_2", "control"]

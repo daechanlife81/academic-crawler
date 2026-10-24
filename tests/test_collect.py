@@ -237,6 +237,28 @@ def test_youtube_daily_limit_stops_youtube_only(monkeypatch):
     with pytest.raises(httpx.HTTPStatusError):  # 한도 말고 다른 거절은 그대로 실패
         collect("웰빙", ["youtube"])
 
+
+@respx.mock
+def test_http_errors_do_not_leak_api_keys(monkeypatch):
+    import traceback
+
+    import pytest
+
+    from academic_crawler.local import academic
+    monkeypatch.setenv("YOUTUBE_API_KEY", "FAKE-YT-KEY")
+    monkeypatch.setenv("KCI_API_KEY", "FAKE-KCI-KEY")
+    respx.get("https://www.googleapis.com/youtube/v3/search").mock(
+        return_value=httpx.Response(400, json={"error": {"errors": [{"reason": "keyInvalid"}]}}))
+    respx.get(academic.URL).mock(return_value=httpx.Response(503, text="busy"))
+    # YouTube·KCI 는 key 를 URL 파라미터로 보낸다 → 작업 메시지(str)와 로그(traceback)에 URL 이 남으면 안 된다
+    with pytest.raises(httpx.HTTPStatusError) as yt:
+        collect("웰빙", ["youtube"])
+    assert "FAKE-YT-KEY" not in "".join(traceback.format_exception(yt.value)) and "400" in str(yt.value)
+    with pytest.raises(academic.KciError) as kci:
+        academic.collect(["웰빙"], 2024, 2025)
+    assert "FAKE-KCI-KEY" not in "".join(traceback.format_exception(kci.value)) and "503" in str(kci.value)
+
+
 def test_readme_and_collect_page_numbers_come_from_limits():
     import re
     from pathlib import Path

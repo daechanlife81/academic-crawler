@@ -479,6 +479,17 @@ def upload_import(client, path):
     return meta, client.get(f"/api/datasets/{meta['id']}/docs").json()["rows"]
 
 
+def test_upload_example_keeps_channel_and_date(client, tmp_path):
+    path = tmp_path / "보유데이터_예시.xlsx"
+    path.write_bytes(client.get("/api/upload/example").content)
+    meta, rows = upload_import(client, path)  # MCP 경로: 컬럼을 보내지 않는다
+    assert [(r["source"], r["date"]) for r in rows] == [("news", "2026-01-31"), ("blog", "2026-01-31")]
+    up = client.post("/api/upload", files={"file": (path.name, path.read_bytes())}).json()  # 화면 경로: 찾은 컬럼을 되돌려 보낸다
+    meta = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "화면", "title_col": up["detected"]["title"],
+                                                   "content_col": up["detected"]["content"]}).json()
+    assert [r["source"] for r in client.get(f"/api/datasets/{meta['id']}/docs").json()["rows"]] == ["news", "blog"]
+
+
 def test_bigkinds_export_is_recognised(client, tmp_path):
     path = tmp_path / "NewsResult_20240301-20240331.xlsx"
     pd.DataFrame({"뉴스 식별자": ["01100101.20240315093000001", "02100201.20240316120000002"], "일자": [20240315, 20240316],

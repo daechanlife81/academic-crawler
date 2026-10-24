@@ -101,3 +101,32 @@ def test_matrix_data_uses_column_list(respx_mock, client):
     respx_mock.post("/analyze/get_matrix_data").mock(return_value=ok({
         "is_success": True, "column_list": ["", "a", "b"], "data_list": [["a", 0, 3], ["b", 3, 0]], "offset": 2, "total_count": 2}))
     assert client.matrix_data(1) == [{"word": "a", "a": 0, "b": 3}, {"word": "b", "a": 3, "b": 0}]
+
+
+def _client(responses):
+    """responses 를 차례로 내고(예외면 던진다) 마지막 것을 반복하는 클라이언트와, 보낸 요청의 method 목록."""
+    sent = []
+
+    def handler(request):
+        sent.append(request.method)
+        res = responses[min(len(sent), len(responses)) - 1]
+        if isinstance(res, Exception):
+            raise res
+        return res
+    return TextomClient(TextomSession(cookies={}, user_id="me"), delay=0, transport=httpx.MockTransport(handler)), sent
+
+
+def test_writes_retry_only_connection_failures(tmp_path):
+    ok, args = httpx.Response(200, text=""), (["k"], "2026-01-01", "2026-01-31", parse_channels("naver_blog"))
+    # 요청이 TEXTOM 에 닿은 뒤 응답만 잃었으면(읽기 시간 초과·5xx) 유료 수집이 두 번 등록되지 않게 다시 보내지 않는다
+    for lost, error in ((httpx.ReadTimeout("응답 유실"), httpx.ReadTimeout), (httpx.Response(502), TextomError)):
+        c, sent = _client([lost, ok])
+        with pytest.raises(error):
+            c.collect(*args)
+        assert sent == ["POST"]
+    c, sent = _client([httpx.ConnectError("연결 실패"), ok])  # 닿기 전에 실패한 요청은 다시 보낸다
+    c.collect(*args)
+    assert sent == ["POST", "POST"]
+    c, sent = _client([httpx.ReadTimeout("x"), httpx.Response(502), httpx.Response(200, content=b"PK\x03\x04")])  # GET 은 전처럼 3번까지
+    c.download_content(1, tmp_path)
+    assert sent == ["GET"] * 3
