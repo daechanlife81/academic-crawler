@@ -97,7 +97,7 @@ async def test_status_reports_keys_and_limits_without_key_values(acrawl, monkeyp
     assert not sources["google:web"]["has_key"] and not sources["google:facebook"]["has_key"] and sources["google:web"]["serper"]
     assert sources["daum:blog"]["has_key"] and sources["naver:blog"]["label"] == "네이버(블로그)" and sources["daum:news"]["unavailable"]
     assert status["serper"] == {"state": "no_key"} and status["limits"]["youtube"]["day_searches"] == 100
-    assert status["web_ui"] == "http://127.0.0.1:8765" and "kakao-secret" not in res.content[0].text
+    assert status["web_ui"] == "http://127.0.0.1:3001" and "kakao-secret" not in res.content[0].text
 
 
 @pytest.mark.anyio
@@ -166,7 +166,7 @@ async def test_refine_analyze_topic_and_export(acrawl, tmp_path, monkeypatch):
     assert topic["state"] == "done", topic
     words = topic["result"]["topic_words"]
     assert words["columns"] == ["토픽 구분", "토픽 포함단어", "토픽 포함확률"] and len(words["rows"]) == 1 and words["total"] == 6
-    assert topic["result"]["ldavis"] == f"http://127.0.0.1:8765/api/jobs/{topic['id']}/ldavis"
+    assert topic["result"]["ldavis"] == f"http://127.0.0.1:3001/api/jobs/{topic['id']}/ldavis"
 
     out = await call(acrawl, "acrawl_export", ds_id=ds, version=1, kinds="freq", path=str(tmp_path / "x" / "freq.xlsx"))
     assert out == {"path": str((tmp_path / "x" / "freq.xlsx").resolve())}

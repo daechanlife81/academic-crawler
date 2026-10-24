@@ -12,7 +12,7 @@ TEXTOM 내부 API 정리는 [docs/textom-api.md](docs/textom-api.md) 참고 (REA
 ## 웹 화면
 
 ```bash
-uv run acrawl web            # http://127.0.0.1:8000 이 브라우저로 열린다 (--port, --no-open)
+uv run acrawl web            # http://127.0.0.1:3001 이 브라우저로 열린다 (--port, --no-open)
 uv run acrawl web --allow 192.168.1.0/24   # 같은 대역의 다른 컴퓨터도 접속 (.env 의 ACRAWL_WEB_ALLOW 와 같음)
 ```
 
@@ -274,7 +274,7 @@ acrawl local edit data/tokens.jsonl --change "스크린 타임=스크린타임" 
 - Codex: `codex mcp add acrawl -- uv --directory /path/to/academic-crawler run acrawl mcp`
 - 작업 방법(도구 순서, 비용·한도 규칙, 승인 규칙)은 스킬 `.agents/skills/acrawl/SKILL.md` 에 있다.
   Codex 는 `.agents/skills/` 에서, Claude Code 는 같은 폴더를 가리키는 링크 `.claude/skills/acrawl` 에서 읽는다.
-- `acrawl_status` 가 알려 주는 웹 화면 주소는 `http://127.0.0.1:8765` 다. 같은 주소로 보려면 `uv run acrawl web --port 8765` 로 켠다.
+- `acrawl_status` 가 알려 주는 웹 화면 주소는 `http://127.0.0.1:3001` 이다 (`acrawl web` 의 기본 포트).
 
 | 도구 | 하는 일 |
 |---|---|
@@ -311,13 +311,13 @@ stdio 서버(`acrawl mcp`)의 작업은 그 프로세스 안에서 돈다. 웹 �
 웹 화면과 MCP 는 IP 주소, `localhost`, `<컴퓨터 이름>.local` 로만 접속한다. 다른 이름(도메인)으로 오는 요청은 DNS 리바인딩을 막으려고 403 으로 거절한다.
 
 ```bash
-uv run acrawl web --port 8765 --allow 192.168.1.0/24                  # 서버 컴퓨터 (예: 192.168.1.28)
-claude mcp add --transport http acrawl http://192.168.1.28:8765/mcp/  # 다른 컴퓨터의 Claude Code
-codex mcp add acrawl --url http://192.168.1.28:8765/mcp/              # 다른 컴퓨터의 Codex
+uv run acrawl web --allow 192.168.1.0/24                              # 서버 컴퓨터 (예: 192.168.1.28, 포트 3001)
+claude mcp add --transport http acrawl http://192.168.1.28:3001/mcp/  # 다른 컴퓨터의 Claude Code
+codex mcp add acrawl --url http://192.168.1.28:3001/mcp/              # 다른 컴퓨터의 Codex
 ```
 
 HTTP 로 연결하면 stdio 와 이렇게 다르다.
-- `acrawl_status` 의 `web_ui` 와 토픽 결과의 LDAvis 주소는 접속한 서버 주소(`http://192.168.1.28:8765`)다.
+- `acrawl_status` 의 `web_ui` 와 토픽 결과의 LDAvis 주소는 접속한 서버 주소(`http://192.168.1.28:3001`)다.
 - `acrawl_import_file` 은 오류를 돌려준다. 경로는 내 컴퓨터가 아니라 서버 컴퓨터의 파일을 가리키기 때문이다. 내 파일은 웹 화면 데이터 수집의 보유데이터 탭에서 올린다.
 - `acrawl_export` 는 서버에 파일을 쓰지 않고 내려받는 주소(`url`)를 돌려준다. `path` 를 주면 오류다.
 - 작업은 웹 서버 안에서 돈다. 그래서 웹 화면 수집리스트에 '수집중' 행으로 보인다.
@@ -345,7 +345,7 @@ HTTP 로 연결하면 stdio 와 이렇게 다르다.
   <array>
     <string><저장소>/.venv/bin/python3</string>
     <string>-c</string>
-    <string>import os, sys; os.chdir("<저장소>"); sys.argv = ["acrawl", "web", "--port", "8765", "--no-open"]; from academic_crawler.cli import app; app()</string>
+    <string>import os, sys; os.chdir("<저장소>"); sys.argv = ["acrawl", "web", "--port", "3001", "--no-open"]; from academic_crawler.cli import app; app()</string>
   </array>
   <key>EnvironmentVariables</key><dict><key>PYTHONUNBUFFERED</key><string>1</string></dict>
   <key>RunAtLoad</key><true/>

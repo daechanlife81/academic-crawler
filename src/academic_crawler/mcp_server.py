@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 REPO = Path(__file__).resolve().parents[2]
-WEB_UI = "http://127.0.0.1:8765"
+WEB_UI = "http://127.0.0.1:3001"
 
 Unit = Literal["D", "W", "M", "Y"]
 
@@ -69,7 +69,7 @@ def _api(method: str, path: str, **kw):
 
 
 def _http_base(ctx: Context) -> str | None:
-    """웹 서버의 /mcp/ 로 부른 요청이면 그 요청이 찾아온 서버 주소 (예 http://192.168.1.28:8765), stdio 면 None."""
+    """웹 서버의 /mcp/ 로 부른 요청이면 그 요청이 찾아온 서버 주소 (예 http://192.168.1.28:3001), stdio 면 None."""
     return f"http://{ctx.headers['host']}" if ctx.headers is not None else None
 
 
