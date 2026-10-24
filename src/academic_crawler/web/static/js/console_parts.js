@@ -3,7 +3,7 @@ import { $, $$, api, esc, ui, layer, initChart, emptyHtml, waitJob } from "./uti
 import * as C from "./charts.js";
 
 export const ctx = { ds: null, v: null, meta: null, ver: null, sub: null, cache: {} };
-const base = () => `/api/datasets/${ctx.ds}/versions/${ctx.v}`;
+const base = (c = ctx) => `/api/datasets/${c.ds}/versions/${c.v}`;
 
 export async function tables(kind, q = {}) {
   const qs = new URLSearchParams({ kinds: kind, ...q }).toString();
@@ -13,12 +13,16 @@ export const downloadAll = (q) => `${base()}/download?${new URLSearchParams(q)}`
 
 /* ── 분석 상태 (정제 버전·메뉴별 마지막 선택·파라미터·결과) ── */
 export const loadState = () => api(`${base()}/analysis/${ctx.sub}`).catch(() => ({}));
-let saveTimer = null, pending = {};
-export function saveState(patch) {
-  pending = { ...pending, ...patch };
-  clearTimeout(saveTimer);
-  const sub = ctx.sub, url = `${base()}/analysis/${sub}`;
-  saveTimer = setTimeout(() => { const body = pending; pending = {}; api(url, { method: "PUT", json: body }).catch(() => {}); }, 400);
+// to: 저장할 화면 {ds, v, sub}. await 뒤에 저장하는 곳은 기다리기 전의 ctx 복사본을 넘긴다 (기다리는 사이 다른 화면으로 옮겨도 제 화면에 남는다).
+// 버퍼는 화면(URL)마다 따로 둔다: 400ms 안에 두 화면이 저장해도 서로의 패치가 섞이지 않는다
+const saves = new Map();
+export function saveState(patch, to = ctx) {
+  const url = `${base(to)}/analysis/${to.sub}`;
+  const s = saves.get(url) ?? { body: {} };
+  saves.set(url, s);
+  s.body = { ...s.body, ...patch };
+  clearTimeout(s.timer);
+  s.timer = setTimeout(() => { saves.delete(url); api(url, { method: "PUT", json: s.body }).catch(() => {}); }, 400);
 }
 
 /* ── 작업(job) 실행 ── */

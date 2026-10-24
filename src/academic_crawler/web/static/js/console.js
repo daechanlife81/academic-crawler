@@ -26,6 +26,7 @@ export function leave() { $$(".chart").forEach((el) => window.echarts?.getInstan
 
 export async function render(main, params) {
   const meta = params.ds ? await api(`/api/datasets/${params.ds}`).catch(() => null) : null;
+  if (!main.isConnected) return;  // 기다리는 사이 다른 화면을 열었다 (app.js 가 화면마다 #main 을 새로 만든다): ctx 를 건드리지 않는다
   const ver = meta?.versions.find((x) => x.v === +params.v);
   if (!ver) { main.innerHTML = emptyHtml("분석할 정제 데이터를 찾을 수 없습니다. 데이터 분석 화면에서 다시 열어 주세요."); return; }
   const menu = MENUS[params.m] ? params.m : "word";
@@ -67,6 +68,7 @@ export async function render(main, params) {
   $("[data-tok]", main).onclick = () => openWin("preview", { ds: meta.id, v: ver.v }, "preview", 1300, 900);
   const left = $("#c_left", main), right = $("#c_right", main);
   const saved = await loadState();
+  if (!main.isConnected) return;  // 화면 함수는 ctx 가 제 화면일 때만 시작한다 (불러오는 동안의 저장이 다른 화면에 가지 않게)
   try {
     await PAGES[menu][sub](left, right, saved);
   } catch (e) {

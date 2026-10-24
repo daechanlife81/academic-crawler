@@ -3,7 +3,7 @@ import { $, $$, api, esc, ui } from "./util.js";
 import * as C from "./charts.js";
 import { ctx, saveState, runJob, panelTop, descBox, optRow, seg, APPLY_BTN, resultPanel, tableView, chartView, xlsx, fileName } from "./console_parts.js";
 
-const base = () => `/api/datasets/${ctx.ds}/versions/${ctx.v}`;
+const base = (c = ctx) => `/api/datasets/${c.ds}/versions/${c.v}`;
 const col = (t, name) => t.columns.indexOf(name);
 const applyBtn = (wide = true) => `<div class="c_btn ${wide ? "" : "small"}"><button class="${wide ? "btn_main" : "btn mint round"}" id="apply">${APPLY_BTN}</button></div>`;
 const status = `<p class="c_status" id="c_status" hidden></p>`;
@@ -24,7 +24,7 @@ function longTable(body, t, { name, render = (r) => r.map((v) => `<td>${esc(v)}<
 const TOPIC_PARAMS = [["alpha", "Alpha", 0.01, 1, 0.01, 0.5], ["beta", "Beta", 0.01, 1, 0.01, 0.01], ["iterations", "Iterations", 50, 2000, 10, 50],
   ["k", "토픽 수", 2, 30, 1, 10], ["n_words", "토픽 단어 수", 1, 100, 1, 30]];
 const TOPIC_DESC = {
-  perf: "최적의 토픽 개수를 판단하기 위한 Perplexity와 Coherence 점수를 계산합니다.<br><span class=\"guide\">※ Perplexity (복잡도) : 모델의 정확도 판단 지표로, 점수가 낮을수록 정확도가 높습니다.</span><br>" +
+  perf: "최적의 토픽 개수를 판단하기 위한 Perplexity와 Coherence 점수를 계산합니다.<br><span class=\"guide\">※ Perplexity (복잡도) : 모델의 정확도 판단 지표로, -log(perplexity) 값이라 점수가 높을수록(0에 가까울수록) 정확도가 높습니다.</span><br>" +
     "<span class=\"guide\">※ Coherence (응집도) : 토픽의 의미론적 일관성 판단 지표로, 점수가 높을 수록 일관성이 높습니다</span>",
   lda: "토픽 분석으로 유사한 의미를 가진 키워드들을 주제(Topic)으로 묶어 전체 데이터의 잠재적인 의미 구조를 파악합니다.",
 };
@@ -88,6 +88,7 @@ async function topicPage(left, right, saved, perf) {
   });
   if (saved.result) show({ id: saved.job, result: saved.result });
   $("#apply", left).onclick = async () => {
+    const at = { ...ctx };  // 기다리는 동안 다른 화면으로 옮겨도 이 화면의 버전에 돌리고 이 화면의 상태에 저장한다
     if ($("#apply", left).disabled) return ui.alert("분석 중입니다. 분석 완료 후 시도해주세요.");
     if (!(await ui.confirm("토픽 분석을 등록하시겠습니까?"))) return;
     $("#apply", left).disabled = true;
@@ -95,9 +96,9 @@ async function topicPage(left, right, saved, perf) {
     try {
       const body = perf ? { mode: "perf", alpha: p.alpha, beta: p.beta, iterations: p.iterations, k: p.k, n_words: p.n_words, random: false }
         : { mode: "lda", alpha: p.alpha, beta: p.beta, iterations: p.iterations, k: p.k, n_words: p.n_words, random: p.random };
-      const job = await runJob(`${base()}/topic`, { json: body }, (m) => setStatus(left, m));
-      saveState({ params: p, result: { ...job.result, ldavis: undefined }, job: job.id });  // LDAVis 는 /api/jobs/{id}/ldavis 파일로 다시 연다
-      show(job);
+      const job = await runJob(`${base(at)}/topic`, { json: body }, (m) => setStatus(left, m));
+      saveState({ params: p, result: { ...job.result, ldavis: undefined }, job: job.id }, at);  // LDAVis 는 /api/jobs/{id}/ldavis 파일로 다시 연다
+      if (left.isConnected) show(job);
     } catch (e) {
       res.empty(e.message || "토픽 분석을 등록할 수 없습니다.");
     } finally {
@@ -167,6 +168,7 @@ async function qapPage(left, right, saved, mode) {
   });
   if (saved.result) show(saved.result);
   $("#apply", left).onclick = async () => {
+    const at = { ...ctx };
     const perm = +$("#q_perm", left).value;
     if (perm > 5000) return ui.alert("Permutation 값은 최대 5000까지 설정이 가능합니다.");
     const fd = new FormData();
@@ -188,8 +190,8 @@ async function qapPage(left, right, saved, mode) {
     res.loading("분석중입니다.");
     try {
       const job = await runJob(`/api/qap/${mode}`, { method: "POST", body: fd }, (m) => setStatus(left, m));
-      saveState({ params: p, result: job.result, job: job.id });
-      show(job.result);
+      saveState({ params: p, result: job.result, job: job.id }, at);
+      if (left.isConnected) show(job.result);
     } catch (e) {
       res.empty(e.message);
       ui.alert(e.message);
@@ -270,9 +272,10 @@ async function sentiDocPage(left, right, saved) {
       $("#est", left).dataset.usd = e.usd;
     }).catch(() => {});
     $("#apply", left).onclick = async () => {
+      const sent = method, at = { ...ctx };  // 돌리는 동안 모델 탭·화면을 바꿔도 결과는 보낸 모델 밑에, 이 화면의 상태에 저장한다
       const fd = new FormData();
-      fd.append("method", method);
-      if (method === "jev") {
+      fd.append("method", sent);
+      if (sent === "jev") {
         if (!(await ui.confirm(`문서분류 감성 분석을 등록하시겠습니까?\n문서를 TypeSafe(Jev) API로 보내며 예상 비용은 약 $${$("#est", left)?.dataset.usd ?? "?"} 입니다 (선불 크레딧 차감).`))) return;
       } else {
         const f = $("input[name=train]", left).files[0];
@@ -283,10 +286,11 @@ async function sentiDocPage(left, right, saved) {
       $("#apply", left).disabled = true;
       res.loading("분석중입니다.");
       try {
-        const job = await runJob(`${base()}/senti/doc`, { method: "POST", body: fd }, (msg) => setStatus(left, msg));
-        results[method] = job.result;
-        saveState({ params: { method }, results });  // 모델마다 결과를 따로 둔다
-        show(job.result);
+        const job = await runJob(`${base(at)}/senti/doc`, { method: "POST", body: fd }, (msg) => setStatus(left, msg));
+        const model = job.result.model;  // 서버가 실제로 돌린 모델
+        results[model] = job.result;
+        saveState({ params: { method: model }, results }, at);  // 모델마다 결과를 따로 둔다
+        if (left.isConnected && model === method) show(job.result);
       } catch (e) {
         res.empty(e.message || "문서 분류 분석 등록에 실패했습니다.");
       } finally {
@@ -342,16 +346,16 @@ async function sentiWordPage(left, right, saved) {
   });
   if (saved.result) show(saved.result);
   $("#apply", left).onclick = async () => {
+    const at = { ...ctx };
     const n = +($("#est", left).dataset.n || 0);
     if (!(await ui.confirm(n ? `감성어휘 분석을 등록하시겠습니까?\n단어 ${n.toLocaleString()}개를 TypeSafe(Jev) API로 보내며 예상 비용은 약 $${$("#est", left).dataset.usd} 입니다 (선불 크레딧 차감).` : "감성어휘 분석을 등록하시겠습니까?"))) return;
     p.top = +$("#w_top", left).value;
     $("#apply", left).disabled = true;
     res.loading("분석중입니다.");
     try {
-      const job = await runJob(`${base()}/senti/word`, { json: { top: p.top } }, (m) => setStatus(left, m));
-      saveState({ params: p, result: job.result, job: job.id });
-      show(job.result);
-      est();
+      const job = await runJob(`${base(at)}/senti/word`, { json: { top: p.top } }, (m) => setStatus(left, m));
+      saveState({ params: p, result: job.result, job: job.id }, at);
+      if (left.isConnected) { show(job.result); est(); }
     } catch (e) {
       res.empty(e.message);
     } finally {
