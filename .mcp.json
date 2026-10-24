@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "acrawl": {
+      "command": "uv",
+      "args": ["run", "acrawl", "mcp"]
+    }
+  }
+}

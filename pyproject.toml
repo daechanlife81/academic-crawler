@@ -18,6 +18,7 @@ dependencies = [
     "python-multipart>=0.0.32",
     "python-igraph>=1.0.0",
     "typesafe-sdk>=0.7.5",
+    "mcp>=2.3.0",
 ]
 
 [project.scripts]
