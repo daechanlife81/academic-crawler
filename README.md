@@ -323,6 +323,51 @@ HTTP 로 연결하면 stdio 와 이렇게 다르다.
 - 작업은 웹 서버 안에서 돈다. 그래서 웹 화면 수집리스트에 '수집중' 행으로 보인다.
 - 세션 없이(stateless) 돌아서 오래 쉬어도, 웹 서버를 다시 켜도 다시 연결할 필요가 없다. 웹 서버가 꺼져 있는 동안만 쓸 수 없다.
 
+## 웹 서버 상시 실행 (macOS launchd)
+
+다른 컴퓨터에서 웹 화면과 MCP(`/mcp/`)를 계속 쓰려면 `acrawl web` 을 launchd 에 등록한다. 로그인하면 켜지고, 꺼지면 10초 뒤 다시 켜진다.
+
+저장소가 외장 볼륨(`/Volumes/...`)에 있으면 launchd 로 띄운 프로세스는 그 볼륨을 읽지 못한다. 두 가지를 맞춘다.
+- 서버를 돌리는 Python 에 전체 디스크 접근 권한을 준다: 시스템 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한 → `+` →
+  `.venv/bin/python3` 가 가리키는 실제 파일 (`readlink -f .venv/bin/python3`, 예 `~/.local/share/uv/python/cpython-3.14.3-macos-aarch64-none/bin/python3.14`).
+  이 Python 으로 도는 다른 프로그램도 같은 권한을 갖는다.
+- launchd 자신은 그 볼륨의 폴더로 이동하거나 로그 파일을 열지 못한다. 그래서 작업 폴더 이동은 Python 안에서 하고 로그는 홈 폴더에 쓴다.
+
+`~/Library/LaunchAgents/com.acrawl.web.plist` (`<저장소>` 는 저장소 절대 경로, `<홈>` 은 홈 폴더):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.acrawl.web</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string><저장소>/.venv/bin/python3</string>
+    <string>-c</string>
+    <string>import os, sys; os.chdir("<저장소>"); sys.argv = ["acrawl", "web", "--port", "8765", "--no-open"]; from academic_crawler.cli import app; app()</string>
+  </array>
+  <key>EnvironmentVariables</key><dict><key>PYTHONUNBUFFERED</key><string>1</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string><홈>/Library/Logs/acrawl-web.log</string>
+  <key>StandardErrorPath</key><string><홈>/Library/Logs/acrawl-web.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.acrawl.web.plist   # 등록하고 켜기
+launchctl kickstart -k gui/$(id -u)/com.acrawl.web                           # 다시 켜기 (코드를 고친 뒤)
+launchctl bootout gui/$(id -u)/com.acrawl.web                                # 끄기 (plist 를 지우면 다음 로그인에도 안 켜진다)
+tail -f ~/Library/Logs/acrawl-web.log                                        # 로그 (켜질 때 접속 주소가 찍힌다)
+```
+
+- 외장 볼륨에서 처음 켤 때는 파일을 읽는 데 1~2분 걸린다 (그 뒤 다시 켜기는 20초 안팎).
+- launchd 로 켜 둔 동안에는 같은 포트로 `acrawl web` 을 하나 더 켜지 않는다.
+- Mac 이 잠자기에 들어가면 그동안은 접속되지 않는다.
+
 ## 개발
 
 ```bash
