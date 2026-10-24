@@ -251,6 +251,20 @@ async def test_web_server_serves_the_tools_over_http(tmp_path, monkeypatch):
             assert (await call(client, "acrawl_status"))["web_ui"] == base
 
 
+
+def test_mcp_http_has_no_session_to_expire(tmp_path, monkeypatch):
+    """세션이 없어 30분 유휴로 지워지거나 서버를 다시 켜도 끊기지 않는다: 초기화 응답에 세션 id 가 없고, 예전 세션 id 를 보내도 답한다."""
+    monkeypatch.setattr(web, "OUT", tmp_path / "web")
+    headers = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+    with live_web() as base:
+        res = httpx.post(f"{base}/mcp/", json=init, headers=headers)
+        assert res.status_code == 200 and "mcp-session-id" not in res.headers
+        listed = httpx.post(f"{base}/mcp/", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                            headers={**headers, "mcp-session-id": "before-restart"})
+        assert listed.status_code == 200 and "acrawl_status" in listed.text
+
 def test_store_and_dictionary_default_to_the_repository_from_any_directory(tmp_path):
     """ACRAWL_WEB_OUT 없이 어느 폴더에서 켜도 저장소 루트에서 켠 acrawl web 과 같은 out/web·data/dict 를 쓴다."""
     probe = ("import anyio, json\nfrom mcp import Client\nfrom academic_crawler.mcp_server import server\n"
