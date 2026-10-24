@@ -45,8 +45,9 @@ async def _lifespan(_):
 
     from ..mcp_server import server
     # 세션 매니저는 한 번만 run 할 수 있어 켤 때마다 새로 만든다. SDK 의 Host 검사는 정확한 host:port 만 맞춰 보므로
-    # 끄고, 모든 경로의 Host 를 _only_allowed_clients 가 본다
-    mcp = server.streamable_http_app(streamable_http_path="/",
+    # 끄고, 모든 경로의 Host 를 _only_allowed_clients 가 본다. 도구는 요청마다 끝나고 작업은 작업 id 로 따라가므로
+    # 세션 없이(stateless) 연다 → 30분 유휴로 세션이 지워지거나 서버를 다시 켜도 클라이언트가 다시 연결할 필요가 없다
+    mcp = server.streamable_http_app(streamable_http_path="/", stateless_http=True,
                                      transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
     async with server.session_manager.run():
         yield {"mcp": mcp}
