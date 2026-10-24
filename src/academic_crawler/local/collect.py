@@ -186,7 +186,8 @@ def _youtube(http: httpx.Client, keyword: str, limit: int, start, end, unit) -> 
                 log.warning("YouTube 하루 검색 한도(%d회)를 넘어 수집을 멈춥니다 (%d건까지 받음)",
                             limits.YOUTUBE["day_searches"], len(out) + len(got[:limit]))
                 return out + got[:limit]
-            r.raise_for_status()
+            if not r.is_success:  # raise_for_status 의 메시지에는 key 가 든 URL 이 들어간다
+                raise httpx.HTTPStatusError(f"YouTube 응답 오류 (HTTP {r.status_code})", request=r.request, response=r)
             body = r.json()
             for it in body.get("items", []):
                 sn = it["snippet"]
