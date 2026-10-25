@@ -52,7 +52,9 @@ Core task independent spec+quality review; final phase review and fix wave. Focu
 - Task1 fix round2 4a6bc92: 57 covering tests pass; id-only KCI baseline identity addressed. Final scoped spec+quality review PASS, no new material breakage.
 - Task2 API/MCP smoke19 tests passed; additional queued-manual-run midnight regression freezes approved collection window while actual run timestamps stay current. Dedicated API suite9 passed.
 - Full integrated regression: 377 passed in44.96s. New modules/tests Ruff and changed JS syntax pass; existing unrelated whole-file lint debt left unchanged.
-- Browser QA against mocked temporary service: immutable run evidence, source completeness unknown, new/updated/unchanged counts, cost-window approval and alert acknowledgement pass. Header TEXTOM session is intentionally disconnected (expected409); no new JS exceptions. Automatic schedule/pause recheck pending.
+- Browser QA against mocked temporary service: immutable run evidence, source completeness unknown, new/updated/unchanged counts, cost-window approval and alert acknowledgement pass. Automatic enable executed a due schedule, unchanged results created no dataset, pause persisted, and a newly saved definition remained paused with no runs. Header TEXTOM session was intentionally disconnected (expected409); no new JS exceptions. Synthetic server stopped and its temporary data removed.
+- Final integration41015d4 review found two CLI issues: a fresh `tick` outside the repository could use a different default store, and durable error/interrupted runs could exit successfully. Fix70543f6 reuses the shared storage bootstrap and returns nonzero while preserving empty-success/usable-partial behavior; 16 API/CLI tests and Ruff pass. Scoped independent spec+quality re-review PASS.
+- Final full regression after CLI fixes: **384 passed in46.97s**. Existing collection/refinement/analysis defaults remain covered. No live user collections, paid/API/model calls, or user monitor activation occurred.
 - [x] Task1 implemented/reviewed.
-- [ ] Task2 integrated.
-- [ ] Task3 verification/docs complete.
+- [x] Task2 integrated.
+- [x] Task3 verification/docs complete.
