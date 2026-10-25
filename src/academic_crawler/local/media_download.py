@@ -164,7 +164,7 @@ def download(url: str, destination: Path, *, progress=None) -> dict:
                 checksum, count = hashlib.sha256(), 0
                 with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".media-", delete=False) as stream:
                     temporary = Path(stream.name)
-                    while True:
+                    while not response.isclosed():
                         transport.settimeout(_remaining(deadline))
                         chunk = response.read(min(65_536, MAX_BYTES + 1 - count))
                         _remaining(deadline)
@@ -177,6 +177,7 @@ def download(url: str, destination: Path, *, progress=None) -> dict:
                         stream.write(chunk)
                         if progress:
                             progress({"stage": "download", "bytes": count})
+                    _remaining(deadline)
                     if not count or (length is not None and length != count):
                         raise _DownloadError("미디어 파일이 비어 있거나 일부만 다운로드되었습니다.")
                 os.replace(temporary, destination)

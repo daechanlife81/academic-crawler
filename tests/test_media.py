@@ -619,3 +619,46 @@ def test_ocr_failed_unlink_does_not_override_original_and_preserves_other_files(
     assert (work / "frame-001.png").exists() and not (work / "frame-002.png").exists()
     assert preexisting.read_bytes() == b"preexisting frame" and untouched.read_bytes() == b"preexisting data"
     (work / "frame-001.png").unlink()
+
+
+def test_ocr_explicit_tsv_renderer_works_without_tessdata_config_files(source, native, tmp_path, monkeypatch):
+    tessdata = tmp_path / "tessdata"
+    tessdata.mkdir()
+    for language in ("kor", "eng"):
+        (tessdata / f"{language}.traineddata").write_bytes(b"fake pinned language data")
+    assert not (tessdata / "configs").exists()
+    monkeypatch.setattr(media.models, "path", lambda key: tessdata)
+    original = media._run
+    commands = []
+    english = "5\t1\t1\t1\t2\t1\t2\t20\t40\t10\t97.25\tEnglish text\n"
+
+    def render(args, **kwargs):
+        if not args[0].endswith("tesseract"):
+            return original(args, **kwargs)
+        commands.append(args)
+        assert args[args.index("--tessdata-dir") + 1] == str(tessdata)
+        if "-c" in args and args[args.index("-c") + 1] == "tessedit_create_tsv=1":
+            return (HEADER + WORD + english).encode()
+        # Positional 'tsv' tries to read the absent configs/tsv and falls back to plain text.
+        return "<친구> & 자료\nEnglish text\n".encode()
+
+    monkeypatch.setattr(media, "_run", render)
+    legacy = render(["/native/tesseract", "fake.png", "stdout", "--tessdata-dir", str(tessdata),
+                     "-l", "kor+eng", "--oem", "1", "tsv"])
+    with pytest.raises(ValueError, match="TSV 헤더"):
+        media._ocr(legacy, 1280, 720)
+
+    result = media.frames(source[0], work_dir=source[1], max_frames=1)
+    document, = result["documents"]
+    frame, = result["frames"]
+    assert commands[-1][-2:] == ["-c", "tessedit_create_tsv=1"] and "tsv" not in commands[-1]
+    assert result["info"]["settings"]["tessedit_create_tsv"] is True
+    assert document["content"] == frame["text"] == "<친구> & 자료\nEnglish text"
+    assert [word["text"] for word in frame["words"]] == ["<친구> & 자료", "English text"]
+    assert frame["words"][1] == {"text": "English text", "x": 2, "y": 20, "width": 40,
+                                  "height": 10, "confidence": 97.25}
+    assert frame["confidence"] == (89.5 + 97.25) / 2
+    assert document["source"] == "media:ocr" and document["kind"] == "visual_text"
+    assert document["frame_index"] == 1 and document["time_ms"] == 0
+    assert document["media_sha256"] == hashlib.sha256(source[0].read_bytes()).hexdigest()
+    assert document["frame_sha256"] == frame["sha256"]

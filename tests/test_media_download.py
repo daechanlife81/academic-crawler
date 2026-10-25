@@ -24,6 +24,9 @@ class Response(io.BytesIO):
     def getheader(self, name, default=None):
         return self.headers.get(name, default)
 
+    def isclosed(self):
+        return self.closed
+
 
 @pytest.fixture
 def transport(monkeypatch):
@@ -244,3 +247,120 @@ def test_connection_close_response_retains_verified_transport_for_reads_and_dead
     retained = SimpleNamespace(shutdown=lambda how: actions.append("shutdown"), close=lambda: actions.append("close"))
     download._abort(SimpleNamespace(sock=None, _transport=retained))
     assert actions == ["shutdown", "close"]
+
+
+@pytest.fixture
+def real_response_transport(monkeypatch):
+    state = {"wire": b"", "sockets": [], "closed_timeout_attempts": 0}
+
+    class ResponseFile(io.BytesIO):
+        def __init__(self, owner):
+            super().__init__(state["wire"])
+            self.owner = owner
+
+        def close(self):
+            if not self.closed:
+                super().close()
+                self.owner.file_open = False
+                self.owner.finish_close()
+
+    class Socket:
+        def __init__(self, family, kind, protocol):
+            self.closed = self.close_requested = self.file_open = False
+            state["sockets"].append(self)
+
+        def connect(self, address):
+            assert address == ("93.184.216.34", 80)
+
+        def sendall(self, data):
+            assert not self.closed
+
+        def makefile(self, mode):
+            assert mode == "rb" and not self.closed
+            self.file_open = True
+            return ResponseFile(self)
+
+        def settimeout(self, timeout):
+            if self.closed:
+                state["closed_timeout_attempts"] += 1
+                raise OSError("closed fake descriptor")
+            assert 0 < timeout <= 10
+
+        def shutdown(self, how):
+            self.close()
+
+        def close(self):
+            self.close_requested = True
+            self.finish_close()
+
+        def finish_close(self):
+            # Match socket.makefile ownership: Connection.close defers descriptor closure.
+            if self.close_requested and not self.file_open:
+                self.closed = True
+
+    monkeypatch.setattr(download, "_resolve", lambda host, port, timeout:
+                        [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("93.184.216.34", 80))])
+    monkeypatch.setattr(download.socket, "socket", Socket)
+    return state
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_real_http_response_completion_closes_socket_without_timeout_after_close(tmp_path, real_response_transport, chunked):
+    state = real_response_transport
+    content = b"synthetic audio bytes" * 1898 + b"0123456789"
+    assert len(content) == 39868
+    if chunked:
+        headers = b"Transfer-Encoding: chunked\r\n"
+        body = f"{len(content):x}\r\n".encode() + content + b"\r\n0\r\n\r\n"
+    else:
+        headers = f"Content-Length: {len(content)}\r\n".encode()
+        body = content
+    state["wire"] = b"HTTP/1.1 200 OK\r\nContent-Type: audio/mp3\r\nConnection: close\r\n" + headers + b"\r\n" + body
+    destination = tmp_path / "source.bin"
+    destination.write_bytes(b"previous complete file")
+    progress = []
+    result = download.download("http://public.example/audio.mp3", destination, progress=progress.append)
+    assert destination.read_bytes() == content
+    assert result["bytes"] == len(content) and result["sha256"] == hashlib.sha256(content).hexdigest()
+    assert progress[-1] == {"stage": "download", "bytes": len(content)}
+    assert len(state["sockets"]) == 1 and state["sockets"][0].closed
+    assert state["closed_timeout_attempts"] == 0 and not list(tmp_path.glob(".media-*"))
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_real_http_response_truncation_still_fails_and_preserves_destination(tmp_path, real_response_transport, chunked):
+    state = real_response_transport
+    content = b"only a partial body"
+    if chunked:
+        headers = b"Transfer-Encoding: chunked\r\n"
+        body = f"{len(content) + 5:x}\r\n".encode() + content
+    else:
+        headers = f"Content-Length: {len(content) + 5}\r\n".encode()
+        body = content
+    state["wire"] = b"HTTP/1.1 200 OK\r\nContent-Type: audio/mp3\r\nConnection: close\r\n" + headers + b"\r\n" + body
+    destination = tmp_path / "source.bin"
+    destination.write_bytes(b"previous complete file")
+    with pytest.raises(ValueError):
+        download.download("http://public.example/audio.mp3", destination)
+    assert destination.read_bytes() == b"previous complete file"
+    assert all(sock.closed for sock in state["sockets"])
+    assert state["closed_timeout_attempts"] == 0 and not list(tmp_path.glob(".media-*"))
+
+
+def test_closed_completed_response_still_checks_total_deadline_before_commit(tmp_path, real_response_transport, monkeypatch):
+    state = real_response_transport
+    state["wire"] = (b"HTTP/1.1 200 OK\r\nContent-Type: audio/mp3\r\nConnection: close\r\n"
+                     b"Content-Length: 5\r\n\r\naudio")
+    destination = tmp_path / "source.bin"
+    destination.write_bytes(b"previous complete file")
+    clock = [0.0]
+    monkeypatch.setattr(download.time, "monotonic", lambda: clock[0])
+
+    def progress(event):
+        clock[0] = 121.0
+
+    with pytest.raises(ValueError, match="제한 시간"):
+        download.download("http://public.example/audio.mp3", destination, progress=progress)
+    assert destination.read_bytes() == b"previous complete file"
+    assert state["sockets"][0].closed and state["closed_timeout_attempts"] == 0
+    assert not list(tmp_path.glob(".media-*"))

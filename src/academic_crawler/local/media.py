@@ -409,7 +409,8 @@ def frames(path: Path, *, work_dir: Path, name: str = "", media_url: str = "", m
                       "-c:v", "png", "-f", "image2", "-fs", str(MAX_FRAME_BYTES), "-n", str(output)], timeout=30)
                 width, height, frame_sha = _png(output)
                 data = _run([executable, str(output), "stdout", "--tessdata-dir", str(tessdata),
-                             "-l", "kor+eng", "--oem", "1", "tsv"], timeout=30, max_output=2 * 1024 * 1024)
+                             "-l", "kor+eng", "--oem", "1", "-c", "tessedit_create_tsv=1"],
+                            timeout=30, max_output=2 * 1024 * 1024)
                 content, words, confidence = _ocr(data, width, height)
                 os.replace(output, final)
                 created.append(final)
@@ -437,7 +438,7 @@ def frames(path: Path, *, work_dir: Path, name: str = "", media_url: str = "", m
                      "probe": details, "frame_count": count, "document_count": len(documents),
                      "model": {"repo": spec["repo"], "revision": spec["revision"]},
                      "settings": {"sampling": "uniform_start_inclusive_end_exclusive", "max_frames": max_frames,
-                                  "longest_edge": 1280, "languages": "kor+eng", "oem": 1},
+                                  "longest_edge": 1280, "languages": "kor+eng", "oem": 1, "tessedit_create_tsv": True},
                      "runtime": runtime_status(), "confidence_kind": "ocr_engine_word_mean"},
             "notice": ["일부 시점의 문자만 인식합니다. 프레임 사이의 사건·사람·장면을 추정하지 않습니다.",
                        "OCR 점수는 엔진의 단어 점수이며 정확성 확률이 아닙니다."] +
