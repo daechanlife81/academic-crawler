@@ -313,13 +313,14 @@ async function sentiWordPage(left, right, saved) {
     <p class="cost_line" id="est">예상 비용 계산 중…</p><p class="faint">명사만 정제한 데이터는 감성어휘가 적게 잡힙니다. 데이터 전처리에서 형용사·동사를 함께 고르면 더 많이 잡힙니다.</p>
     ${st.jev ? "" : `<p class="err_note">Jev 키가 없습니다 (~/.config/jev/typesafe.env).</p>`}${status}${applyBtn()}`;
   $("#apply", left).disabled = !st.jev;
-  const est = () => api(`${base()}/senti/estimate?kind=word&top=${$("#w_top", left).value}`).then((e) => {
+  // 적용은 보내는 top 으로 예상 비용을 다시 받는다 (number 입력의 change 는 적용 클릭의 mousedown 에 나서 화면의 값이 한 박자 늦다)
+  const est = async (top = +$("#w_top", left).value) => {
+    const e = await api(`${base()}/senti/estimate?kind=word&top=${top}`);
     $("#est", left).textContent = e.requests ? `새로 판정할 단어 ${e.requests.toLocaleString()}개가 TypeSafe API로 전송됩니다 · 예상 비용 약 $${e.usd}` : "모두 판정해 둔 단어입니다 (비용 없음)";
-    $("#est", left).dataset.usd = e.usd;
-    $("#est", left).dataset.n = e.requests;
-  }).catch(() => {});
-  $("#w_top", left).onchange = est;
-  est();
+    return e;
+  };
+  $("#w_top", left).onchange = () => est().catch(() => {});
+  est().catch(() => {});
   const res = resultPanel(right, { title: "감성어휘 분석 결과", tabs: [["summary", "감성어휘 종합"], ["viz", "시각화 결과"]], empty: "[적용]을 누르면 감성어휘를 판정합니다." });
   const show = (r) => res.show((tab, body) => {
     const sum = r.senti_word_summary, words = r.senti_words;
@@ -346,20 +347,21 @@ async function sentiWordPage(left, right, saved) {
   });
   if (saved.result) show(saved.result);
   $("#apply", left).onclick = async () => {
-    const at = { ...ctx };
-    const n = +($("#est", left).dataset.n || 0);
-    if (!(await ui.confirm(n ? `감성어휘 분석을 등록하시겠습니까?\n단어 ${n.toLocaleString()}개를 TypeSafe(Jev) API로 보내며 예상 비용은 약 $${$("#est", left).dataset.usd} 입니다 (선불 크레딧 차감).` : "감성어휘 분석을 등록하시겠습니까?"))) return;
-    p.top = +$("#w_top", left).value;
-    $("#apply", left).disabled = true;
-    res.loading("분석중입니다.");
+    const at = { ...ctx }, top = +$("#w_top", left).value, btn = $("#apply", left);
+    btn.disabled = true;  // 예상 비용을 받는 동안 두 번 눌리지 않게
     try {
-      const job = await runJob(`${base(at)}/senti/word`, { json: { top: p.top } }, (m) => setStatus(left, m));
+      let e;
+      try { e = await est(top); } catch (err) { return ui.alert(`예상 비용을 확인하지 못해 분석을 시작하지 않습니다. ${err.message}`); }  // 유료 호출: 비용을 모른 채 보내지 않는다
+      if (!(await ui.confirm(e.requests ? `감성어휘 분석을 등록하시겠습니까?\n단어 ${e.requests.toLocaleString()}개를 TypeSafe(Jev) API로 보내며 예상 비용은 약 $${e.usd} 입니다 (선불 크레딧 차감).` : "감성어휘 분석을 등록하시겠습니까?"))) return;
+      p.top = top;
+      res.loading("분석중입니다.");
+      const job = await runJob(`${base(at)}/senti/word`, { json: { top } }, (m) => setStatus(left, m));
       saveState({ params: p, result: job.result, job: job.id }, at);
-      if (left.isConnected) { show(job.result); est(); }
+      if (left.isConnected) { show(job.result); est().catch(() => {}); }
     } catch (e) {
       res.empty(e.message);
     } finally {
-      $("#apply", left).disabled = false;
+      btn.disabled = false;
       setStatus(left, "");
     }
   };

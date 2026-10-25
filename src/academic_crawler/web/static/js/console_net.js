@@ -35,6 +35,7 @@ function matrixResult(right, m, q, mode2) {
     else {
       body.innerHTML = loadingHtml("계산 중입니다.");
       const c = await tables(mode2 ? "similarity2" : "similarity", { ...q, coef: tab });
+      if (res.tab !== tab) return;  // 기다리는 사이 다른 탭으로 옮겼다: 늦은 응답으로 표·다운로드를 덮지 않는다
       t = { columns: ["", ...c.columns.slice(1)], rows: c.rows };
     }
     const name = MATRIX_TABS.find(([k]) => k === tab)[1];
@@ -121,6 +122,7 @@ async function mode2Page(left, right, saved) {
   wts.cols = wordTable($("#wt_cols", left), t, { name: "열단어", onChange: () => lock() });
   wts.rows = wordTable($("#wt_rows", left), t, { name: "행단어", onChange: () => lock() });
   if (p.src === "pick") { wts.cols.markWords(p.cols); wts.rows.markWords(p.rows); }
+  else { Object.assign(fileW, { cols: [...p.cols], rows: [...p.rows] }); applied(); }  // 파일로 올린 단어도 1-Mode 처럼 다시 연다
   const showSide = (w) => {
     $$("#m2_tabs button", left).forEach((x) => x.classList.toggle("on", x.dataset.w === w));
     $("#box_cols", left).hidden = w !== "cols"; $("#box_rows", left).hidden = w !== "rows";
