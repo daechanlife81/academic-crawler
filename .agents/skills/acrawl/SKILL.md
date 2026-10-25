@@ -53,3 +53,12 @@ TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 
 - 데이터셋은 저장소의 `out/web/datasets/<id>/` 에 있다. `raw.jsonl` 이 원문, `versions/<v>.jsonl` 이 정제 버전이다. 웹 화면과 같은 곳이라 수집리스트·정제리스트에 바로 보인다.
 - 사용자사전은 `data/dict/<그룹>.tsv`, 내보낸 xlsx 는 `out/exports/` 에 있다.
 - stdio 에서는 작업 목록이 MCP 서버 프로세스의 메모리에 있다. 웹 화면의 '수집중' 행에는 MCP 작업이 보이지 않고, 끝난 데이터셋만 보인다. MCP 서버가 꺼지면 진행 중인 작업도 멈춘다.
+
+## 연구 확장
+
+- `acrawl_comment_estimate(ds_id, ...)`로 저장된 YouTube 영상의 댓글 수집 상한·API 쿼터를 먼저 알린 뒤 `acrawl_collect_comments`를 쓴다. 새 데이터셋은 `acrawl_jobs` 결과의 `dataset`에 있다. 영상별 `complete`·`reason`을 함께 확인한다. 댓글 비활성화·호출 상한 도달은 전수 수집 완료가 아니다.
+- 리뷰·커뮤니티 파일의 평점·원본 ID·부모 ID를 유지하려면 웹의 열 매핑 가져오기 또는 `acrawl research import 파일 mapping.json --preset review`를 쓴다. 기존 업로드 방식은 유지된다.
+- `acrawl_research(ds_id, run_id?)`는 저장된 연구 실행과 수정 이력을 읽는다. `acrawl_evidence`는 실행 당시 원문을 단어·토픽·속성별로 조회하고 재분석하지 않는다. `acrawl_research_export`는 JSON/XLSX/ZIP 다운로드 URL을 돌려준다.
+- 유료 속성별 감성 실행은 MCP에 없다. 웹의 속성별 감성 화면 또는 `acrawl research prepare` → 마스킹 검토 → `acrawl research run`을 쓴다. 실행 전에 전송 문장·속성 기준과 예상 사용량을 확인한다. `suggest`도 먼저 전송 표본을 준비하며, 실제 자동 제안은 승인한 실행에서만 한다.
+- 댓글·리뷰의 첫 정제에서는 중복제거가 꺼져 있다. 동일 문구를 쓴 서로 다른 응답을 임의로 지우지 않기 위함이다.
+- 연구 실행은 데이터셋의 `research/<run_id>/`에 저장된다. 정제 버전 변경·삭제 뒤에도 스냅샷은 남고 `stale`로 표시된다. 데이터셋 삭제 시에는 함께 삭제된다. 서버 재시작 후 완료/부분 결과 조회는 되지만 중단된 외부 호출은 자동 재개하지 않는다.

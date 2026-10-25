@@ -27,7 +27,7 @@ async function wordPage(left, right, saved, { title, kind, viz, ngram = false })
     $("#wt", left).innerHTML = loadingHtml();
     const q = ngram ? { n } : {};
     const t = await tables(kind, q);
-    wt = wordTable($("#wt", left), t, { ngram, name: title, dl: downloadAll({ kinds: kind, ...q }),
+    wt = wordTable($("#wt", left), t, { ngram, evidence: !ngram, name: title, dl: downloadAll({ kinds: kind, ...q }),
       onChange: (rows) => saveState({ words: rows.map((r) => String(r[0])), params: { n } }, at) });
     if (saved.words?.length && (saved.params?.n || 2) === n) { wt.markWords(saved.words); draw(); }
   };

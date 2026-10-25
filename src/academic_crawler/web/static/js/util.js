@@ -146,6 +146,7 @@ export const fmtSize = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(2)} MB` :
 export const yymmdd = (iso) => String(iso || "").slice(2, 10).replace(/-/g, ".");
 export const SOURCE_LABEL = {
   naver: "네이버", daum: "다음", youtube: "YouTube", google: "구글", bigkinds: "빅카인즈", upload: "업로드",
+  comment: "댓글", review: "리뷰", community: "커뮤니티",
   blog: "블로그", news: "뉴스", cafe: "카페", kin: "지식iN", web: "웹문서", video: "동영상", facebook: "페이스북",
 };
 export const sourceLabel = (s) => String(s).split(":").map((p) => SOURCE_LABEL[p] || p).join(" ");

@@ -376,3 +376,38 @@ uv run pytest
 
 TEXTOM 내부 API 는 비공개라 예고 없이 바뀔 수 있다. 엔드포인트는 `src/academic_crawler/textom/client.py` 한 곳에 있다.
 개인 계정·저빈도 사용을 전제로 한다.
+
+## 연구 확장: 댓글·리뷰·속성별 감성과 근거
+
+기존 분석 흐름에 다음 기능을 추가했다. 새 분석도 기존 수집리스트와 정제 버전을 사용한다.
+
+- **YouTube 댓글**: 수집리스트에서 기존 YouTube 영상을 선택해 댓글을 별도 데이터셋으로 모은다. 기본 10개 영상·영상당 100개 댓글·API 요청 100회, 답글은 선택 사항이다. 댓글·답글을 합친 상한과 호출 예산을 지키고, 댓글 비활성화·할당량 소진·상한 도달은 영상별 상태로 남긴다. API가 끝난 경우와 상한 때문에 멈춘 경우를 구분한다.
+- **열 매핑 가져오기**: 리뷰·커뮤니티 CSV/XLSX에서 본문·날짜·URL·원본 ID·부모 ID·평점·평점 척도를 지정한다. 전체 행을 검증한 미리보기에 오류가 없을 때 가져온다. 평점 척도는 자동 추정하지 않는다. 기존 TEXTOM·빅카인즈·위치 기반 업로드는 그대로 쓴다.
+- **속성별 감성**: 이름·설명으로 기준을 최대 10개 정의하거나, 마스킹된 표본에서 자동 제안을 받는다. 제안은 확정 전까지 분석 기준으로 사용하지 않는다. 원문 문장마다 여러 속성의 긍정·중립·부정·혼합·언급 없음을 판정한다. 속성별 비율의 분모는 그 속성을 언급한 고유 문서 수이며, 같은 속성의 긍정·부정이 함께 있으면 혼합이다.
+- **외부 전송 확인**: 이메일·전화번호·명백한 비밀값을 가린 문장과 기준을 먼저 확인한다. 자동 마스킹에는 누락이 있을 수 있어 추가 가림이 가능하다. 비용과 전송 내용의 해시를 승인해야 실제 호출한다. 자동 제안은 Copilot CLI 구독 사용량이 들고, Jev는 입력 토큰 과금이다. 개발·자동 테스트에서는 실제 호출하지 않는다.
+- **근거와 실행 기록**: 단어·토픽·속성 결과에서 원문과 출처로 이동한다. 실행에는 원문·정제 설정·사전·분류 기준·자동 결과·사용자 수정 이력이 남는다. 정제 버전을 바꿔도 당시 스냅샷으로 조회하며 현재 버전과 다르면 표시한다. 데이터셋 삭제 시 연구 기록도 삭제된다.
+- **연구 패키지**: JSON/XLSX/ZIP으로 내려받는다. ZIP에는 원문 스냅샷과 결과, 설정, 해시 목록이 포함된다. 외부 모델의 재실행 결과가 동일하다고 보장하지 않으며, 과거에 미기록된 정보는 복원하지 않는다.
+
+댓글·리뷰는 같은 내용을 쓴 서로 다른 응답을 구분해야 한다. 이 자료들의 첫 정제 화면에서는 중복제거를 꺼두며, 필요하면 연구자가 직접 켠다.
+
+CLI는 웹과 같은 저장소/API를 쓴다.
+
+```bash
+uv run acrawl research comments DATASET_ID --estimate-only
+uv run acrawl research comments DATASET_ID --per-video 100 --request-budget 100
+uv run acrawl research import reviews.csv mapping.json --preset review
+uv run acrawl research prepare DATASET_ID --version 1 --taxonomy taxonomy.json
+uv run acrawl research suggest DATASET_ID --version 1
+uv run acrawl research run DATASET_ID RUN_ID
+uv run acrawl research list DATASET_ID
+uv run acrawl research show DATASET_ID RUN_ID
+uv run acrawl research export DATASET_ID RUN_ID research.zip
+```
+
+`taxonomy.json` 예: `[{"name":"가격","description":"가격 수준·부담·가성비에 대한 평가"}]`.
+`mapping.json` 예: `{"content":"리뷰본문","rating":"별점","rating_scale":"평점척도","platform_id":"리뷰ID"}`.
+`prepare`와 `suggest`는 전송 미리보기를 저장할 뿐 외부 모델을 호출하지 않는다. `run`이 마스킹 문장·기준·견적을 보여주고 실행을 확인한다. 검토한 해시를 명시할 때만 `--approve-hash HASH`로 확인을 대신할 수 있다.
+
+MCP에는 `acrawl_comment_estimate`, `acrawl_collect_comments`, `acrawl_research`, `acrawl_evidence`, `acrawl_research_export`를 추가했다. 기존 도구와 기본 인자는 유지한다. 유료 속성분석 실행은 MCP에 노출하지 않는다. HTTP MCP에서는 연구 패키지를 URL로 받으며 서버가 실행 중이어야 한다.
+
+OpenAlex·인용 관계, 자동 모니터링, 의미 검색·음성/영상 분석은 후속 단계이며 이번 기능에는 포함되지 않는다.

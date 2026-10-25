@@ -266,3 +266,45 @@ def acrawl_textom_import(sv_no: int, name: str) -> dict:
     """TEXTOM 정제 데이터(sv_no)를 내려받아 로컬 수집리스트에 넣는다 (정제 버전 1 포함). TEXTOM 에서 받기만 하고 용량은
     쓰지 않는다. 만든 데이터셋 정보를 돌려준다."""
     return _api("POST", f"/api/textom/import/{sv_no}", json={"name": name}).json()
+
+
+@_tool(READ)
+def acrawl_comment_estimate(ds_id: str, video_ids: list[str] | None = None, per_video: int = 100,
+                            include_replies: bool = False, request_budget: int = 100) -> dict:
+    """수집된 YouTube 영상의 댓글 수집 상한·API 쿼터 견적. 외부 호출 없음. 실행 전에 사용자에게 알린다."""
+    return _api("POST", f"/api/datasets/{ds_id}/youtube-comments/estimate", json={
+        "video_ids": video_ids, "per_video": per_video, "include_replies": include_replies,
+        "request_budget": request_budget}).json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_collect_comments(ds_id: str, video_ids: list[str] | None = None, per_video: int = 100,
+                            include_replies: bool = False, request_budget: int = 100) -> dict:
+    """기존 YouTube 영상에서 댓글을 별도 데이터셋으로 수집한다. 먼저 acrawl_comment_estimate 결과를 알린다.
+    작업 id 반환; acrawl_jobs로 확인. 권한·할당량·댓글 비활성화는 부분 결과와 영상별 상태에 기록한다."""
+    return _api("POST", f"/api/datasets/{ds_id}/youtube-comments", json={
+        "video_ids": video_ids, "per_video": per_video, "include_replies": include_replies,
+        "request_budget": request_budget}).json()
+
+
+@_tool(READ)
+def acrawl_research(ds_id: str, run_id: str | None = None) -> dict:
+    """연구 실행 목록 또는 저장된 실행·원문 스냅샷·속성 기준·수정 이력. 외부 모델 호출 없음."""
+    return _api("GET", f"/api/datasets/{ds_id}/research" + (f"/{run_id}" if run_id else "")).json()
+
+
+@_tool(READ)
+def acrawl_evidence(ds_id: str, run_id: str, word: str = "", topic: int | None = None, aspect: str = "",
+                     source: str = "", page: int = 1, size: int = 50) -> dict:
+    """저장된 연구 실행의 원문 근거. 단어·토픽·속성·채널 필터, 페이지 단위. 재분석·유료 호출 없음."""
+    return _api("GET", f"/api/datasets/{ds_id}/research/{run_id}/evidence",
+                params={"word": word, **({"topic": topic} if topic is not None else {}), "aspect": aspect,
+                        "source": source, "page": page, "size": size}).json()
+
+
+@_tool(READ)
+def acrawl_research_export(ctx: Context, ds_id: str, run_id: str, fmt: Literal["json", "xlsx", "zip"] = "zip") -> dict:
+    """연구 패키지 다운로드 URL (서버가 실행 중이어야 한다). 파일 쓰기·모델 호출 없음.
+    원문·정제설정·기준·결과·수정기록·해시를 포함한다. CLI research export로 로컬 저장도 가능하다."""
+    _api("GET", f"/api/datasets/{ds_id}/research/{run_id}")
+    return {"url": f"{_http_base(ctx) or WEB_UI}/api/datasets/{ds_id}/research/{run_id}/export?fmt={fmt}"}

@@ -284,6 +284,7 @@ const fileRow = (first) => `<div class="file_input_route"><input type="text" rea
 function dataPane() {
   return `<section class="boxcont tline"><h5>데이터업로드</h5><div class="boxcont_body">
       <div id="file_list">${fileRow(true)}</div>
+      <p class="guide"><a class="btn light_grey" href="#/research-import">리뷰·커뮤니티 파일 컬럼 매핑 가져오기</a></p>
       <span class="guide"><b>txt, xlsx, csv</b> 파일만 업로드 가능합니다.<br>한 번에 최대 5개 파일까지 선택이 가능합니다.<br>※ 분리된 수집리스트로 등록</span>
       <div class="upload_guide">
         <p>스프레드시트 파일의 경우 지정된 <u><b>컬럼에 맞는 데이터를 업로드</b></u>하여 시계열 분석 등 추가적인 분석 기능을 활용할 수 있습니다.</p>

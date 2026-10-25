@@ -31,6 +31,7 @@ from ..local.pipeline import (ALL_KINDS, CUSTOM_TYPES, analyze_tables, columns_o
 from ..local.refine import clean_text, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
+from .research import router as research_router
 from .store import Store
 
 load_dotenv()
@@ -379,6 +380,8 @@ class UploadImport(BaseModel):
     name: str = Field(min_length=1)
     title_col: str | None = None
     content_col: str | None = None  # 없으면 TEXTOM 보유데이터 규칙(제목/본문 머리글, 아니면 A·B·C·D 위치)
+    preset: str | None = Field(None, pattern="^(review|community|general)$")
+    mapping: dict[str, str] | None = None
 
 
 def _import_docs(name: str, origin: str, docs: list[dict], info: dict) -> dict:
@@ -397,8 +400,12 @@ def upload_import(req: UploadImport):
     path = next((OUT / "uploads").glob(f"{req.upload_id}.*"), None)
     if path is None:
         raise HTTPException(404, "업로드한 파일을 찾을 수 없습니다.")
-    docs = read_table(path, req.title_col or None, req.content_col or None)
-    return _import_docs(req.name, "upload", docs, {"file": path.name, "title_col": req.title_col, "content_col": req.content_col})
+    if req.preset is not None or req.mapping is not None:
+        docs = read_table(path, req.title_col or None, req.content_col or None, preset=req.preset, mapping=req.mapping)
+    else:
+        docs = read_table(path, req.title_col or None, req.content_col or None)
+    return _import_docs(req.name, "upload", docs, {"file": path.name, "title_col": req.title_col, "content_col": req.content_col,
+                       **({"preset": req.preset, "mapping": req.mapping} if req.preset or req.mapping else {})})
 
 
 # ── 수집리스트 ──────────────────────────────────────────────────────────
@@ -523,7 +530,7 @@ def refine_datasets(req: RefineRequest):
     st = store()
     metas = [st.get(i) for i in dict.fromkeys(req.ids)]
     if len(metas) > 1 and req.merge:
-        docs = [d for m in metas for d in st.docs(m["id"])]
+        docs = [d for m in metas for d in st.docs(m["id"], with_provenance=True)]
         metas = [st.create(f"{metas[0]['name']} 외 {len(metas) - 1}개의 데이터", "merge", docs,
                            {"merged": [{"id": m["id"], "name": m["name"]} for m in metas]})]
     return {"jobs": [submit(f"전처리_{m['name']}", _refine_job, m["id"], req.options, kind="refine", ds=m["id"])["job_id"]
@@ -872,11 +879,24 @@ class TopicReq(BaseModel):
 
 def _topic_job(progress, ds_id: str, v: int, req: TopicReq):
     from ..local import topic
-    docs = store().tokens(ds_id, v)
-    if req.mode == "perf":
-        return topic.performance(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random, progress)
-    progress(f"LDA 토픽모델링 중 (토픽 {req.k}개, {len(docs)}건)")
-    return topic.lda(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random)
+    from .research_store import ResearchStore
+    rs = ResearchStore(store())
+    run = rs.create(ds_id, v, "topic_" + req.mode, {"taxonomy": [], "sentences": []}, params=req.model_dump())
+    docs = [d for d in run["snapshot"]["documents"] if d["tokens"]]
+    try:
+        if req.mode == "perf":
+            result = topic.performance(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random, progress)
+        else:
+            progress(f"LDA 토픽모델링 중 (토픽 {req.k}개, {len(docs)}건)")
+            result = topic.lda(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random)
+        saved = {k: table_json(t, limit=len(t), precision=15) if isinstance(t, pd.DataFrame) else t for k, t in result.items()}
+        if req.mode == "lda":
+            saved["topic_assignments"] = [{"no": d["no"], "topic": int(t)} for d, t in zip(docs, result["topic_docs"]["토픽 구분"])]
+        rs.finish(ds_id, run["id"], saved)
+    except Exception:
+        rs.finish(ds_id, run["id"], {"error": "토픽 분석을 완료하지 못했습니다."}, status="partial")
+        raise
+    return {**result, "research_run": run["id"]}
 
 
 @app.post("/api/datasets/{ds_id}/versions/{v}/topic")
@@ -1199,5 +1219,6 @@ def _mcp_no_slash():
     return RedirectResponse("/mcp/", status_code=308)
 
 
+app.include_router(research_router)
 app.mount("/mcp", _mcp)
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

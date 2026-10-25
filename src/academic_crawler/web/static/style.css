@@ -1012,3 +1012,46 @@ select.w15p { width: 96px; }
 .kw_tbl select { height: 28px; font-size: 12px; }
 .kw_sort { border: 0; background: none; color: #aaa; cursor: pointer; padding: 0 2px; }
 .kw_sort:hover { color: #555; }
+
+/* 연구 화면에만 적용: 기존 TEXTOM 화면의 기본 배치·설정을 바꾸지 않는다. */
+.research { max-width: 1500px; padding: 24px; margin: 0 auto; line-height: 1.65; }
+.research .research_card { margin-bottom: 20px; padding: 24px; background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+.research h2 { margin-bottom: 12px; font-size: 23px; }
+.research h3 { margin-bottom: 12px; font-size: 19px; }
+.research h4 { margin: 12px 0 6px; }
+.research p { margin: 8px 0; }
+.research .research_controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
+.research label:not(.research_approval) { display: flex; flex-direction: column; gap: 5px; font-weight: 500; }
+.research input:not([type=checkbox]), .research select, .research textarea { max-width: 100%; padding: 8px; border: 1px solid #b9b5c4; border-radius: 3px; background: #fff; color: #333; }
+.research input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; }
+.research input[type=number] { width: 125px; }
+.research textarea { width: 100%; resize: vertical; font: inherit; }
+.research textarea[readonly] { background: #f8f7fb; cursor: text; }
+.research .research_controls label:has(input[type=checkbox]) { display: inline-block; padding-bottom: 8px; }
+.research .research_tax_row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(240px, 3fr) auto; align-items: center; gap: 12px; margin: 12px 0; }
+.research .research_mapping { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 16px 0; }
+.research .research_pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.research .research_pair > div { min-width: 0; }
+.research .research_sentence { padding: 16px 0; border-top: 1px solid var(--line); }
+.research .research_text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
+.research .research_meta { color: #666; font-size: 13px; overflow-wrap: anywhere; }
+.research .research_table { overflow: auto; max-height: 520px; margin: 12px 0; }
+.research .research_table table { width: 100%; min-width: 600px; }
+.research .research_table td { max-width: 420px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.research .research_estimate { margin: 16px 0; padding: 16px; background: #f1eef9; border-left: 4px solid var(--violet); }
+.research .research_approval { display: block; margin: 20px 0 12px; padding: 12px; border: 1px solid #a79cc6; border-radius: 3px; }
+.research .research_error { color: #a32632; }
+.research .research_badge { padding: 2px 8px; border-radius: 4px; background: #f0edf6; font-size: 12px; }
+.research .research_link { border: 0; background: none; padding: 2px; color: #66518d; text-decoration: underline; cursor: pointer; }
+.research .research_grow { flex: 1; min-width: 200px; }
+.research a:not(.btn) { color: #66518d; text-decoration: underline; }
+.research pre { max-height: 320px; overflow: auto; padding: 12px; background: #f6f5f8; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.research details { margin: 12px 0; }
+.research summary { cursor: pointer; font-weight: 600; }
+.research mark { padding: 2px 0; background: #fff0ad; color: inherit; }
+.research button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 850px) {
+  .research { padding: 12px; }
+  .research .research_card { padding: 16px; }
+  .research .research_pair, .research .research_tax_row { grid-template-columns: 1fr; }
+}

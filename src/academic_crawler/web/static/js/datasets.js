@@ -62,6 +62,7 @@ export function channelKind(m) {
   }
   return Object.entries(groups).map(([p, ks]) => `${sourceLabel(p)}${ks.some(Boolean) ? `(${ks.filter(Boolean).join(",")})` : ""}`).join(" ");
 }
+const researchActions = (m) => `<div class="pd20"><a class="btn light_grey" href="#/research?ds=${esc(m.id)}">연구·근거</a>${Object.keys(m.channels || {}).some((s) => s === "youtube" || s === "youtube:video") ? ` <a class="btn light_grey" href="#/youtube-comments?ds=${esc(m.id)}">YouTube 댓글 수집</a>` : ""}</div>`;
 const termOf = (m) => (m.info?.start ? `${m.info.start}~${m.info.end}` : m.period ? `${m.period[0]}~${m.period[1]}` : "-");
 
 export async function render(main, params) {
@@ -123,7 +124,7 @@ export async function render(main, params) {
     const eyeOf = (m, src) => `<button class="btn line lavender sm" data-preview="${m.id}" data-src="${esc(src)}"><i class="fas fa-eye"></i> 미리보기</button>`;
     if (picked.every((m) => m.origin === "upload")) {
       box.innerHTML = `<section class="pd20"><table class="tbl01"><thead><tr><th>데이터명</th><th>수집날짜</th><th>용량</th><th>원문</th></tr></thead>
-        <tbody>${picked.map((m) => `<tr><td class="l">${esc(m.name)}</td><td>${esc(m.created.slice(0, 10))}</td><td>${fmtSize(m.size)}</td><td>${eyeOf(m, "")}</td></tr>`).join("")}</tbody></table></section>`;
+        <tbody>${picked.map((m) => `<tr><td class="l">${esc(m.name)}</td><td>${esc(m.created.slice(0, 10))}</td><td>${fmtSize(m.size)}</td><td>${eyeOf(m, "")}</td></tr>`).join("")}</tbody></table>${picked.map(researchActions).join("")}</section>`;
       return;
     }
     const sections = await Promise.all(picked.map(async (m) => {
@@ -142,7 +143,7 @@ export async function render(main, params) {
           return `<tr><td>${esc(sourceLabel(p))}</td><td>${esc(k ? sourceLabel(k) : "-")}</td><td>${c.count.toLocaleString()}</td><td>${fmtSize(c.size)}</td><td>${eye(c.source)}</td></tr>`; }).join("");
       }
       return `<section class="pd20"><div class="boxchoice preview"><h6>▸ ${esc(m.name)}</h6><span>${esc(termOf(m).replace("~", " ~ "))}</span></div>
-        <table class="tbl01 mt15"><thead><tr>${headRow}</tr></thead><tbody>${body}</tbody></table></section>`;
+        <table class="tbl01 mt15"><thead><tr>${headRow}</tr></thead><tbody>${body}</tbody></table>${researchActions(m)}</section>`;
     }));
     box.innerHTML = sections.join("");
   };
