@@ -149,6 +149,36 @@ def acrawl_academic_analysis(dataset_ids: list[str]) -> dict:
     return _api("POST", "/api/academic/analyze", json={"dataset_ids": dataset_ids}).json()
 
 
+@_tool(READ)
+def acrawl_monitors(monitor_id: str | None = None, run_id: str | None = None, page: int = 1, size: int = 50) -> dict:
+    """로컬 모니터링 조건·실행 이력·새 발견/변경 문서를 읽는다. 외부 수집 없음.
+    ID 없으면 목록, monitor_id만 주면 조건과 이력, run_id도 주면 해당 실행의 변화 원문(페이지별).
+    검색에 안 보인 문서는 삭제로 판단하지 않는다. 전체 스냅샷은 실행 export 경로로 내려받는다."""
+    if not monitor_id:
+        if run_id:
+            raise ToolError("run_id를 조회하려면 monitor_id도 필요합니다.")
+        return _api("GET", "/api/monitors").json()
+    if run_id:
+        return _api("GET", f"/api/monitors/{monitor_id}/runs/{run_id}", params={"page": page, "size": size}).json()
+    return {"monitor": _api("GET", f"/api/monitors/{monitor_id}").json(),
+            **_api("GET", f"/api/monitors/{monitor_id}/runs").json()}
+
+
+@_tool(READ)
+def acrawl_monitor_estimate(config: dict) -> dict:
+    """모니터링 조건의 현재 검색 기간과 1회 요청·USD·일일 실행 상한을 계산한다. 외부 호출 없음.
+    무료 채널·익명 OpenAlex만 지원한다. name,keyword 필수; kind,sources,provider,interval_hours 등 선택."""
+    return _api("POST", "/api/monitors/estimate", json=config).json()
+
+
+@_tool(WRITE)
+def acrawl_monitor_create(config: dict, baseline_dataset: str | None = None) -> dict:
+    """모니터링 조건을 일시정지 상태로 저장한다. 수집·활성화는 하지 않는다.
+    활성화·실행은 웹 화면 또는 CLI에서 사용자가 조건·사용량을 승인해야 한다. MCP에 실행 도구는 없다."""
+    body = {**config, **({"baseline_dataset": baseline_dataset} if baseline_dataset else {})}
+    return _api("POST", "/api/monitors", json=body).json()
+
+
 @_tool(WRITE)
 def acrawl_import_file(ctx: Context, path: str, name: str | None = None) -> dict:
     """내 컴퓨터의 파일을 수집리스트(데이터셋)로 가져온다 (웹 화면 보유데이터와 같다). txt 는 한 줄이 문서 하나,

@@ -33,6 +33,7 @@ from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_c
 from ..textom.session import SessionError, from_cdp
 from .research import router as research_router
 from .scholarly import router as scholarly_router
+from .monitor import MonitorScheduler, router as monitor_router
 from .store import Store
 
 load_dotenv()
@@ -44,7 +45,7 @@ LONG_TABLES = {"documents"}  # 화면에는 앞 ROW_LIMIT 행만 (전체는 xlsx
 
 
 @asynccontextmanager
-async def _lifespan(_):
+async def _lifespan(application):
     from mcp.server.transport_security import TransportSecuritySettings
 
     from ..mcp_server import server
@@ -54,7 +55,13 @@ async def _lifespan(_):
     mcp = server.streamable_http_app(streamable_http_path="/", stateless_http=True,
                                      transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
     async with server.session_manager.run():
-        yield {"mcp": mcp}
+        scheduler = MonitorScheduler(store())
+        application.state.monitor_scheduler = scheduler
+        scheduler.start()
+        try:
+            yield {"mcp": mcp}
+        finally:
+            scheduler.stop()
 
 
 app = FastAPI(title="acrawl", lifespan=_lifespan)
@@ -1276,5 +1283,6 @@ def _mcp_no_slash():
 
 app.include_router(research_router)
 app.include_router(scholarly_router)
+app.include_router(monitor_router)
 app.mount("/mcp", _mcp)
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

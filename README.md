@@ -410,7 +410,7 @@ uv run acrawl research export DATASET_ID RUN_ID research.zip
 
 MCP에는 `acrawl_comment_estimate`, `acrawl_collect_comments`, `acrawl_research`, `acrawl_evidence`, `acrawl_research_export`를 추가했다. 기존 도구와 기본 인자는 유지한다. 유료 속성분석 실행은 MCP에 노출하지 않는다. HTTP MCP에서는 연구 패키지를 URL로 받으며 서버가 실행 중이어야 한다.
 
-자동 모니터링, 의미 검색·음성/영상 분석은 후속 단계다. OpenAlex·학술 관계는 아래 기능으로 추가했다.
+의미 검색·음성/영상 분석은 후속 단계다. OpenAlex·학술 관계와 자동 모니터링은 아래 기능으로 추가했다.
 
 생성 백엔드는 Copilot → Codex 순서다. 외부 전송용 subprocess에는 저장소·도구 사용 권한을 주지 않으며, 인증 파일을 복사하지 않는다. Copilot은 환경변수 또는 OS 인증 저장소의 인증을 이용한다. Codex CLI가 빈 도구 목록을 증명하지 못하면 폴백을 실행하지 않고 `tools_not_disabled`로 표시한다. 이 경우 속성 기준은 직접 입력할 수 있다.
 
@@ -437,3 +437,39 @@ uv run acrawl research academic DATASET_A DATASET_B -o academic.xlsx
 ```
 
 MCP는 기존 `acrawl_collect_academic`에 `provider="openalex"`, `limit`을 선택적으로 받는다. 기존 호출은 KCI 그대로다. `acrawl_academic_estimate`는 외부 요청 없이 견적을 계산하고, `acrawl_academic_analysis(dataset_ids)`는 저장 자료만 비교한다. OpenAlex 계정 키를 사용하려면 견적과 선불 차감 가능성을 사용자에게 알린 뒤 `use_api_key=true`, `approved_usage=true`를 함께 준다. HTTP API도 같은 승인 조건을 검사한다.
+
+## 자동 모니터링: 저장 조건·변화·알림
+
+수집 메뉴의 **자동 모니터링**에서 이름·검색어·출처·실행 주기·최근 검색 일수·출처별 문서 상한을 저장한다. 기존 수집리스트의 **이 조건으로 모니터링**으로 검색 조건과 비교 기준을 가져올 수도 있다. 저장 직후에는 **일시정지** 상태다. 사용량 미리보기를 확인한 뒤 한 번 실행하거나 자동 실행을 활성화한다. 조건을 변경하려면 새 정의를 저장해 과거 조건을 보존한다.
+
+- **실행과 사용량**: 기본 24시간 간격·최근 7일·출처별 100건이다. 1~168시간 간격, 최근 1~30일, 출처별 최대 1,000건을 지정한다. 실행 전 요청·YouTube 검색·USD·하루 실행 횟수의 상한을 표시한다. 자동 실행은 무료 포털 채널과 익명 OpenAlex를 사용하며, Serper·OpenAlex 계정 키·TEXTOM 계정 쓰기·유료 감성분석은 포함하지 않는다. 한도는 다른 수집과 공유하므로 실제 API 한도에 걸릴 수 있다. 개발·자동 테스트에서는 모의 수집기만 사용했다.
+- **일정의 수명**: 웹 서버가 실행 중일 때 30초마다 일정을 확인한다. 서버 종료·절전 중에는 확인하지 않는다. 놓친 실행은 한 번으로 합치고, 완료 시점에서 다음 간격을 계산한다. `acrawl monitor tick`으로 이미 활성화한 일정의 실행 시각을 확인할 수도 있다. stdio MCP에는 자동 일정 스레드가 없고 정의·조회·견적만 제공한다.
+- **변화와 원문**: 원래 데이터는 유지하고 새로 발견하거나 내용·메타데이터가 바뀐 문서를 별도 데이터셋으로 만든다. 변함없는 문서만 있으면 데이터셋을 추가하지 않는다. 출처와 안정적 ID·DOI·URL·내용으로 구분하며, 원래 ID·출처는 실행 증거에 남긴다. URL이나 내용만으로 구분하는 문서는 값이 바뀌면 새 문서로 잡힐 수 있다. ‘새 발견’은 새 발행과 다르다. 검색에 없는 문서는 삭제로 처리하지 않는다.
+- **검색 범위의 해석**: UTC의 당일을 끝으로 하는 이동 기간이다. OpenAlex는 공식 발행일 범위 필터를 사용한다. KCI는 연도 조회 결과를 월·연도 정밀도에 맞춰 보수적으로 거른다. KCI의 1월 1일 표기는 월 미상일 수 있어 연도 전체와 비교하며, 날짜 미제공·해석 불가는 남긴다. 따라서 정확한 일 단위 창 밖의 KCI 논문이 포함될 수 있다. 기존 포털 수집기는 전수 여부를 알려주지 않으므로 `complete:null`로 저장하며, 완료 표시가 전수 수집을 뜻하지 않는다. [OpenAlex 발행일 필터](https://help.openalex.org/api/filtering/).
+- **중복 실행·오류**: 스레드·프로세스가 실행 잠금을 공유한다. 실행 도중 일시정지해도 시작한 수집의 결과는 보존한다. HTTP·인증·응답 오류가 있으면 받은 결과까지 기록하고 자동 실행을 일시정지한다. 정상적인 문서 상한 도달은 계속 관측할 수 있다. 비정상 종료 후 미완료 실행이 발견되면 중단 기록을 남기고 일시정지하며, 외부 호출을 자동 재시도하지 않는다.
+- **앱 내 알림과 기록**: 기본적으로 새 발견 1건 이상, 변경 문서 또는 부분·오류 실행에 알림을 남긴다. 읽음 처리는 결과와 별도로 보존한다. 대시보드에서 읽지 않은 알림을 보고, 모니터링 화면에서 실행별 새 발견·변경 그래프와 원문 근거를 확인한다. 메일·메신저·웹훅은 전송하지 않는다. 실행 JSON에는 조건·입력 해시·검색 범위·관측 원문 전체·변화·수집 상태가 포함된다.
+
+조건 파일 `monitor.json` 예:
+
+```json
+{"name":"디지털 웰빙 추적","keyword":"디지털 웰빙","kind":"portal","sources":["google:news"],"interval_hours":24,"lookback_days":7,"limit":100,"alert_threshold":1}
+```
+
+```bash
+uv run acrawl monitor create monitor.json
+uv run acrawl monitor list
+uv run acrawl monitor estimate MONITOR_ID
+uv run acrawl monitor run MONITOR_ID
+uv run acrawl monitor enable MONITOR_ID
+uv run acrawl monitor disable MONITOR_ID
+uv run acrawl monitor history MONITOR_ID
+uv run acrawl monitor ack MONITOR_ID RUN_ID
+uv run acrawl monitor export MONITOR_ID RUN_ID monitor-run.json
+uv run acrawl monitor tick
+```
+
+`create --baseline DATASET_ID`는 기존 원문을 비교 기준으로 복사한다. 원래 데이터셋을 나중에 지워도 기준 스냅샷은 유지된다. `run`은 현재 검색 기간을 포함한 `input_hash`, `enable`은 저장 조건의 `config_hash`를 검토한 경우에만 `--approve-hash HASH`로 확인을 대신할 수 있다. 과거 실행을 덮어쓰거나 정제·모델 분석을 자동 실행하지 않는다.
+
+MCP의 `acrawl_monitors(monitor_id?, run_id?, page?, size?)`로 조건·이력·변화를 읽고, `acrawl_monitor_estimate(config)`로 견적을 계산한다. `acrawl_monitor_create(config, baseline_dataset?)`는 일시정지 정의만 만든다. 활성화·실행 도구는 MCP에 없으며 웹 또는 CLI에서 승인한다.
+
+저장 위치는 웹 데이터 경로의 `monitors/<id>/`다. `config.json`·`baseline.json`·`meta.json`, 불변 실행 `runs/<run_id>.json`, 별도 `acknowledgements.json`이 남는다. 이력은 자동 삭제하지 않는다. 정의·알림 목록과 다음 관측의 비교에는 저장된 실행을 읽으므로 장기간 많은 원문을 모으면 디스크와 조회 시간이 증가한다.

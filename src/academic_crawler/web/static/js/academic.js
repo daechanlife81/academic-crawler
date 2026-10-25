@@ -78,7 +78,8 @@ export async function render(main, params) {
     results.innerHTML = `<section class="research_card"><h3>분석 범위</h3><p>원문 ${fmt(s.input_rows)}행 · 고유 자료 ${fmt(s.unique_works)}개 · 중복 후보 ${fmt(s.duplicate_rows)}행 · DOI 있는 고유 자료 ${fmt(s.doi_works)}개</p>
       <p class="guide">${data.datasets.map((d) => `${esc(d.name)} (${fmt(d.count)}행)`).join(" · ")}<br>수집 상한과 메타데이터 누락으로 전체 학술 모집단을 대표하지 않을 수 있습니다. 미제공 인용수는 ‘알 수 없음’으로 표시합니다.
         OpenAlex 목록은 저자가 100명을 넘는 논문에서 일부만 제공할 수 있습니다.</p>
-      ${data.datasets.filter((d) => d.info?.collection).map((d) => `<p>${esc(d.name)}: ${d.info.collection.complete ? "검색 결과 전체 수집" : "일부 결과 수집"} · ${fmt(d.info.collection.requests)}회 요청
+      ${data.datasets.filter((d) => d.info?.collection).map((d) => d.info.monitor_id ? `<p>${esc(d.name)}: 모니터링에서 새로 발견·변경된 자료입니다.
+        <a href="#/monitors?id=${esc(d.info.monitor_id)}&run=${esc(d.info.run_id)}">실행 당시 전체 관측·수집 범위 보기</a></p>` : `<p>${esc(d.name)}: ${d.info.collection.complete === true ? "검색 결과 전체 수집" : d.info.collection.complete === false ? "일부 결과 수집" : "전수 여부 알 수 없음"} · ${fmt(d.info.collection.requests)}회 요청
         ${esc((d.info.collection.keywords || []).map((k) => `${k.keyword}: ${k.returned}/${k.total ?? "?"} (${k.reason})`).join(" · "))}</p>`).join("")}
       <div class="research_controls"><a class="btn light_grey" href="/api/academic/export?${query}&fmt=json" download>JSON 내보내기</a>
       <a class="btn light_grey" href="/api/academic/export?${query}&fmt=xlsx" download>XLSX 내보내기</a></div>

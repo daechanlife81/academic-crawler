@@ -27,6 +27,7 @@ V1_TOOLS = {"acrawl_status", "acrawl_estimate", "acrawl_collect", "acrawl_collec
             "acrawl_textom_list", "acrawl_textom_results", "acrawl_textom_import"}
 RESEARCH_TOOLS = {"acrawl_comment_estimate", "acrawl_collect_comments", "acrawl_research", "acrawl_evidence", "acrawl_research_export"}
 ACADEMIC_TOOLS = {"acrawl_academic_estimate", "acrawl_academic_analysis"}
+MONITOR_TOOLS = {"acrawl_monitors", "acrawl_monitor_estimate", "acrawl_monitor_create"}
 COLLECT = {"keywords": ["사과"], "sources": ["naver:news"], "start": "2026-01-01", "end": "2026-03-31"}
 
 
@@ -82,11 +83,11 @@ def child_env(**extra) -> dict:
 @pytest.mark.anyio
 async def test_tool_list_is_the_v1_table_with_annotations(acrawl):
     tools = {t.name: t.annotations for t in (await acrawl.list_tools()).tools}
-    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS  # 유료 속성분석 실행은 노출하지 않는다
+    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS
     assert {n for n, a in tools.items() if a.read_only_hint} == {
         "acrawl_status", "acrawl_estimate", "acrawl_jobs", "acrawl_datasets", "acrawl_docs", "acrawl_tables", "acrawl_network",
         "acrawl_textom_list", "acrawl_textom_results", "acrawl_comment_estimate", "acrawl_research", "acrawl_evidence", "acrawl_research_export",
-        "acrawl_academic_estimate", "acrawl_academic_analysis"}
+        "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate"}
     assert tools["acrawl_collect"].open_world_hint and tools["acrawl_collect_academic"].open_world_hint
     assert not tools["acrawl_refine"].open_world_hint and not any(a.destructive_hint for a in tools.values())
 
@@ -236,7 +237,7 @@ async def test_web_server_serves_the_tools_over_http(tmp_path, monkeypatch):
         up = httpx.post(f"{base}/api/upload", files={"file": (src.name, src.read_bytes())}).json()
         ds = httpx.post(f"{base}/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과"}).json()["id"]
         async with Client(f"{base}/mcp/") as client:
-            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS
+            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS
             assert (await call(client, "acrawl_status"))["web_ui"] == base
             refused = await tool_error(client, "acrawl_import_file", path=str(src))
             assert "보유데이터" in refused and f"{base}/#/collect" in refused
@@ -301,6 +302,6 @@ def test_acrawl_mcp_answers_over_stdio_without_importing_the_web_app(tmp_path):
         proc.stdin.close()
         proc.wait(10)
         watchdog.cancel()
-    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS
+    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS
     imported = err.read_text()
     assert "mcp.server" in imported and "academic_crawler.web" not in imported

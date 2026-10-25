@@ -16,9 +16,11 @@ import * as research from "./research.js";
 import * as researchImport from "./research_import.js";
 import * as youtubeComments from "./youtube_comments.js";
 import * as academic from "./academic.js";
+import * as monitors from "./monitors.js";
 
 // group: 왼쪽 메뉴 대분류, bare: 사이드바·헤더 없는 새 창 화면
 const ROUTES = {
+  monitors: { title: "자동 모니터링", page: monitors, group: "collect" },
   academic: { title: "학술 관계·비교", page: academic, group: "collect" },
   research: { title: "연구·근거", page: research },
   "research-import": { title: "리뷰·커뮤니티 가져오기", page: researchImport, group: "collect" },

@@ -57,6 +57,8 @@ TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 
 
 ## 연구 확장
 
+- 자동 모니터링은 웹 **자동 모니터링** 또는 `acrawl monitor`를 쓴다. `acrawl_monitor_create(config, baseline_dataset?)`는 일시정지 정의만 저장하며, `acrawl_monitor_estimate(config)`와 `acrawl_monitors(monitor_id?, run_id?)`는 외부 호출 없이 읽는다. 실행·활성화는 MCP에 없고, 웹/CLI에서 기간·주기·요청 상한을 승인해야 한다. 무료 채널·익명 OpenAlex만 자동 실행한다. 웹 서버가 켜진 동안 확인하며 CLI `tick`도 이미 활성화한 일정만 실행한다. 알림은 앱 안에만 남긴다. 누락을 삭제로 해석하거나 새 발견을 새 발행으로 설명하지 않는다. 포털의 complete:null과 KCI의 월/연도 날짜 정밀도를 확인한다. 오류·비정상 중단 시 일시정지하며 외부 요청을 자동 재시도하지 않는다.
+
 - 학술 관계·비교는 `acrawl_academic_analysis(dataset_ids)` 또는 `acrawl research academic DATASET_A DATASET_B -o academic.xlsx`로 읽는다. 외부 조회 없이 DOI·OpenAlex ID 중복 후보, 선택 자료 내부 인용, ID가 있는 공저자·기관 관계, 출처·연도·언어별 메타데이터 범위를 보여준다. 원본을 삭제하지 않는다. OpenAlex에는 한국 논문도 있으므로 국내·해외 집단으로 설명하지 않는다. 인용수 미제공을 0으로 취급하지 않는다. 공저자·기관 연결은 표시 노드 사이만 계산하고 가중치는 전체 선택 자료를 쓴다.
 
 - `acrawl_comment_estimate(ds_id, ...)`로 저장된 YouTube 영상의 댓글 수집 상한·API 쿼터를 먼저 알린 뒤 `acrawl_collect_comments`를 쓴다. 새 데이터셋은 `acrawl_jobs` 결과의 `dataset`에 있다. 영상별 `complete`·`reason`을 함께 확인한다. 댓글 비활성화·호출 상한 도달은 전수 수집 완료가 아니다.

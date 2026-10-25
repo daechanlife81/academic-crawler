@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from .export import write_tables
 from .local import limits
 from .research_cli import app as research_app
+from .monitor_cli import app as monitor_app
 
 app = typer.Typer(no_args_is_help=True, help=__doc__)
 textom = typer.Typer(no_args_is_help=True, help="TEXTOM 계정 자동화 (브라우저 로그인 세션 사용)")
@@ -27,6 +28,7 @@ dict_app = typer.Typer(no_args_is_help=True, help="사용자사전: 그룹별 '�
 app.add_typer(local, name="local")
 app.add_typer(dict_app, name="dict")
 app.add_typer(research_app, name="research")
+app.add_typer(monitor_app, name="monitor")
 
 
 
