@@ -134,7 +134,8 @@ def test_upload_identity_changes_between_ingestion_and_probe_fail(client, queued
     assert media.store().get(started["media_id"])["state"] == "error"
 
 
-def test_download_forwarding_preserves_signed_provenance_without_summary_leak(client, queued, monkeypatch):
+@pytest.mark.parametrize("operation", ["transcribe", "frames"])
+def test_download_forwarding_preserves_signed_provenance_without_summary_leak(client, queued, monkeypatch, operation):
     calls = []
     url = "https://public.example/media.wav?token=secret"
     final = "https://cdn.example/file?signature=private"
@@ -152,10 +153,26 @@ def test_download_forwarding_preserves_signed_provenance_without_summary_leak(cl
     for response in (client.get("/api/media"), client.get("/api/jobs"), client.get(f"/api/jobs/{started['job_id']}"),
                      client.get(f"/api/media/{mid}")):
         assert "secret" not in response.text and "signature" not in response.text
-    run, detail = start_run(client, queued, monkeypatch, mid)
-    assert detail["result"]["source"]["source_url"] == url
-    assert client.get(detail["result"]["manifest"]).json()["source"]["final_url"] == final
-    assert "secret" not in client.get(f"/api/jobs/{run['job_id']}").text
+    run, detail = start_run(client, queued, monkeypatch, mid, operation)
+    result = detail["result"]
+    assert result["source"]["source_url"] == url
+    assert result["info"]["media_url"] == url and result["documents"][0]["url"] == url
+    frozen = client.get(result["manifest"]).json()
+    assert frozen["source"]["source_url"] == url and frozen["source"]["final_url"] == final
+    assert frozen["info"]["media_url"] == url and frozen["documents"][0]["url"] == url
+    datasets = client.get("/api/datasets")
+    assert "secret" not in datasets.text and "signature" not in datasets.text
+    dataset_info = next(row["info"] for row in datasets.json() if row["id"] == result["dataset"])
+    assert dataset_info == {k: v for k, v in result["info"].items() if k != "media_url"}
+    assert not {"media_url", "source_url", "final_url"} & dataset_info.keys()
+    assert web.store().docs(result["dataset"])[0]["url"] == url
+
+    from academic_crawler import mcp_server
+    monkeypatch.setattr(mcp_server, "_api", client.request)
+    for listing in (mcp_server.acrawl_datasets(), mcp_server.acrawl_datasets(result["dataset"])):
+        assert "secret" not in json.dumps(listing) and "signature" not in json.dumps(listing)
+    for response in (client.get("/api/media"), client.get("/api/jobs"), client.get(f"/api/jobs/{run['job_id']}")):
+        assert "secret" not in response.text and "signature" not in response.text
 
 
 @pytest.mark.parametrize("stage", ["download", "probe"])

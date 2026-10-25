@@ -255,7 +255,9 @@ def _run_job(progress, media_id, run_id):
             # Core output is plaintext; Store's HTML cleaner must receive escaped literals.
             rows = [{**doc, **{k: escape(doc[k]) for k in ("title", "content", "abstract_en") if k in doc}}
                     for doc in documents]
-            dataset = web().store().create(config["name"], "local", rows, info)["id"]
+            # Dataset summaries are public to ordinary lists; references stay in owned evidence.
+            dataset_info = {k: v for k, v in info.items() if k not in ("media_url", "source_url", "final_url")}
+            dataset = web().store().create(config["name"], "local", rows, dataset_info)["id"]
         manifest = f"/api/media/{media_id}/runs/{run_id}/export"
         result = {"media_id": media_id, "run_id": run_id, "config": config, "source": src,
                   "documents": documents, "info": info, "notice": output.get("notice", []),

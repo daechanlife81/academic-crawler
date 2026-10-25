@@ -39,7 +39,7 @@ export async function render(main, params) {
   const show = (selector, value) => { $(selector, main).textContent = value; };
   const drawModels = () => {
     $("[data-models]", main).innerHTML = modelStates.filter((m) => ["whisper", "ocr"].includes(m.key)).map((m) => `<article><h4>${esc(m.title)} (${esc(m.key)})</h4>
-      <p>무료 파일 다운로드 ${fmt(m.download_bytes)}바이트 (약 ${fmt(Math.ceil(m.download_bytes / 1000000))}MB) · 파일 ${m.model_ready ? "준비됨" : "미준비"} · 실행 환경 ${m.runtime_ready ? "준비됨" : "미준비"}</p>
+      <p>예상 무료 파일 다운로드 ${fmt(m.download_bytes)}바이트 (약 ${fmt(Math.ceil(m.download_bytes / 1000000))}MB) · 파일 ${m.model_ready ? "준비됨" : "미준비"} · 실행 환경 ${m.runtime_ready ? "준비됨" : "미준비"}</p>
       ${!m.runtime_ready ? `<p>설치 안내: <code>${esc(m.install_hint)}</code></p>` : ""}<button class="btn light_grey" data-setup="${esc(m.key)}" ${preparing || m.model_ready ? "disabled" : ""}>${esc(m.key)} 파일 준비 · 무료 다운로드</button></article>`).join("");
   };
   const loadList = async () => {
