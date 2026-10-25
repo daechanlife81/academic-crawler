@@ -5,7 +5,8 @@ from copy import deepcopy
 
 FIELDS = ("kind", "platform_id", "parent_id", "parent_url", "parent_title", "published_at", "rating", "rating_scale",
           "engagement", "provenance", "journal", "doi", "authors", "institutions", "openalex_id", "authorships",
-          "referenced_works", "cited_by_count", "language", "work_type", "authors_count", "is_retracted", "is_oa")
+          "referenced_works", "cited_by_count", "language", "work_type", "authors_count", "is_retracted", "is_oa",
+          "cue_id", "start_ms", "end_ms")
 
 
 def _authorships(value) -> bool:
@@ -36,15 +37,15 @@ def extra_fields(doc: dict) -> dict:
             if value < 0 or (field == "rating_scale" and value == 0):
                 raise ValueError(f"{field}: 허용 범위를 벗어났습니다.")
         elif field == "kind":
-            if value not in ("document", "review", "comment"):
-                raise ValueError("kind: document/review/comment 중 하나여야 합니다.")
+            if value not in ("document", "review", "comment", "transcript"):
+                raise ValueError("kind: document/review/comment/transcript 중 하나여야 합니다.")
         elif field in ("authors", "institutions"):
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise ValueError(f"{field}: 문자열 목록이 필요합니다.")
         elif field == "referenced_works":
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise ValueError("referenced_works: 문자열 목록이 필요합니다.")
-        elif field in ("cited_by_count", "authors_count"):
+        elif field in ("cited_by_count", "authors_count", "start_ms", "end_ms"):
             if type(value) is not int or value < 0:
                 raise ValueError(f"{field}: 음수가 아닌 정수가 필요합니다.")
         elif field in ("is_retracted", "is_oa"):
@@ -67,6 +68,10 @@ def extra_fields(doc: dict) -> dict:
         out[field] = deepcopy(value)
     if "rating" in out and "rating_scale" in out and out["rating"] > out["rating_scale"]:
         raise ValueError("rating: rating_scale 보다 클 수 없습니다.")
+    if ("start_ms" in out) != ("end_ms" in out):
+        raise ValueError("start_ms/end_ms: 시작과 종료 시간이 함께 필요합니다.")
+    if "start_ms" in out and out["end_ms"] <= out["start_ms"]:
+        raise ValueError("end_ms: start_ms 보다 커야 합니다.")
     return out
 
 
