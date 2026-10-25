@@ -41,6 +41,25 @@ def test_create_paused_and_baseline_survives_original_dataset_deletion(stores):
     assert result["dataset"] is None
 
 
+@pytest.mark.parametrize("fields", [{"doi": "10.1234/abc"}, {}])
+def test_existing_kci_store_baseline_matches_recollection_and_keeps_raw_id(stores, fields):
+    store, monitors = stores
+    original = document(id="ART123", source="kci:article", **fields)
+    baseline = store.create("KCI 기준", "academic", [original])
+    saved = store.docs(baseline["id"])
+    assert "id" not in saved[0]
+    meta = monitors.create({**SPEC, "kind": "academic", "provider": "kci"},
+                           baseline={"dataset": baseline["id"], "documents": saved}, now=NOW)
+    result = monitors.run(meta["id"], lambda *a, **kw: collected([original]), manual=True, now=NOW)
+    assert result["stats"] == {"observed": 1, "new": 0, "updated": 0, "unchanged": 1}
+    assert result["dataset"] is None and not result["alert"]
+    assert result["documents"][0]["id"] == "ART123"
+    updated = monitors.run(meta["id"], lambda *a, **kw: collected([{**original, "content": "바뀜"}]), manual=True, now=NOW)
+    assert updated["stats"]["updated"] == 1
+    different_source = monitors.run(meta["id"], lambda *a, **kw: collected([{**original, "source": "other"}]), manual=True, now=NOW)
+    assert different_source["stats"]["new"] == 1
+
+
 def test_new_repeat_updated_dedup_and_absence_is_never_deletion(stores):
     store, monitors = stores
     meta = monitors.create({**SPEC, "alert_threshold": 2}, now=NOW)
@@ -190,6 +209,22 @@ def test_partial_observations_commit_but_missing_keys_pause(stores):
     assert partial["status"] == "partial" and partial["alert"] and not monitors.get(meta["id"])["enabled"]
     repeated = monitors.run(meta["id"], lambda *a, **kw: collected([document()]), manual=True, now=NOW)
     assert repeated["stats"]["unchanged"] == 1
+
+
+@pytest.mark.parametrize("reason,enabled", [("invalid_records", False), ("incomplete_page", False), ("limit", True)])
+def test_openalex_partial_response_errors_pause_but_normal_limit_continues(stores, reason, enabled):
+    store, monitors = stores
+    meta = monitors.create({**SPEC, "kind": "academic"}, now=NOW)
+    monitors.set_enabled(meta["id"], True, now=NOW)
+    original = document(source="openalex:work", openalex_id="W123")
+    result = monitors.run(meta["id"], lambda *a, **kw: collected([original], False, reason), now=NOW)
+    assert result["status"] == "partial" and result["alert"]
+    assert monitors.get(meta["id"])["enabled"] is enabled
+    assert bool(monitors.get(meta["id"])["next_run"]) is enabled
+    info = store.get(result["dataset"])["info"]
+    assert info["keywords"] == [SPEC["keyword"]] and info["sources"] == ["openalex:work"]
+    assert info["provider"] == "openalex" and info["full_text"] is False
+    assert {"start": info["start"], "end": info["end"]} == result["window"]
 
 
 def test_persistence_failure_does_not_advance_seen_or_keep_orphan_dataset(stores, monkeypatch):

@@ -229,9 +229,12 @@ class MonitorStore:
                                           {"docs": [], "channels": [], "complete": False, "reason": safe_reason(error)}, seen)
                 result["sequence"] = meta["run_count"]
                 if result["changes"]:
+                    info = {"monitor_id": mid, "run_id": rid, "collection": result["collection"], "window": result["window"],
+                            "keywords": [spec.keyword], "sources": [c["source"] for c in estimate(spec, now=current)["channels"]],
+                            "start": result["window"]["start"], "end": result["window"]["end"], "full_text": False,
+                            **({"provider": spec.provider} if spec.kind == "academic" else {})}
                     dataset = self.store.create(f"{spec.name} · {result['finished']}", "academic" if spec.kind == "academic" else "local",
-                                                [c["document"] for c in result["changes"]],
-                                                {"monitor_id": mid, "run_id": rid, "collection": result["collection"], "window": result["window"]})
+                                                [c["document"] for c in result["changes"]], info)
                     result["dataset"] = dataset["id"]
                 _write(path / "runs" / f"{rid}.json", result)
             except Exception:
@@ -247,7 +250,7 @@ class MonitorStore:
                 meta = _read(path / "meta.json")
                 errors = [c.get("reason", "") for c in result["collection"].get("channels", [])]
                 pause = result["status"] == "error" or any(r == "missing_key" or r == "timeout" or r == "collection_failed"
-                         or r.startswith("http_") or r in ("network_error", "malformed_response") for r in errors)
+                         or r.startswith("http_") or r in ("network_error", "malformed_response", "invalid_records", "incomplete_page") for r in errors)
                 meta["enabled"] = meta["enabled"] and not pause
                 meta.update(active_run=None, next_run=_stamp(finished + timedelta(hours=spec.interval_hours)) if meta["enabled"] else None)
                 _write(path / "meta.json", meta)

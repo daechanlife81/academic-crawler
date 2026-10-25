@@ -125,6 +125,24 @@ def test_kci_filters_year_scope_locally_and_keeps_unknown_dates_explicit(monkeyp
     assert "KCI" in result["estimate"]["coverage_notice"]
 
 
+@pytest.mark.parametrize("now,dates,expected", [
+    (NOW, ["2026-10-01", "2026-09-01", "2026-11-01", "2026-01-01", "", "invalid"],
+     ["2026-10-01", "2026-01-01", "", "invalid"]),
+    (datetime(2027, 1, 3, tzinfo=UTC), ["2026-12-01", "2026-01-01", "2027-01-01", "2026-11-01", "2025-01-01"],
+     ["2026-12-01", "2026-01-01", "2027-01-01"]),
+])
+def test_kci_synthesized_dates_use_conservative_month_and_year_overlap(monkeypatch, now, dates, expected):
+    monkeypatch.setattr(monitoring.portal, "has_key", lambda s: True)
+    calls = []
+    monkeypatch.setattr(academic, "collect", lambda *a: calls.append(a) or [{"source": "kci:article", "date": d} for d in dates])
+    result = monitoring.collect({"name": "논문", "keyword": "x", "kind": "academic", "provider": "kci"}, now=now)
+    assert [d["date"] for d in result["docs"]] == expected
+    assert result["complete"] is None and "conservative" in result["scope"]
+    assert "1월 1일" in result["estimate"]["coverage_notice"]
+    if now.year == 2027:
+        assert calls == [(["x"], 2026, 2027, 100)]
+
+
 def test_identity_is_source_scoped_prioritized_and_query_preserving():
     assert monitoring.identity({"source": "a", "platform_id": "1", "id": "2"}) != monitoring.identity({"source": "b", "platform_id": "1"})
     assert '"platform_id","1"' in monitoring.identity({"platform_id": "1", "id": "2"})

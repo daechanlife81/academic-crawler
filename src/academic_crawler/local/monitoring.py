@@ -4,7 +4,8 @@ import hashlib
 import json
 import math
 import re
-from datetime import UTC, datetime, timedelta
+from calendar import monthrange
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -87,7 +88,7 @@ def estimate(spec, *, now=None):
             "youtube_searches": sum(c["calls_upper_bound"] for c in channels if c["source"] == "youtube"),
             "serper_credits": 0, "usd": round(sum(c["usd"] for c in channels), 6),
             "auth": "anonymous" if spec.kind == "academic" and spec.provider == "openalex" else "free",
-            "coverage_notice": COVERAGE_NOTICE + (" KCI는 연도 범위로 조회한 뒤 일자별로 거르며 발행일은 월/연도에서 추정될 수 있습니다."
+            "coverage_notice": COVERAGE_NOTICE + (" KCI는 연도 범위로 조회한 뒤 발행 기간과의 겹침을 보수적으로 확인합니다. 월의 1일은 해당 월 전체, 1월 1일은 월 미제공과 구분할 수 없어 연도 전체로 봅니다. 날짜 미제공·해석 불가는 포함하며 정확한 발행일을 뜻하지 않습니다."
                                                      if spec.kind == "academic" and spec.provider == "kci" else ""),
             "per_day_runs_upper_bound": math.ceil(24 / spec.interval_hours)}
 
@@ -102,6 +103,19 @@ def safe_reason(error):
     if isinstance(error, academic.KciError) and (match := re.fullmatch(r"KCI 응답 오류 \(HTTP (\d{3})\)", str(error))):
         return f"http_{match[1]}"
     return "collection_failed"
+
+
+def _kci_overlaps(value, start, end):
+    try:
+        published = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return True
+    first, last = published, published
+    if published.month == published.day == 1:
+        last = published.replace(month=12, day=31)
+    elif published.day == 1:
+        last = published.replace(day=monthrange(published.year, published.month)[1])
+    return first <= end and last >= start
 
 
 def collect(spec, *, now=None, progress=None):
@@ -134,8 +148,8 @@ def collect(spec, *, now=None, progress=None):
                     raise portal.MissingKey()
                 if source == "kci:article":
                     got = academic.collect([spec.keyword], start.year, end.year, spec.limit)
-                    # KCI의 월/연도 수준 날짜와 날짜 미제공 문서는 범위가 불명확하다.
-                    got = [d for d in got if not d.get("date") or start.isoformat() <= d["date"] <= end.isoformat()]
+                    # 기존 KCI의 1일은 실제 발행일이 아니라 월/연도에서 만든 값이다.
+                    got = [d for d in got if _kci_overlaps(d.get("date"), start, end)]
                 else:
                     limit = min(spec.limit, limits.YOUTUBE["page"] * limits.YOUTUBE["pages"]) if source == "youtube" else spec.limit
                     got = portal.collect(spec.keyword, [source], limit=limit, start=start, end=end, full_text=False, unit=None)
@@ -144,7 +158,7 @@ def collect(spec, *, now=None, progress=None):
                 channels.append({"source": source, "returned": len(got), "complete": None, "reason": "coverage_unknown"})
             except Exception as error:  # noqa: BLE001 - 다른 채널의 성공 결과를 보존하는 수집 경계.
                 channels.append({"source": source, "returned": 0, "complete": False, "reason": safe_reason(error)})
-        scope = "KCI year search followed by local date filtering; unknown publication-date precision" if spec.kind == "academic" else "Bounded official search APIs/RSS; snippets only; unknown coverage"
+        scope = "KCI year search followed by conservative publication-interval overlap: day 01 means full month; January 01 means ambiguous full year; missing/unparseable dates retained; unknown precision/coverage" if spec.kind == "academic" else "Bounded official search APIs/RSS; snippets only; unknown coverage"
     complete = False if any(c["complete"] is False for c in channels) else (None if any(c["complete"] is None for c in channels) else True)
     return {"docs": docs, "channels": channels, "complete": complete, "window": usage["window"],
             "estimate": usage, "scope": scope}
@@ -189,12 +203,16 @@ def _url(value):
 
 def identity(doc):
     source = str(doc.get("source") or "")
+    doi = normalize_doi(doc.get("doi"))
+    url = _url(doc.get("url"))
     for field in ("platform_id", "id"):
+        # 기존 Store는 KCI의 raw id를 저장하지 않으므로 저장된 DOI/URL과 동일하게 해석한다.
+        if field == "id" and source == "kci:article" and (doi or url):
+            continue
         if isinstance(doc.get(field), (str, int)) and not isinstance(doc[field], bool) and str(doc[field]).strip():
             return json.dumps([source, field, str(doc[field]).strip()], ensure_ascii=False, separators=(",", ":"))
-    doi = normalize_doi(doc.get("doi"))
     oid = normalize_openalex(doc.get("openalex_id"))
-    key = ["doi", doi] if doi else ["openalex", oid] if oid else ["url", _url(doc.get("url"))]
+    key = ["doi", doi] if doi else ["openalex", oid] if oid else ["url", url]
     if not key[1]:
         key = ["content", fingerprint(doc)]
     return json.dumps([source, *key], ensure_ascii=False, separators=(",", ":"))
