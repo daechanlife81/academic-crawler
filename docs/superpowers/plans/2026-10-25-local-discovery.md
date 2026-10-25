@@ -63,6 +63,7 @@ Ownership: new web/static/js/discovery.js; app.js route, index.html nav, dataset
 - Preflight8b96f25, clean feature branch feat/research-evidence; prior384 tests pass.
 - Ruling: split the remaining broad phase4 into local discovery/transcript ingestion now, ASR/pretrained embeddings/media fetching later — existing dependencies support a useful local workflow without new services — synonym/multilingual recall and automatic audio transcription remain limited.
 - Ruling: recompute each bounded query and freeze JSON evidence, with no persistent executable index — avoids stale embeddings and unsafe serialization — repeated large searches cost CPU and snapshots grow disk usage.
+- Execution: core and UI have disjoint file ownership and frozen API shapes. Run these independent tasks in parallel under the developer's parallel-execution instruction; backend integration follows the core review gate.
 - [ ] Task1 core implemented/reviewed.
 - [ ] Task2 backend integrated/reviewed.
 - [ ] Task3 UI/docs complete/reviewed.
