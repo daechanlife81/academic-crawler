@@ -454,6 +454,28 @@ uv run acrawl discovery job JOB_ID --server http://127.0.0.1:3001
 
 반복 LSA·TF-IDF 검색은 실제 검색 문자열·순서·설정이 같은 최근 두 자료의 프로세스 내 인덱스를 재사용한다. E5 문서 벡터는 실제 텍스트·모델·설정 해시로 구분한 숫자 배열과 JSON으로 `cache/embeddings`에 저장한다. 문서 ID·검색 근거는 벡터 캐시에 넣지 않는다. 기록 목록은 파일 크기·수정 시각을 확인한 요약 사이드카를 읽고, 없거나 손상된 요약은 원본에서 복구한다. 고정 검색 JSON·원문 스냅샷은 변경하지 않는다. 모델·벡터 캐시·검색 기록은 자동 삭제하지 않아 디스크 사용량이 늘어난다.
 
+## 미디어 전사·프레임 OCR
+
+웹 **미디어 전사·프레임 OCR**에서 음성·영상 파일을 올리거나 공개 HTTP(S) 직접 파일 주소를 내려받는다. 최대 250MiB·30분이며 MP4/MOV/MKV/WebM/WAV/FLAC/MP3/OGG/AAC 계열을 지원한다. 다운로드는 각 리디렉션의 공개 IP를 검증하고 최대 120초로 제한한다. 로그인·쿠키·사이트 전용 추출은 제공하지 않는다. 가져오기와 음성 전사·프레임 OCR은 각각 직접 실행하며 자동 처리하지 않는다.
+
+서버에 FFmpeg·ffprobe·Tesseract 5가 필요하다. macOS에서는 `brew install ffmpeg tesseract`로 설치한다. 음성 인식 실행 환경은 `uv sync --extra research-ai`로 설치하고, 웹 모델 준비 버튼 또는 `acrawl discovery setup-model whisper`/`ocr`로 알려진 파일만 준비한다. Whisper 모델은 약 1.65GB, 한국어·영어 OCR 파일은 합계 5,790,503바이트다. 준비는 네트워크에 따라 오래 걸릴 수 있으며 추론 중에는 모델을 다운로드하지 않는다.
+
+- **음성 전사**: 고정 Whisper large-v3-turbo 리비전을 CPU int8·4스레드·VAD로 실행한다. 언어는 자동·한국어·영어 중 선택한다. 제한된 FFmpeg 변환으로 mono 16kHz PCM을 만들고 실제 길이·완전성을 검사한다. 변환 길이가 프로브와 1초 넘게 다르거나 변환 파일이 크기 상한에 닿으면 거절하며 자동으로 앞부분만 읽지 않는다. 최대 5,000구간·전체 1,000,000자다. 화자는 추정하지 않고 오인식 가능성을 표시한다.
+- **프레임 OCR**: 기본 10개·최대 30개 시점을 균등하게 뽑고 긴 변 1280px 이하로 저장한다. 고정 Tesseract 한국어·영어 fast 모델로 글자와 단어 상자·엔진 점수를 기록한다. 시점은 0초를 포함하고 끝 시점은 제외한다. 엔진 점수는 정확성 확률이 아니며 프레임 사이의 사건이나 인물·사물 정체를 추정하지 않는다.
+- **근거와 연결**: 전사문은 시간 구간, OCR은 프레임 번호·시간·이미지 해시와 함께 일반 데이터셋으로 만든다. 첫 정제에서는 중복제거를 꺼 반복 구간·프레임을 유지한다. 빈 인식 결과는 데이터셋을 만들지 않으며, 빈 OCR 프레임도 실행 기록에는 남는다. 원본·실행 설정·모델 리비전·전사문·프레임은 `media/<id>/`에 보존하고 고정 JSON으로 내보낸다. 원래 데이터셋을 삭제해도 실행 근거는 남는다.
+
+```bash
+# 실행 중인 acrawl web 서버에 제출한다. --server 기본값: http://127.0.0.1:3001
+uv run acrawl media upload lecture.mp4 --name "강의"
+uv run acrawl media download https://example.org/public-audio.mp3
+uv run acrawl media transcribe MEDIA_ID --language ko
+uv run acrawl media frames MEDIA_ID --max-frames 10
+uv run acrawl media run MEDIA_ID RUN_ID
+uv run acrawl media export MEDIA_ID RUN_ID media-result.json
+```
+
+MCP는 `acrawl_media`로 목록·실행을 읽고, `acrawl_import_media`(stdio 로컬 파일만), `acrawl_download_media`, `acrawl_transcribe_media`, `acrawl_media_frames`로 작업을 만든다. 작업 ID는 `acrawl_jobs`로 확인한다. HTTP MCP는 서버 경로를 읽지 않으므로 웹에서 업로드한다. 전체 출처 URL은 해당 문서·실행 근거·내보내기에 보존하며 일반 미디어·데이터셋 목록에는 넣지 않는다. 중단된 작업은 자동 재개·재시도하지 않는다. 원본·모델·프레임·기록은 자동 삭제하지 않아 디스크 사용량이 늘어난다.
+
 ## 학술 확장: OpenAlex·DOI·인용·공저자
 
 웹의 **데이터 수집 → 학술(KCI·OpenAlex)**에서 제공처를 고른다. 기본값은 기존 KCI이며 키·검색 방식은 유지한다. OpenAlex는 제목·초록·전문 색인·키워드를 검색하고, 제목·제공되는 초록·학술 메타데이터를 저장한다. 전문 PDF를 내려받지는 않는다. 초록이 없으면 빈 값으로 남는다.

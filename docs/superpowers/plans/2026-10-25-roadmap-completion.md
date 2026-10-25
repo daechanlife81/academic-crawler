@@ -58,6 +58,6 @@ Add reproducible small relevance/load harness and opt-in bounded free-source int
 - Ruling: new long CLI jobs require a persistent running web server — an in-process ThreadPoolExecutor joins at exit, defeating a real timeout and recoverable job lookup — standalone legacy commands remain, new embedding/setup/media/answer execution needs the server running.
 - [x] Task1 performance/review complete.
 - [x] Task2 embeddings/review complete. Core3e6bad8 + tokenizer773721e; integrationd5273ad + persistent-owner fix4cf7031, all scoped reviews PASS. Core119tests, identity80tests, integration85tests, fix85tests; actual offline E5 smoke passed, final relevance/browser checks remain Task5.
-- [ ] Task3 media/review complete.
+- [x] Task3 media/review complete. Core0027567 + PCM/error fix01d91b7; integrationd0904a1 + metadata privacy fix61c7db8, independent scoped reviews PASS. Core233tests; integration271tests and final31tests. Actual native/browser validation continues on owned public fixtures; no paid calls.
 - [ ] Task4 answers/review complete.
 - [ ] Task5 validation/final review/push complete.
