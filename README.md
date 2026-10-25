@@ -281,7 +281,7 @@ acrawl local edit data/tokens.jsonl --change "스크린 타임=스크린타임" 
 | `acrawl_status` | 채널별 키 유무, API 한도, Serper 남은 크레딧, 웹 화면 주소 |
 | `acrawl_estimate` | 수집 전에 Serper 크레딧·YouTube 검색 횟수 계산 |
 | `acrawl_collect` | 포털/채널 수집 → 작업 id (단어마다 데이터셋 하나) |
-| `acrawl_collect_academic` | KCI 논문 수집 → 작업 id (`KCI_API_KEY` 가 없으면 바로 오류) |
+| `acrawl_collect_academic` | KCI(기본·키 필요) 또는 OpenAlex 학술 수집 → 작업 id |
 | `acrawl_import_file` | 내 파일(txt·xlsx·csv, 빅카인즈 뉴스 엑셀, TEXTOM 정제데이터)을 데이터셋으로 |
 | `acrawl_jobs` | 작업 상태와 결과 |
 | `acrawl_datasets` | 수집리스트, 데이터셋 정보와 정제 버전 |
@@ -291,6 +291,11 @@ acrawl local edit data/tokens.jsonl --change "스크린 타임=스크린타임" 
 | `acrawl_network` | 전체 속성·중심성·에고·최단경로·CONCOR·클러스터링 |
 | `acrawl_topic` | LDA 토픽모델링·최적 토픽 수 → 작업 id |
 | `acrawl_export` | 분석 표를 xlsx 로 저장하고 경로를 돌려준다 (기본 `out/exports/`) |
+| `acrawl_search`, `acrawl_searches`, `acrawl_import_subtitles` | 로컬 LSA·TF-IDF 탐색, 고정 검색 이력, 자막 미리보기·가져오기 |
+| `acrawl_models`, `acrawl_setup_model`, `acrawl_embedding_search` | 모델 상태·명시적 준비, 고정 E5 로컬 검색 작업 |
+| `acrawl_media`, `acrawl_import_media`, `acrawl_download_media` | 미디어 조회·로컬 업로드·공개 직접 파일 다운로드 |
+| `acrawl_transcribe_media`, `acrawl_media_frames` | 로컬 Whisper 전사·프레임 OCR 작업 |
+| `acrawl_answers`, `acrawl_prepare_answer` | 고정 답변 조회·외부 호출 없는 준비; 생성·검증은 웹·CLI 별도 승인 |
 | `acrawl_textom_list`, `acrawl_textom_results` | TEXTOM 계정의 수집·정제리스트와 분석 결과 읽기 |
 | `acrawl_textom_import` | TEXTOM 정제 데이터를 로컬 수집리스트로 가져오기 (TEXTOM 용량을 쓰지 않음) |
 
@@ -371,8 +376,29 @@ tail -f ~/Library/Logs/acrawl-web.log                                        # �
 ## 개발
 
 ```bash
-uv run pytest
+PYTHON_DOTENV_DISABLED=1 uv run pytest -q
 ```
+
+외부 요청·사전 학습 모델 실행 없이 기본 평가 명령을 실행할 수 있다. 관련성 평가는 작은 합성 자료의 TF-IDF·LSA 기준선이며 나머지 명령은 실행 옵션이 없으면 `not_run`을 반환한다.
+
+```bash
+PYTHON_DOTENV_DISABLED=1 uv run python scripts/evaluate_discovery.py
+PYTHON_DOTENV_DISABLED=1 uv run python scripts/check_public_sources.py
+PYTHON_DOTENV_DISABLED=1 uv run python scripts/validate_local_ai.py
+```
+
+아래 옵션은 실제 작업을 수행한다. 공개 관련성 자료는 고정 리비전·해시의 Parquet 네 파일, 합계 7,690,688바이트만 받는다. 한국어 첫 3질의의 공개 후보 100개씩을 비교하며 전체 코퍼스 검색 품질은 아니다. E5·Whisper·OCR 모델은 앞서 명시적으로 준비해야 하고 검증 중 자동 다운로드하지 않는다. 음성·영상 검증은 공개 파일의 해시·라이선스·정답이 기록된 별도 `manifest.json`과 파일이 필요하다.
+
+```bash
+# 공개 후보 관련성 + 이미 준비한 E5; pyarrow는 이 실행에만 추가
+PYTHON_DOTENV_DISABLED=1 uv run --extra research-ai --with pyarrow python scripts/evaluate_discovery.py --download-public --run-local > relevance.json
+# Google News RSS 1회 + 키 없는 OpenAlex 1회, 결과 최대 3건씩
+PYTHON_DOTENV_DISABLED=1 uv run python scripts/check_public_sources.py --run-live > public-sources.json
+# 준비한 공개·합성 검증 파일로 로컬 E5·ASR·OCR 실행
+PYTHON_DOTENV_DISABLED=1 uv run --extra research-ai python scripts/validate_local_ai.py --run-local --assets PATH/manifest.json > local-ai.json
+```
+
+관련성·부하·실제 브라우저·공개 예제의 측정 범위와 한계는 [검증 기록](docs/validation-2026-10-25.md), 기능별 상태는 [로드맵](docs/roadmap-status.md)에 있다. 평가 결과의 `not_run`·오류·빈 수집은 성공과 구별한다.
 
 TEXTOM 내부 API 는 비공개라 예고 없이 바뀔 수 있다. 엔드포인트는 `src/academic_crawler/textom/client.py` 한 곳에 있다.
 개인 계정·저빈도 사용을 전제로 한다.
