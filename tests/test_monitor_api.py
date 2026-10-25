@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -201,3 +204,94 @@ def test_cli_mcp_read_create_estimate_and_approval(api, tmp_path, monkeypatch):
     exported = runner.invoke(monitor_cli.app, ["export", mid, history[0]["id"], str(output)])
     assert exported.exit_code == 0 and json.loads(output.read_text())["documents"]
     assert runner.invoke(monitor_cli.app, ["list"]).exit_code == 0
+
+
+@pytest.mark.parametrize("reason", ["missing_key", "http_503"])
+def test_cli_manual_all_channel_error_exits_nonzero_with_durable_evidence(api, monkeypatch, reason):
+    monkeypatch.setattr(mon, "collect", lambda *a, **k: {
+        "docs": [], "complete": False,
+        "channels": [{"source": "naver:blog", "returned": 0, "complete": False, "reason": reason}],
+        "scope": "모의 실패"})
+    made = create(api, sources=["naver:blog"])
+    preview = api.post(f"/api/monitors/{made['id']}/estimate").json()
+    command = CliRunner().invoke(monitor_cli.app, ["run", made["id"], "--approve-hash", preview["input_hash"]])
+    assert command.exit_code == 1, command.output
+    assert '"state": "done"' in command.output and '"status": "error"' in command.output
+    history = mon.records().runs(made["id"])
+    saved = mon.records().get_run(made["id"], history[0]["id"])
+    assert saved["status"] == "error" and saved["alert"] and saved["documents"] == []
+    assert saved["collection"]["channels"][0]["reason"] == reason
+
+
+def test_cli_interrupted_recovery_exits_nonzero_without_collecting(api, monkeypatch):
+    monkeypatch.setattr(mon, "collect", lambda *a, **k: pytest.fail("recovery must not collect"))
+    made = create(api)
+    path = mon.records()._dir(made["id"]) / "meta.json"
+    state = json.loads(path.read_text())
+    state["active_run"] = {"id": "a" * 12, "started": NOW.isoformat(), "manual": True}
+    path.write_text(json.dumps(state))
+    preview = api.post(f"/api/monitors/{made['id']}/estimate").json()
+    command = CliRunner().invoke(monitor_cli.app, ["run", made["id"], "--approve-hash", preview["input_hash"]])
+    assert command.exit_code == 1, command.output
+    assert '"status": "interrupted"' in command.output
+    assert mon.records().runs(made["id"])[0]["status"] == "interrupted"
+
+
+@pytest.mark.parametrize("complete,reason", [(True, "complete"), (False, "limit")])
+def test_cli_empty_success_and_usable_partial_remain_successful(api, monkeypatch, complete, reason):
+    result = {**observed(complete=complete), "docs": [] if complete else observed()["docs"]}
+    result["channels"][0].update(returned=len(result["docs"]), reason=reason)
+    monkeypatch.setattr(mon, "collect", lambda *a, **k: result)
+    made = create(api)
+    preview = api.post(f"/api/monitors/{made['id']}/estimate").json()
+    command = CliRunner().invoke(monitor_cli.app, ["run", made["id"], "--approve-hash", preview["input_hash"]])
+    assert command.exit_code == 0, command.output
+    assert mon.records().runs(made["id"])[0]["status"] == ("done" if complete else "partial")
+
+
+@pytest.mark.parametrize("configured_out", [False, True])
+def test_cli_tick_fresh_process_outside_repo_uses_shared_storage(tmp_path, configured_out):
+    project, outside = tmp_path / "synthetic-project", tmp_path / "outside"
+    project.mkdir(); outside.mkdir()
+    env = os.environ.copy()
+    env.pop("ACRAWL_WEB_OUT", None)
+    env.pop("ACRAWL_DICT_DIR", None)
+    env["PYTHON_DOTENV_DISABLED"] = "1"
+    target = tmp_path / "configured-web" if configured_out else project / "out" / "web"
+    if configured_out:
+        env["ACRAWL_WEB_OUT"] = str(target)
+    script = '''
+import json
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typer.testing import CliRunner
+from academic_crawler import mcp_server
+mcp_server.REPO = Path(sys.argv[1])
+from academic_crawler.web import monitor as mon
+mon.collect = lambda *a, **k: {"docs": [], "complete": True,
+    "channels": [{"source": "google:news", "returned": 0, "complete": True, "reason": "complete"}]}
+from academic_crawler.web.store import Store
+from academic_crawler.web.monitor_store import MonitorStore
+target = Path(os.environ.get("ACRAWL_WEB_OUT", mcp_server.REPO / "out" / "web"))
+records = MonitorStore(Store(target / "datasets"))
+made = records.create({"name": "synthetic only", "keyword": "fixture"})
+records.set_enabled(made["id"], True, now=datetime(2000, 1, 1, tzinfo=UTC))
+from academic_crawler import monitor_cli
+command = CliRunner().invoke(monitor_cli.app, ["tick"])
+assert command.exit_code == 0, command.output
+completed = json.loads(command.output)["completed"]
+assert len(completed) == 1 and completed[0]["monitor"] == made["id"], command.output
+assert completed[0]["status"] == "done"
+assert records.runs(made["id"])[0]["status"] == "done"
+from academic_crawler.web import app as web
+assert web.OUT == target
+assert not Path("out").exists()
+print(json.dumps({"completed": len(completed), "shared_out": str(web.OUT)}))
+'''
+    command = subprocess.run([sys.executable, "-c", script, str(project)], cwd=outside, env=env,
+                             capture_output=True, text=True, timeout=30, check=False)
+    assert command.returncode == 0, command.stdout + command.stderr
+    assert json.loads(command.stdout) == {"completed": 1, "shared_out": str(target)}
+    assert not (outside / "out").exists()

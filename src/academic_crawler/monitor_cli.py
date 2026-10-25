@@ -79,7 +79,7 @@ def run(mid: str, approve_hash: str | None = None):
         job = _api("GET", f"/api/jobs/{started['job_id']}").json()
         if job["state"] != "running":
             _json(job)
-            if job["state"] == "error":
+            if job["state"] == "error" or (job.get("result") or {}).get("status") in ("error", "interrupted"):
                 raise typer.Exit(1)
             return
         time.sleep(0.2)
@@ -107,6 +107,8 @@ def export(mid: str, run_id: str, output: Path):
 @app.command("tick")
 def tick():
     """이미 승인·활성화한 일정 중 실행 시각이 된 것만 한 번 확인한다."""
+    from .mcp_server import _client
+    _client()
     from .web.app import store
     from .web.monitor import MonitorScheduler
     _json({"completed": MonitorScheduler(store()).tick()})
