@@ -15,7 +15,7 @@ MODEL_SPECS = {
         "files": ("config.json", "model.safetensors", "sentencepiece.bpe.model",
                   "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"),
         "download_bytes": 500_000_000,
-        "distributions": ("torch", "transformers"),
+        "distributions": ("torch", "transformers", "tokenizers"),
     },
     "whisper": {
         "title": "Faster Whisper large v3 turbo",

@@ -43,7 +43,7 @@ def test_registry_has_only_pinned_data_artifacts_and_required_runtimes():
         "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf")
     assert whisper["files"] == ("config.json", "model.bin", "preprocessor_config.json",
                                 "tokenizer.json", "vocabulary.json")
-    assert e5["distributions"] == ("torch", "transformers")
+    assert e5["distributions"] == ("torch", "transformers", "tokenizers")
     assert whisper["distributions"] == ("faster-whisper",)
     assert all(spec["download_bytes"] > 0 and spec["title"] for spec in models.MODEL_SPECS.values())
 
@@ -52,7 +52,7 @@ def test_status_is_json_safe_offline_and_never_imports_optional_runtimes(cache, 
     imported = builtins.__import__
 
     def guarded(name, *args, **kwargs):
-        if name.split(".")[0] in {"torch", "transformers", "huggingface_hub", "faster_whisper"}:
+        if name.split(".")[0] in {"torch", "transformers", "tokenizers", "huggingface_hub", "faster_whisper"}:
             raise AssertionError("status must use metadata only")
         return imported(name, *args, **kwargs)
 
@@ -66,9 +66,35 @@ def test_status_is_json_safe_offline_and_never_imports_optional_runtimes(cache, 
     assert set(records[0]) == {"key", "title", "repo", "revision", "download_bytes", "model_ready",
                                "runtime_ready", "ready", "runtime_versions", "install_hint", "notice"}
     assert all(not record["ready"] and not record["runtime_ready"] for record in records)
-    assert records[0]["runtime_versions"] == {"torch": None, "transformers": None}
+    assert records[0]["runtime_versions"] == {"torch": None, "transformers": None, "tokenizers": None}
     encoded = json.dumps(records, allow_nan=False)
     assert str(cache) not in encoded and "research-ai" in encoded
+
+
+def test_tokenizers_native_version_changes_frozen_embedding_cache_identity(cache, monkeypatch):
+    from academic_crawler.local import embeddings
+
+    versions = {"torch": "2.6.0", "transformers": "4.50.0", "tokenizers": "0.21.0"}
+    monkeypatch.setattr(models.metadata, "version", versions.__getitem__)
+    first = embeddings._parameters()
+    assert first["runtime_versions"]["tokenizers"] == "0.21.0"
+    versions["tokenizers"] = "0.21.1"
+    second = embeddings._parameters()
+    assert second["runtime_versions"]["tokenizers"] == "0.21.1"
+    assert first != second
+    assert {**first["runtime_versions"], "tokenizers": "0.21.1"} == second["runtime_versions"]
+
+
+def test_missing_tokenizers_makes_e5_runtime_unready(cache, monkeypatch):
+    def installed(name):
+        if name == "tokenizers":
+            raise metadata.PackageNotFoundError(name)
+        return "1.2.3"
+
+    monkeypatch.setattr(models.metadata, "version", installed)
+    record = models.status("e5")
+    assert record["runtime_versions"] == {"torch": "1.2.3", "transformers": "1.2.3", "tokenizers": None}
+    assert record["runtime_ready"] is False
 
 
 def test_readiness_requires_every_nonempty_file_and_allows_hf_blob_links(cache, monkeypatch):
