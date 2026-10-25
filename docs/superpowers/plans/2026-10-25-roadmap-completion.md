@@ -26,13 +26,17 @@ Interfaces/requirements:
 - Add direct zero-projected-query regression: a nonempty query vocabulary with controlled zero SVD projection returns empty results + correct notice and does not call cosine; retain actual rank-deficient API case.
 - Benchmark script uses a TemporaryDirectory/synthetic Store only, no user OUT or network. Default5000 docs bounded below5M chars; compare cold/warm query fit counts and wall time, and cold/warm history for100 records. Emit JSON with input sizes/times/body-read counts; no machine-dependent pass/fail latency threshold.
 
-- [ ] Implement summary/cache/lifecycle changes and targeted tests: legacy/corrupt/modified sidecars, no full body reads warm, immutable export, ordering, cache reuse/invalidation/current evidence/concurrency/limits/zero projection.
-- [ ] Run `PYTHON_DOTENV_DISABLED=1 uv run pytest -q tests/test_semantic.py tests/test_discovery_api.py tests/test_transcripts.py tests/test_mcp.py` and offline Ruff on changed Python/new script; changed JS syntax. Run benchmark once.
-- [ ] Write task1 report with exact outputs, controller commit/review/fix gate.
+- [x] Implement summary/cache/lifecycle changes and targeted tests: legacy/corrupt/modified sidecars, no full body reads warm, immutable export, ordering, cache reuse/invalidation/current evidence/concurrency/limits/zero projection.
+- [x] Run `PYTHON_DOTENV_DISABLED=1 uv run pytest -q tests/test_semantic.py tests/test_discovery_api.py tests/test_transcripts.py tests/test_mcp.py` and offline Ruff on changed Python/new script; changed JS syntax. Run benchmark once. 148 passed; final JS lifecycle regression1 passed. Warm fit0/history bodyreads0.
+- [x] Write task1 report with exact outputs, controller commit/review/fix gate. f0cb9fe, independent spec/quality PASS.
 
 ## Task 2: Local models and pretrained embedding search
 
-Pin public E5 model revision before dispatch. Add model status/provisioning core with explicit optional dependencies and safe artifacts, embedding passage/vector cache, discovery mode integration and CLI/MCP/UI setup/status. Add exact token coverage/model identity in frozen evidence. Verify actual Korean/synonym/cross-language retrieval on public/synthetic labeled examples and cold/warm performance. Detailed interface brief is finalized after Task1 review and runtime/model feasibility checks.
+Two sequential substeps, each with a fresh implementer and scoped review:
+
+2a owns new `local/models.py`, `local/embeddings.py`, `tests/test_models.py`, `tests/test_embeddings.py`, plus `pyproject.toml`/`uv.lock`. Closed model registry pins E5 `intfloat/multilingual-e5-small@614241f622f53c4eeff9890bdc4f31cfecc418b3` and Whisper `mobiuslabsgmbh/faster-whisper-large-v3-turbo@0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf`. Runtime/model status is local-only; explicit setup downloads only known artifacts with `token=False`. E5 inference uses safe weights, local files only, no remote code, query/passage prefixes, masked mean pooling and L2 normalization. Token windows cover every nonempty searchable character without silent truncation; return exact best-passage offsets and model/settings/library identity. Numeric vector cache is per actual text/settings hash, stores no document identities, validates bounded metadata/raw float32 bytes, rebuilds corruption and uses atomic files/locking. Existing 5,000 searchable documents/5M characters and max20,000 passages are checked before inference. Optional `research-ai` extra leaves base installs intact. Detailed contract in task-2a-brief.md.
+
+2b owns new `web/models.py`, discovery/router/CLI/MCP/frontend integration and their tests. `GET /api/models` and explicit `POST /api/models/{key}/setup` jobs; new `POST /api/discovery/embedding-search` job captures selections at submission, saves through the same immutable search writer, and reuses detail/history/export. Existing `/search` defaults and modes remain unchanged. UI adds E5 mode, model readiness/setup, progress, passage/model evidence. CLI adds embedding mode and setup/status; MCP adds separate embedding job/status/setup tools, HTTP never reads server paths. Wait for 2a exact helper contracts before dispatch. Verify actual Korean/synonym/cross-language retrieval and cold/warm performance after integration; no external document inference.
 
 ## Task 3: Media, ASR, downloads and frame OCR
 
@@ -50,7 +54,7 @@ Add reproducible small relevance/load harness and opt-in bounded free-source int
 - User authorizes all listed remaining work including former extension candidates, sequentially, no further questions.
 - Ruling: keep heavy model dependencies optional and provision models separately from inference — preserves existing installations and prevents unnoticed network transfer during analysis — local features need one-time runtime/model preparation.
 - Ruling: visual analysis means sampled frame evidence and OCR in this release, not inferred object identities — existing local tools provide auditable visual text without sending private frames away — non-text visual meaning remains limited and must be labeled.
-- [ ] Task1 performance/review complete.
+- [x] Task1 performance/review complete.
 - [ ] Task2 embeddings/review complete.
 - [ ] Task3 media/review complete.
 - [ ] Task4 answers/review complete.
