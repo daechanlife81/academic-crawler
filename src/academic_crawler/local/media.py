@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import wave
+from contextlib import contextmanager, suppress
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,6 +36,19 @@ _WHISPER = None
 
 class _MediaError(ValueError):
     pass
+
+
+@contextmanager
+def _temporary(work_dir, prefix):
+    temporary = tempfile.TemporaryDirectory(prefix=prefix, dir=work_dir)
+    try:
+        yield temporary.name
+    except BaseException:
+        with suppress(OSError):
+            temporary.cleanup()
+        raise
+    else:
+        temporary.cleanup()
 
 
 def _tool(name):
@@ -217,13 +231,15 @@ def _pcm(path, duration_ms):
     import numpy as np
 
     try:
-        if path.is_symlink() or path.stat().st_size > MAX_PCM_BYTES:
+        if path.is_symlink() or path.stat().st_size >= MAX_PCM_BYTES:
             raise _MediaError("변환된 오디오 크기 한도를 넘었습니다.")
         with wave.open(str(path), "rb") as stream:
             count = stream.getnframes()
             if (stream.getnchannels() != 1 or stream.getsampwidth() != 2 or stream.getframerate() != 16_000
-                    or stream.getcomptype() != "NONE" or count < 1 or count > (duration_ms + 1000) * 16):
+                    or stream.getcomptype() != "NONE" or count < 1):
                 raise _MediaError("변환된 오디오는 제한된 mono 16kHz PCM s16le 형식이어야 합니다.")
+            if count > MAX_DURATION_MS * 16 or abs(count - duration_ms * 16) > 16_000:
+                raise _MediaError("변환된 오디오 길이가 30분 한도 또는 검사 길이와의 허용 차이(1초)를 벗어났습니다.")
             data = stream.readframes(count)
             if len(data) != count * 2:
                 raise _MediaError("변환된 오디오가 불완전합니다.")
@@ -234,6 +250,15 @@ def _pcm(path, duration_ms):
 
 def transcribe(path: Path, *, work_dir: Path, name: str = "", media_url: str = "",
                language: str | None = None, progress=None) -> dict:
+    try:
+        return _transcribe(path, work_dir=work_dir, name=name, media_url=media_url, language=language, progress=progress)
+    except _MediaError:
+        raise
+    except Exception:  # noqa: BLE001 -- preparation, native runtime and cleanup can expose local paths.
+        raise _MediaError("로컬 음성 인식에 실패했습니다. 모델 준비·실행 도구·미디어를 확인하세요.") from None
+
+
+def _transcribe(path, *, work_dir, name, media_url, language, progress):
     if language not in (None, "auto", "ko", "en"):
         raise _MediaError("음성 인식 언어는 auto/ko/en 중 하나여야 합니다.")
     language = None if language in (None, "auto") else language
@@ -242,17 +267,19 @@ def transcribe(path: Path, *, work_dir: Path, name: str = "", media_url: str = "
         raise _MediaError("음성 인식에는 오디오 스트림이 필요합니다.")
     settings = {"device": "cpu", "compute_type": "int8", "cpu_threads": 4, "num_workers": 1,
                 "language": language or "auto", "beam_size": 5, "vad_filter": True,
-                "condition_on_previous_text": False, "sample_rate": 16_000, "channels": 1, "pcm": "s16le", "endpoint_tolerance_ms": 1}
+                "condition_on_previous_text": False, "sample_rate": 16_000, "channels": 1, "pcm": "s16le",
+                "endpoint_tolerance_ms": 1, "duration_tolerance_ms": 1000}
     documents, count, clamped, characters = [], 0, False, 0
-    with tempfile.TemporaryDirectory(prefix=".asr-", dir=work_dir) as temporary:
+    with _temporary(work_dir, ".asr-") as temporary:
         pcm = Path(temporary) / "audio.wav"
         if progress:
             progress({"stage": "decode"})
         _run([_tool("ffmpeg"), "-nostdin", "-v", "error", "-max_alloc", "67108864", *_input_args(path),
-              "-map", "0:a:0", "-vn", "-sn", "-dn", "-t", str(details["duration_ms"] / 1000),
+              "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
               "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "-fs", str(MAX_PCM_BYTES),
               "-n", str(pcm)], timeout=120)
         audio = _pcm(pcm, details["duration_ms"])
+        decoded_duration_ms = len(audio) / 16
         try:
             with _LOCK:
                 segments, detected = _whisper().transcribe(audio, language=language, beam_size=5, vad_filter=True,
@@ -266,11 +293,11 @@ def transcribe(path: Path, *, work_dir: Path, name: str = "", media_url: str = "
                         if count > MAX_SEGMENTS:
                             raise _MediaError("음성 인식 구간은 5,000개 이하여야 합니다.")
                         start, end = _number(segment.start), _number(segment.end)
-                        if not 0 <= start < end or end * 1000 > details["duration_ms"] + 1:
+                        if not 0 <= start < end or end * 1000 > decoded_duration_ms + 1:
                             raise _MediaError("음성 인식 구간 시간이 미디어 범위를 벗어났습니다.")
                         start_ms, end_ms = round(start * 1000), round(end * 1000)
-                        if end_ms > details["duration_ms"]:
-                            end_ms, clamped = details["duration_ms"], True
+                        if end_ms > decoded_duration_ms:
+                            end_ms, clamped = math.floor(decoded_duration_ms), True
                         if end_ms <= start_ms:
                             raise _MediaError("음성 인식 구간의 밀리초 범위가 올바르지 않습니다.")
                         text = segment.text
@@ -299,7 +326,8 @@ def transcribe(path: Path, *, work_dir: Path, name: str = "", media_url: str = "
     spec = models.MODEL_SPECS["whisper"]
     return {"documents": documents,
             "info": {"kind": "transcript", "media_sha256": digest, "media_title": title, "media_url": reference,
-                     "probe": details, "segment_count": count, "cue_count": len(documents),
+                     "probe": details, "decoded_duration_ms": decoded_duration_ms,
+                     "segment_count": count, "cue_count": len(documents),
                      "detected_language": detected_language, "endpoint_clamped": clamped,
                      "model": {"repo": spec["repo"], "revision": spec["revision"]}, "settings": settings,
                      "runtime_versions": _versions(), "runtime": runtime_status()},
@@ -368,7 +396,7 @@ def frames(path: Path, *, work_dir: Path, name: str = "", media_url: str = "", m
     extracted, documents, created = [], [], []
     count = min(max_frames, details["duration_ms"])
     try:
-        with tempfile.TemporaryDirectory(prefix=".ocr-", dir=work_dir) as temporary:
+        with _temporary(work_dir, ".ocr-") as temporary:
             for offset in range(count):
                 index, time_ms = offset + 1, details["duration_ms"] * offset // count
                 filename = f"frame-{index:03}.png"
@@ -398,7 +426,8 @@ def frames(path: Path, *, work_dir: Path, name: str = "", media_url: str = "", m
                     progress({"stage": "frames", "frame": index, "total": count})
     except Exception as error:
         for output in created:
-            output.unlink(missing_ok=True)
+            with suppress(OSError):
+                output.unlink(missing_ok=True)
         if isinstance(error, _MediaError):
             raise
         raise _MediaError("프레임 문자 인식에 실패했습니다. 모델·실행 도구·저장 공간을 확인하세요.") from None

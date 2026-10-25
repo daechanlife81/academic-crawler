@@ -45,7 +45,7 @@ def source(tmp_path):
 def native(monkeypatch):
     calls = []
     state = {"probe": probe_data(), "tsv": (HEADER + WORD).encode(),
-             "segments": [SimpleNamespace(start=0, end=1.5, text=" <친구> & 안녕 ")]}
+             "segments": [SimpleNamespace(start=0, end=1.5, text=" <친구> & 안녕 ")], "pcm_count": 32000}
 
     def run(args, **kwargs):
         calls.append((args, kwargs))
@@ -54,7 +54,7 @@ def native(monkeypatch):
         if args[0].endswith("ffmpeg"):
             output = Path(args[-1])
             if output.suffix == ".wav":
-                write_wave(output)
+                write_wave(output, count=state["pcm_count"])
             else:
                 output.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1280, 720) + b"fake")
             return b""
@@ -133,7 +133,7 @@ def test_asr_exact_pcm_array_settings_timing_provenance_and_cleanup(source, nati
     seen = []
 
     def transcribe(audio, **kwargs):
-        assert isinstance(audio, np.ndarray) and audio.dtype == np.float32 and audio.shape == (16000,)
+        assert isinstance(audio, np.ndarray) and audio.dtype == np.float32 and audio.shape == (32000,)
         assert np.isfinite(audio).all() and np.max(np.abs(audio)) <= 1
         seen.append(kwargs)
         return iter(state["segments"]), SimpleNamespace(language="ko")
@@ -155,6 +155,9 @@ def test_asr_exact_pcm_array_settings_timing_provenance_and_cleanup(source, nati
     args = calls[1][0]
     assert "-nostdin" in args and args[args.index("-c:a") + 1] == "pcm_s16le"
     assert calls[1][1]["timeout"] == 120
+    assert "-t" not in args and args[args.index("-map_metadata") + 1] == "-1"
+    assert args[args.index("-fs") + 1] == str(media.MAX_PCM_BYTES)
+    assert info["decoded_duration_ms"] == 2000 and info["probe"]["duration_ms"] == 2000
 
 
 @pytest.mark.parametrize("language", ["ja", "", False, 1, ["ko"]])
@@ -431,3 +434,188 @@ def test_failed_segment_closes_generator_before_releasing_model_lock(source, nat
     with pytest.raises(ValueError):
         media.transcribe(source[0], work_dir=source[1])
     assert closed == [True]
+
+
+def test_pcm_rejects_exact_ffmpeg_file_cap_before_model(source, native, monkeypatch):
+    # A capped WAV can be complete and valid while containing only a successful prefix.
+    monkeypatch.setattr(media, "MAX_PCM_BYTES", 32044)
+    native[1]["pcm_count"] = 16000
+    model_calls = []
+    monkeypatch.setattr(media, "_whisper", lambda: model_calls.append(True))
+    with pytest.raises(ValueError, match="크기"):
+        media.transcribe(source[0], work_dir=source[1])
+    assert not model_calls and not list(source[1].iterdir())
+
+
+@pytest.mark.parametrize("probe_ms,decoded_samples", [(2001, 16000), (2000, 48016)])
+def test_materially_short_or_long_decode_rejected_before_model(source, native, monkeypatch, probe_ms, decoded_samples):
+    native[1]["probe"]["format"]["duration"] = str(probe_ms / 1000)
+    original = media._run
+    model_calls = []
+
+    def decode(args, **kwargs):
+        if args[0].endswith("ffmpeg"):
+            write_wave(Path(args[-1]), count=decoded_samples)
+            return b""
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(media, "_run", decode)
+    monkeypatch.setattr(media, "_whisper", lambda: model_calls.append(True))
+    with pytest.raises(ValueError, match="길이"):
+        media.transcribe(source[0], work_dir=source[1])
+    assert not model_calls and not list(source[1].iterdir())
+
+
+def test_decoded_audio_over_thirty_minutes_rejected_before_read_or_model(source, native, monkeypatch):
+    class LongWave:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def getnchannels(self):
+            return 1
+
+        def getsampwidth(self):
+            return 2
+
+        def getframerate(self):
+            return 16000
+
+        def getcomptype(self):
+            return "NONE"
+
+        def getnframes(self):
+            return 28_800_001
+
+        def readframes(self, count):
+            raise AssertionError("overlong audio must fail before reading samples")
+
+    assert media.MAX_DURATION_MS == 1_800_000
+    native[1]["probe"]["format"]["duration"] = "1800"
+    original = media._run
+    model_calls = []
+
+    def decode(args, **kwargs):
+        if args[0].endswith("ffmpeg"):
+            Path(args[-1]).write_bytes(b"fake WAV header")
+            return b""
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(media, "_run", decode)
+    monkeypatch.setattr(media.wave, "open", lambda *args: LongWave())
+    monkeypatch.setattr(media, "_whisper", lambda: model_calls.append(True))
+    with pytest.raises(ValueError, match="길이"):
+        media.transcribe(source[0], work_dir=source[1])
+    assert not model_calls and not list(source[1].iterdir())
+
+
+@pytest.mark.parametrize("decoded_samples,segment_end,expected_end,clamped", [
+    (16000, 1.001, 1000, True), (48000, 3.001, 3000, True), (32000, 1.5, 1500, False),
+])
+def test_asr_records_decoded_duration_and_bounds_endpoints_against_audio(source, native, monkeypatch,
+                                                                       decoded_samples, segment_end, expected_end, clamped):
+    original = media._run
+    native[1]["segments"] = [SimpleNamespace(start=0, end=segment_end, text="text")]
+
+    def decode(args, **kwargs):
+        if args[0].endswith("ffmpeg"):
+            write_wave(Path(args[-1]), count=decoded_samples)
+            return b""
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(media, "_run", decode)
+    result = media.transcribe(source[0], work_dir=source[1])
+    assert result["info"]["probe"]["duration_ms"] == 2000
+    assert result["info"]["decoded_duration_ms"] == decoded_samples / 16
+    assert result["documents"][0]["end_ms"] == expected_end
+    assert result["info"]["endpoint_clamped"] is clamped
+
+
+def test_asr_rejects_segment_beyond_decoded_audio_even_within_probe(source, native):
+    native[1]["pcm_count"] = 16000
+    native[1]["segments"] = [SimpleNamespace(start=0, end=1.5, text="text")]
+    with pytest.raises(ValueError, match="구간 시간"):
+        media.transcribe(source[0], work_dir=source[1])
+
+
+@pytest.mark.parametrize("operation", ["transcribe", "frames"])
+@pytest.mark.parametrize("stage", ["create", "cleanup"])
+def test_public_media_temp_creation_and_cleanup_errors_are_sanitized(source, native, monkeypatch, operation, stage):
+    original = media.tempfile.TemporaryDirectory
+
+    def temporary(*args, **kwargs):
+        if stage == "create":
+            raise OSError("/private/user/secret-media-path")
+        instance = original(*args, **kwargs)
+        cleanup = instance.cleanup
+
+        def fail_cleanup():
+            cleanup()
+            raise OSError("/private/user/secret-media-path")
+
+        instance.cleanup = fail_cleanup
+        return instance
+
+    monkeypatch.setattr(media.tempfile, "TemporaryDirectory", temporary)
+    with pytest.raises(ValueError) as error:
+        getattr(media, operation)(source[0], work_dir=source[1])
+    assert "/private" not in str(error.value) and "secret" not in str(error.value)
+    assert not list(source[1].iterdir())
+
+
+@pytest.mark.parametrize("operation", ["transcribe", "frames"])
+def test_cleanup_error_preserves_original_fixed_media_error(source, native, monkeypatch, operation):
+    original_temp = media.tempfile.TemporaryDirectory
+    original_run = media._run
+    fixed = media._MediaError("미디어 처리 제한 시간을 넘었습니다.")
+
+    def temporary(*args, **kwargs):
+        instance = original_temp(*args, **kwargs)
+        cleanup = instance.cleanup
+
+        def fail_cleanup():
+            cleanup()
+            raise OSError("/private/user/secret-cleanup")
+
+        instance.cleanup = fail_cleanup
+        return instance
+
+    def fail_native(args, **kwargs):
+        if args[0].endswith("ffmpeg"):
+            raise fixed
+        return original_run(args, **kwargs)
+
+    monkeypatch.setattr(media.tempfile, "TemporaryDirectory", temporary)
+    monkeypatch.setattr(media, "_run", fail_native)
+    with pytest.raises(ValueError) as error:
+        getattr(media, operation)(source[0], work_dir=source[1])
+    assert error.value is fixed
+    assert not list(source[1].iterdir())
+
+
+def test_ocr_failed_unlink_does_not_override_original_and_preserves_other_files(source, native, monkeypatch):
+    work = source[1]
+    preexisting = work / "frame-003.png"
+    preexisting.write_bytes(b"preexisting frame")
+    untouched = work / "other.txt"
+    untouched.write_bytes(b"preexisting data")
+    original_unlink = Path.unlink
+    attempts = []
+
+    def unlink(path, *args, **kwargs):
+        if path == work / "frame-001.png":
+            attempts.append(path.name)
+            raise OSError("/private/user/secret-frame.png")
+        return original_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink)
+        with pytest.raises(ValueError, match="같은 이름") as error:
+            media.frames(source[0], work_dir=work, max_frames=3)
+    assert "/private" not in str(error.value) and "secret" not in str(error.value)
+    assert attempts == ["frame-001.png"]
+    assert (work / "frame-001.png").exists() and not (work / "frame-002.png").exists()
+    assert preexisting.read_bytes() == b"preexisting frame" and untouched.read_bytes() == b"preexisting data"
+    (work / "frame-001.png").unlink()
