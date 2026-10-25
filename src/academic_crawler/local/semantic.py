@@ -1,6 +1,8 @@
 """선택한 로컬 문서만으로 계산하는 TF-IDF/LSA 문서 유사도."""
 
+from collections import OrderedDict
 from copy import deepcopy
+from threading import RLock
 
 import numpy as np
 import sklearn
@@ -11,6 +13,41 @@ from sklearn.metrics.pairwise import cosine_similarity
 MAX_DOCUMENTS = 5000
 MAX_CHARACTERS = 5000000
 SCORE_EPSILON = 1e-12
+_FIT_CONFIGURATION = ("char_wb", (2, 4), 20000, True, 0, 64, sklearn.__version__, np.__version__)
+_FIT_CACHE = OrderedDict()
+_FIT_LOCK = RLock()
+
+
+def _clear_fit_cache():
+    with _FIT_LOCK:
+        _FIT_CACHE.clear()
+
+
+def _fit(corpus, mode):
+    vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), max_features=20000, sublinear_tf=True)
+    matrix = vectorizer.fit_transform(corpus)
+    components = min(64, max(2, len(corpus) // 5), len(corpus) - 1, matrix.shape[1] - 1)
+    model = None
+    if mode == "lsa" and components >= 2:
+        model = TruncatedSVD(n_components=components, random_state=0)
+        # 동일한 문서만 있는 자료는 설명분산이 정의되지 않아도 검색 벡터는 유한하다.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            matrix = model.fit_transform(matrix)
+    else:
+        components = 0
+    return vectorizer, matrix, model, components
+
+
+def _fitted_index(corpus, mode):
+    key = (tuple(corpus), mode, _FIT_CONFIGURATION)
+    # 학습 중에도 잠가 같은 자료의 동시 요청이 중복 학습하지 않게 한다.
+    with _FIT_LOCK:
+        if key not in _FIT_CACHE:
+            _FIT_CACHE[key] = _fit(corpus, mode)
+            if len(_FIT_CACHE) > 2:
+                _FIT_CACHE.popitem(last=False)
+        _FIT_CACHE.move_to_end(key)
+        return _FIT_CACHE[key]
 
 
 def _text(document: dict) -> str:
@@ -55,7 +92,8 @@ def search(documents: list[dict], query: str, *, mode: str = "lsa", limit: int =
                   "sublinear_tf": True, "random_state": 0, "n_components": 0,
                   "sklearn_version": sklearn.__version__, "score_epsilon": SCORE_EPSILON}
     notices = ["선택한 자료 내부의 상대적 코사인 유사도이며 신뢰도나 사실 여부를 뜻하지 않습니다.",
-               "문자 TF-IDF 어휘는 최대 20,000개입니다. 선택된 어휘에 없는 표현은 검색할 수 없습니다."]
+               "문자 TF-IDF 어휘는 최대 20,000개입니다. 선택된 어휘에 없는 표현은 검색할 수 없습니다.",
+               "반복 탐색은 같은 프로세스에 보관된 학습 인덱스를 재사용할 수 있습니다."]
     if any(document.get("version") is not None for document in documents):
         notices.append("정제본은 저장된 토큰을 공백으로 이어 검색합니다. 질의에도 같은 문자 TF-IDF를 쓰며 형태소 분석은 다시 하지 않습니다.")
     result = {"query": query.strip(), "mode": mode, "method": "tfidf", "parameters": parameters,
@@ -65,15 +103,9 @@ def search(documents: list[dict], query: str, *, mode: str = "lsa", limit: int =
         notices.append("검색할 텍스트가 없습니다.")
         return result
 
-    vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), max_features=20000, sublinear_tf=True)
-    matrix = vectorizer.fit_transform(corpus)
+    vectorizer, matrix, model, components = _fitted_index(corpus, mode)
     query_vector = vectorizer.transform([result["query"]])
-    components = min(64, max(2, len(rows) // 5), len(rows) - 1, matrix.shape[1] - 1)
-    if mode == "lsa" and components >= 2:
-        model = TruncatedSVD(n_components=components, random_state=0)
-        # 동일한 문서만 있는 자료는 설명분산이 정의되지 않아도 검색 벡터는 유한하다.
-        with np.errstate(divide="ignore", invalid="ignore"):
-            matrix = model.fit_transform(matrix)
+    if model is not None:
         projected_query = model.transform(query_vector)
         parameters["n_components"] = components
         result["method"] = "lsa"

@@ -1,11 +1,20 @@
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from threading import Barrier, Event
 
 import pytest
 import sklearn
 
 from academic_crawler.local import semantic
+
+
+@pytest.fixture(autouse=True)
+def clear_fitted_index():
+    semantic._clear_fit_cache()
+    yield
+    semantic._clear_fit_cache()
 
 
 def doc(content="", **fields):
@@ -147,3 +156,137 @@ def test_nonfinite_scores_are_never_returned(monkeypatch):
     result = semantic.search([doc("apple", no=i) for i in range(3)], "apple", mode="tfidf")
     assert [r["document"]["no"] for r in result["results"]] == [2]
     json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("mode", ["tfidf", "lsa"])
+def test_fitted_index_reuses_corpus_for_new_queries_without_changing_results(monkeypatch, mode):
+    rows = [doc(text, no=n) for n, text in enumerate(
+        ["apple pear fruit", "apple banana fruit", "pear banana fruit", "cat dog animal", "dog rabbit animal"])]
+    original, calls = semantic._fit, []
+
+    def counted(corpus, mode):
+        calls.append((tuple(corpus), mode))
+        return original(corpus, mode)
+
+    monkeypatch.setattr(semantic, "_fit", counted)
+    first = semantic.search(rows, "apple", mode=mode)
+    warm = semantic.search(rows, "pear", mode=mode)
+    assert len(calls) == 1
+    semantic._clear_fit_cache()
+    assert semantic.search(rows, "pear", mode=mode) == warm
+    assert semantic.search(rows, "apple", mode=mode) == first
+    assert len(calls) == 2
+    assert not any("cache" in key or "hit" in key for key in warm["parameters"])
+
+
+def test_fitted_cache_invalidates_on_text_order_mode_configuration_and_evicts_lru(monkeypatch):
+    original, calls = semantic._fit, []
+
+    def counted(corpus, mode):
+        calls.append((tuple(corpus), mode))
+        return original(corpus, mode)
+
+    monkeypatch.setattr(semantic, "_fit", counted)
+    rows = [doc("apple"), doc("pear")]
+    semantic.search(rows, "apple", mode="tfidf")
+    semantic.search(rows[::-1], "apple", mode="tfidf")
+    semantic.search(rows, "pear", mode="tfidf")  # first corpus is now most recently used
+    semantic.search([doc("banana")], "banana", mode="tfidf")
+    assert len(calls) == 3 and len(semantic._FIT_CACHE) == 2
+    semantic.search(rows, "apple", mode="tfidf")
+    assert len(calls) == 3
+    semantic.search(rows[::-1], "apple", mode="tfidf")
+    assert len(calls) == 4
+    semantic.search(rows[::-1], "apple", mode="lsa")
+    assert len(calls) == 5
+    monkeypatch.setattr(semantic, "_FIT_CONFIGURATION", (*semantic._FIT_CONFIGURATION, "changed"))
+    semantic.search(rows[::-1], "apple", mode="lsa")
+    assert len(calls) == 6 and len(semantic._FIT_CACHE) == 2
+
+
+def test_cached_fit_uses_only_current_evidence_and_refined_search_text(monkeypatch):
+    original, calls = semantic._fit, []
+
+    def counted(corpus, mode):
+        calls.append(corpus)
+        return original(corpus, mode)
+
+    monkeypatch.setattr(semantic, "_fit", counted)
+    semantic.search([doc("apple", no=7, provenance=[{"dataset": "old", "no": 8}])], "apple", mode="tfidf")
+    current = doc("new original", version=3, tokens=["apple"], dataset="new", no=9,
+                  provenance=[{"dataset": "current", "no": 10}])
+    result = semantic.search([doc(version=3, tokens=[]), current], "apple", mode="tfidf")
+    assert len(calls) == 1
+    assert result["coverage"]["excluded"] == 1
+    assert result["results"][0]["document"] == current
+    result["results"][0]["document"]["provenance"][0]["no"] = 11
+    assert current["provenance"][0]["no"] == 10
+
+
+def test_concurrent_identical_corpora_fit_only_once(monkeypatch):
+    original, calls, ready, release, start = semantic._fit, [], Event(), Event(), Barrier(4)
+
+    def counted(corpus, mode):
+        calls.append(corpus)
+        ready.set()
+        assert release.wait(10)
+        return original(corpus, mode)
+
+    def run():
+        start.wait(timeout=10)
+        return semantic.search([doc("apple pear"), doc("pear")], "apple", mode="tfidf")
+
+    monkeypatch.setattr(semantic, "_fit", counted)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(run) for _ in range(4)]
+        try:
+            assert ready.wait(10)
+            assert len(calls) == 1
+        finally:
+            release.set()
+        results = [future.result(timeout=10) for future in futures]
+    assert all(result == results[0] for result in results)
+    assert len(calls) == 1
+
+
+def test_limits_are_checked_before_reusing_a_cached_fit(monkeypatch):
+    rows = [doc("apple"), doc("pear")]
+    semantic.search(rows, "apple", mode="tfidf")
+
+    def forbidden(*args):
+        raise AssertionError("limits must precede cache access")
+
+    monkeypatch.setattr(semantic, "_fitted_index", forbidden)
+    monkeypatch.setattr(semantic, "MAX_DOCUMENTS", 1)
+    with pytest.raises(ValueError, match="5,000개"):
+        semantic.search(rows, "apple", mode="tfidf")
+    monkeypatch.setattr(semantic, "MAX_DOCUMENTS", 5000)
+    monkeypatch.setattr(semantic, "MAX_CHARACTERS", 8)
+    with pytest.raises(ValueError, match="5,000,000자"):
+        semantic.search(rows, "apple", mode="tfidf")
+
+
+def test_nonempty_query_with_zero_svd_projection_skips_cosine(monkeypatch):
+    import numpy as np
+
+    class ZeroProjection:
+        def __init__(self, *, n_components, random_state):
+            assert n_components == 2 and random_state == 0
+
+        def fit_transform(self, matrix):
+            return np.ones((matrix.shape[0], 2))
+
+        def transform(self, query):
+            assert query.nnz > 0
+            return np.zeros((1, 2))
+
+    def forbidden(*args):
+        raise AssertionError("zero projected query must not reach cosine")
+
+    monkeypatch.setattr(semantic, "TruncatedSVD", ZeroProjection)
+    monkeypatch.setattr(semantic, "cosine_similarity", forbidden)
+    result = semantic.search([doc("apple"), doc("pear"), doc("banana")], "apple")
+    assert result["results"] == [] and result["method"] == "lsa"
+    assert result["parameters"]["n_components"] == 2
+    assert "질의의 LSA 표현이 수치적 0이므로 결과가 없습니다." in result["notice"]
+    assert not any("질의에 검색 어휘가 없어" in notice for notice in result["notice"])

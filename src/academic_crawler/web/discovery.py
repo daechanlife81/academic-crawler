@@ -1,6 +1,7 @@
 """선택한 로컬 자료의 유사도 검색 스냅샷과 자막 가져오기."""
 
 import json
+import logging
 import re
 import uuid
 from contextlib import ExitStack
@@ -19,6 +20,9 @@ from ..local.metadata import with_provenance
 from .research_store import digest
 
 router = APIRouter(prefix="/api/discovery")
+logger = logging.getLogger(__name__)
+_SUMMARY_SCHEMA = 1
+_SUMMARY_FIELDS = {"id", "created", "query", "method", "selections", "result_count"}
 
 
 def web():
@@ -75,7 +79,7 @@ def _search_path(search_id):
     if not re.fullmatch(r"[0-9a-f]{12}", search_id):
         raise KeyError("저장된 검색을 찾을 수 없습니다.")
     path = web().OUT / "searches" / f"{search_id}.json"
-    if not path.is_file() or path.is_symlink():
+    if path.parent.is_symlink() or not path.is_file() or path.is_symlink():
         raise KeyError("저장된 검색을 찾을 수 없습니다.")
     return path
 
@@ -88,6 +92,66 @@ def _present(saved, *, stale):
     return {**{k: v for k, v in saved.items() if k != "documents"}, "stale": stale}
 
 
+def _validate_summary(summary, search_id):
+    if not isinstance(summary, dict) or set(summary) != _SUMMARY_FIELDS:
+        raise ValueError("잘못된 검색 요약입니다.")
+    if (summary["id"] != search_id or not isinstance(summary["created"], str)
+            or not isinstance(summary["query"], str) or summary["method"] not in ("lsa", "tfidf")
+            or type(summary["result_count"]) is not int or summary["result_count"] < 0
+            or not isinstance(summary["selections"], list) or not 1 <= len(summary["selections"]) <= 5):
+        raise ValueError("잘못된 검색 요약입니다.")
+    if datetime.fromisoformat(summary["created"]).tzinfo is None:
+        raise ValueError("검색 시각에 시간대가 필요합니다.")
+    for selection in summary["selections"]:
+        if not isinstance(selection, dict) or not isinstance(selection.get("metadata"), dict):
+            raise TypeError("잘못된 검색 자료입니다.")
+        Selection.model_validate(selection)
+    return summary
+
+
+def _summary(saved, search_id):
+    if not isinstance(saved, dict) or not isinstance(saved.get("results"), list):
+        raise TypeError("잘못된 검색 기록입니다.")
+    return _validate_summary({**{k: saved[k] for k in ("id", "created", "query", "method", "selections")},
+                              "result_count": len(saved["results"])}, search_id)
+
+
+def _source_stamp(path):
+    stat = path.stat()
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def _save_summary(path, summary, source):
+    summaries = path.parent / "summaries"
+    if summaries.is_symlink():
+        raise ValueError("검색 요약 폴더는 심볼릭 링크일 수 없습니다.")
+    write_text_atomic(summaries / path.name, json.dumps({
+        "schema_version": _SUMMARY_SCHEMA, "source": source, "summary": summary,
+    }, ensure_ascii=False, allow_nan=False))
+
+
+def _history_summary(path):
+    path = _search_path(path.stem)
+    source = _source_stamp(path)
+    cached = path.parent / "summaries" / path.name
+    if not cached.parent.is_symlink() and not cached.is_symlink():
+        try:
+            record = json.loads(cached.read_text(encoding="utf-8"))
+            if (isinstance(record, dict) and type(record.get("schema_version")) is int
+                    and record["schema_version"] == _SUMMARY_SCHEMA and record.get("source") == source):
+                return _validate_summary(record["summary"], path.stem)
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+            pass
+    summary = _summary(_read(path.stem), path.stem)
+    if source != _source_stamp(path):
+        raise ValueError("요약 중 검색 기록이 변경되었습니다.")
+    try:
+        _save_summary(path, summary, source)
+    except (OSError, ValueError, TypeError):
+        logger.warning("검색 요약을 저장하지 못했습니다: %s", path.stem)
+    return summary
+
+
 @router.post("/search")
 def search(req: SearchRequest):
     snapshot = capture(req.selections)
@@ -98,20 +162,24 @@ def search(req: SearchRequest):
              **snapshot, "corpus_hash": digest(snapshot),
              "input_hash": digest({**snapshot, "query": result["query"], "mode": req.mode,
                                    "parameters": result["parameters"]}), **result}
-    write_text_atomic(web().OUT / "searches" / f"{search_id}.json",
-                      json.dumps(saved, ensure_ascii=False, indent=1, allow_nan=False))
+    path = web().OUT / "searches" / f"{search_id}.json"
+    write_text_atomic(path, json.dumps(saved, ensure_ascii=False, indent=1, allow_nan=False))
+    try:
+        _save_summary(path, _summary(saved, search_id), _source_stamp(path))
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.warning("검색 요약을 저장하지 못했습니다: %s", search_id)
     return _present(saved, stale=False)
 
 
 @router.get("/searches")
 def searches():
     summaries = []
-    # shortcut: 이력 전체를 해독한다. 보관량 때문에 느려지면 별도 요약 저장을 검토한다.
     for path in (web().OUT / "searches").glob("*.json"):
-        if re.fullmatch(r"[0-9a-f]{12}", path.stem) and not path.is_symlink():
-            saved = _read(path.stem)
-            summaries.append({**{k: saved[k] for k in ("id", "created", "query", "method", "selections")},
-                              "result_count": len(saved["results"])})
+        if re.fullmatch(r"[0-9a-f]{12}", path.stem):
+            try:
+                summaries.append(_history_summary(path))
+            except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+                logger.warning("손상되었거나 읽을 수 없는 검색 이력을 건너뜁니다: %s", path.stem)
     return sorted(summaries, key=lambda row: (row["created"], row["id"]), reverse=True)[:50]
 
 

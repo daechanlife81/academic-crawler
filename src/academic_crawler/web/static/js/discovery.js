@@ -21,7 +21,7 @@ const datasetLink = (id, label) => `<a href="#/collects?ds=${encodeURIComponent(
 
 export async function render(main, params) {
   const token = ++pageToken, alive = () => token === pageToken && main.isConnected;
-  let datasets = [], history = [], resultSerial = 0, subtitleSerial = 0, searching = false, subtitleBusy = false, upload = null;
+  let datasets = [], history = [], resultSerial = 0, historySerial = 0, subtitleSerial = 0, datasetsReady = false, searching = false, subtitleBusy = false, upload = null;
   const selected = new Set((params.ds || "").split(",").filter(Boolean).slice(0, 5));
   const versions = new Map();
   main.innerHTML = `<div class="research contents discovery_page">
@@ -41,7 +41,7 @@ export async function render(main, params) {
     </section>
     <section class="research_card"><h3>저장된 탐색</h3><div class="research_controls"><label class="research_grow">최근 50건 <select data-history disabled><option value="">기록을 불러오고 있습니다.</option></select></label></div>
       <p class="guide">기록 선택과 JSON 다운로드는 당시 원문·조건·결과를 읽습니다. 현재 자료로 재검색하지 않습니다.
-        새 탐색마다 다시 계산하고 원문을 별도 저장하므로 탐색이 쌓이면 디스크 사용량이 늘어납니다. 자동 삭제는 없습니다.</p></section>
+        반복 탐색은 프로세스에 보관된 학습 인덱스를 재사용할 수 있습니다. 원문을 별도 저장하므로 탐색이 쌓이면 디스크 사용량이 늘어납니다. 자동 삭제는 없습니다.</p></section>
     <div data-results aria-live="polite"></div>
     <section class="research_card"><h3>자막 가져오기</h3><p>UTF-8 SRT·WebVTT 파일만 지원합니다 (BOM 허용, 최대 2MiB·5,000개 자막 구간).
       음성 인식이나 영상·음원 다운로드는 하지 않습니다. 미디어 URL은 원문 참조 링크로만 보관합니다.</p>
@@ -105,7 +105,7 @@ export async function render(main, params) {
       drawResult(data); drawHistory(data.id);
       searchStatus.textContent = fresh ? "탐색 완료 · 로컬 기록 저장됨" : "저장 당시 결과 조회 완료 · 재계산 없음";
     } catch (e) { if (alive() && serial === resultSerial) { searchStatus.textContent = e.message; searchStatus.className = "research_error"; } }
-    finally { if (alive() && serial === resultSerial) { searching = false; searchControls.disabled = false; historySelect.disabled = !history.length; } }
+    finally { if (alive() && serial === resultSerial) { searching = false; searchControls.disabled = !datasetsReady; historySelect.disabled = !history.length; } }
   };
   $("[data-datasets]", main).onchange = (e) => {
     const id = e.target.dataset.ds;
@@ -170,13 +170,27 @@ export async function render(main, params) {
     });
   };
 
-  const initial = await Promise.allSettled([api("/api/datasets"), api("/api/discovery/searches")]);
-  if (!alive()) return;
-  if (initial[0].status === "fulfilled") {
-    datasets = [...datasets, ...initial[0].value.filter((d) => !datasets.some((m) => m.id === d.id))];
-    for (const id of selected) if (!datasets.some((d) => d.id === id)) selected.delete(id);
-    drawDatasets(); searchControls.disabled = false;
-  } else { $("[data-datasets]", main).textContent = initial[0].reason.message; searchStatus.textContent = "데이터셋을 불러오지 못했습니다. 화면을 다시 여세요."; }
-  if (initial[1].status === "fulfilled") { history = initial[1].value; drawHistory(); }
-  else { historySelect.innerHTML = `<option value="">탐색 기록을 불러오지 못했습니다.</option>`; }
+  const historyRequest = ++historySerial;
+  await Promise.allSettled([
+    api("/api/datasets").then((loaded) => {
+      if (!alive()) return;
+      datasets = [...datasets, ...loaded.filter((d) => !datasets.some((m) => m.id === d.id))];
+      for (const id of selected) if (!datasets.some((d) => d.id === id)) selected.delete(id);
+      datasetsReady = true; drawDatasets(); searchControls.disabled = searching;
+    }).catch((e) => {
+      if (!alive()) return;
+      $("[data-datasets]", main).textContent = e.message;
+      searchStatus.textContent = "데이터셋을 불러오지 못했습니다. 화면을 다시 여세요.";
+    }),
+    api("/api/discovery/searches").then((loaded) => {
+      if (!alive() || historyRequest !== historySerial) return;
+      // 초기 응답보다 먼저 저장된 새 탐색과 현재 선택을 유지한다.
+      history = [...history, ...loaded.filter((h) => !history.some((current) => current.id === h.id))]
+        .sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id)).slice(0, 50);
+      drawHistory(historySelect.value);
+    }).catch(() => {
+      if (!alive() || historyRequest !== historySerial || history.length) return;
+      historySelect.innerHTML = `<option value="">탐색 기록을 불러오지 못했습니다.</option>`;
+    }),
+  ]);
 }

@@ -1,9 +1,11 @@
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -106,7 +108,8 @@ def test_history_is_newest_fifty_within_one_second_despite_reversed_ids(client, 
     ds = dataset()
     moments = iter(datetime(2026, 10, 25, tzinfo=UTC).replace(microsecond=n) for n in range(55))
     ids = iter(f"{55 - n:012x}" + "0" * 20 for n in range(55))
-    monkeypatch.setattr(discovery, "datetime", SimpleNamespace(now=lambda tz: next(moments)))
+    monkeypatch.setattr(discovery, "datetime", SimpleNamespace(
+        now=lambda tz: next(moments), fromisoformat=datetime.fromisoformat))
     monkeypatch.setattr(discovery, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=next(ids))))
     saved = [search(client, ds).json() for _ in range(55)]
     assert len({row["created"] for row in saved}) == 55
@@ -116,6 +119,205 @@ def test_history_is_newest_fifty_within_one_second_despite_reversed_ids(client, 
     assert len(history) == 50
     assert [row["id"] for row in history] == [row["id"] for row in reversed(saved)][:50]
     assert all(set(row) == {"id", "created", "query", "method", "selections", "result_count"} for row in history)
+
+
+def test_history_sidecar_and_legacy_rebuild_never_change_export(client, monkeypatch):
+    result = search(client, dataset()).json()
+    sid = result["id"]
+    frozen = export(client, sid).content
+    path = web.OUT / "searches" / f"{sid}.json"
+    sidecar = path.parent / "summaries" / path.name
+    record = json.loads(sidecar.read_text())
+    assert record["schema_version"] == 1
+    assert record["source"] == {"size": path.stat().st_size, "mtime_ns": path.stat().st_mtime_ns}
+    assert "documents" not in record["summary"] and "results" not in record["summary"]
+    read, bodies = Path.read_text, []
+
+    def counted(path, *args, **kwargs):
+        if path.parent == web.OUT / "searches":
+            bodies.append(path.name)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    warm = client.get("/api/discovery/searches").json()
+    assert bodies == []
+    sidecar.unlink()
+    assert client.get("/api/discovery/searches").json() == warm
+    assert bodies == [path.name] and sidecar.is_file()
+    bodies.clear()
+    assert client.get("/api/discovery/searches").json() == warm and bodies == []
+    assert export(client, sid).content == frozen
+
+
+@pytest.mark.parametrize("damage", ["json", "schema", "shape", "identity", "source", "symlink"])
+def test_invalid_sidecars_rebuild_from_original(client, tmp_path, damage):
+    result = search(client, dataset()).json()
+    sid = result["id"]
+    path = web.OUT / "searches" / f"{sid}.json"
+    sidecar = path.parent / "summaries" / path.name
+    frozen = path.read_bytes()
+    record = json.loads(sidecar.read_text())
+    expected = json.loads(json.dumps(record["summary"]))
+    if damage == "json":
+        sidecar.write_text("private broken content")
+    elif damage == "symlink":
+        outside = tmp_path / "outside-summary.json"
+        outside.write_text(json.dumps(record))
+        sidecar.unlink()
+        sidecar.symlink_to(outside)
+    else:
+        if damage == "schema":
+            record["schema_version"] = 99
+        elif damage == "shape":
+            record["summary"] = {"query": "private"}
+        elif damage == "identity":
+            record["summary"]["id"] = "a" * 12
+        else:
+            record["source"]["mtime_ns"] -= 1
+        sidecar.write_text(json.dumps(record))
+    assert client.get("/api/discovery/searches").json() == [expected]
+    assert not sidecar.is_symlink()
+    assert json.loads(sidecar.read_text())["summary"] == expected
+    assert path.read_bytes() == frozen
+
+
+def test_changed_snapshot_invalidates_sidecar_and_cached_search_hashes_are_stable(client):
+    ds = dataset()
+    first, second = search(client, ds).json(), search(client, ds).json()
+    assert first["input_hash"] == second["input_hash"]
+    assert first["parameters"] == second["parameters"] and first["results"] == second["results"]
+    path = web.OUT / "searches" / f"{first['id']}.json"
+    saved = json.loads(path.read_text())
+    saved["query"] = "수정된 저장 질의"
+    saved["created"] = "2030-01-01T00:00:00.000001+00:00"
+    path.write_text(json.dumps(saved, ensure_ascii=False))
+    changed = path.read_bytes()
+    history = client.get("/api/discovery/searches").json()
+    assert [row["id"] for row in history] == [first["id"], second["id"]]
+    assert history[0]["query"] == saved["query"]
+    assert json.loads((path.parent / "summaries" / path.name).read_text())["source"] == {
+        "size": path.stat().st_size, "mtime_ns": path.stat().st_mtime_ns}
+    assert export(client, first["id"]).content == changed
+
+
+def test_corrupt_history_and_symlinks_do_not_hide_healthy_records_or_log_content(client, tmp_path, caplog):
+    healthy = search(client, dataset()).json()
+    root = web.OUT / "searches"
+    secret = "PRIVATE-CONTENT-DO-NOT-LOG"
+    (root / "aabbccddeeff.json").write_text(secret)
+    (root / "111111111111.json").write_text(json.dumps({"results": [], "query": secret}))
+    (root / "not-an-id.json").write_text(secret)
+    outside = tmp_path / "outside.json"
+    outside.write_text(secret)
+    (root / "222222222222.json").symlink_to(outside)
+    history = client.get("/api/discovery/searches")
+    assert history.status_code == 200
+    assert [row["id"] for row in history.json()] == [healthy["id"]]
+    assert secret not in history.text and secret not in caplog.text
+    assert "aabbccddeeff" in caplog.text and "111111111111" in caplog.text
+
+
+def test_summary_failure_is_recoverable_and_symlink_directory_is_not_used(client, monkeypatch, tmp_path, caplog):
+    save = discovery._save_summary
+
+    def failed(*args):
+        raise OSError("PRIVATE-STORAGE-ERROR")
+
+    monkeypatch.setattr(discovery, "_save_summary", failed)
+    response = search(client, dataset())
+    assert response.status_code == 200
+    sid = response.json()["id"]
+    frozen = export(client, sid).content
+    assert "PRIVATE-STORAGE-ERROR" not in caplog.text
+    monkeypatch.setattr(discovery, "_save_summary", save)
+    assert client.get("/api/discovery/searches").json()[0]["id"] == sid
+    summaries = web.OUT / "searches" / "summaries"
+    (summaries / f"{sid}.json").unlink()
+    summaries.rmdir()
+    outside = tmp_path / "outside-summaries"
+    outside.mkdir()
+    summaries.symlink_to(outside, target_is_directory=True)
+    assert client.get("/api/discovery/searches").json()[0]["id"] == sid
+    assert list(outside.iterdir()) == [] and export(client, sid).content == frozen
+
+
+def test_discovery_initial_load_is_independent_and_delayed_history_keeps_new_search():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed for the frontend promise regression")
+    path = Path(__file__).parents[1] / "src/academic_crawler/web/static/js/discovery.js"
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const source = fs.readFileSync(process.argv[1], 'utf8')
+  .replace(/^import .*;\n/m, '').replace('export const leave', 'const leave')
+  .replace('export async function render', 'async function render');
+const elements = new Map();
+const $ = (selector) => {
+  if (!elements.has(selector)) elements.set(selector, {disabled: true, value: '', innerHTML: '', textContent: ''});
+  return elements.get(selector);
+};
+let datasetsDone, historyDone, searchCalls = 0;
+const datasets = new Promise((resolve) => { datasetsDone = resolve; });
+const history = new Promise((resolve) => { historyDone = resolve; });
+const fresh = {id: 'bbbbbbbbbbbb', created: '2026-10-25T02:00:00+00:00', query: 'apple', mode: 'tfidf',
+  method: 'tfidf', results: [], selections: [{dataset: 'aaaaaaaaaaaa', version: null, metadata: {name: 'test'}}],
+  coverage: {included: 1, excluded: 0, characters: 5}, parameters: {}, notice: []};
+const api = (url) => {
+  if (url === '/api/datasets') return datasets;
+  if (url === '/api/discovery/searches') return history;
+  if (url === '/api/discovery/search') { searchCalls++; return Promise.resolve(fresh); }
+  throw Error(url);
+};
+const {render, leave} = new Function('$', 'api', 'esc', 'fmt', 'sourceLabel', source + '\nreturn {render, leave};')
+  ($, api, String, String, String);
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+(async () => {
+  const pending = render({isConnected: true}, {ds: 'aaaaaaaaaaaa'});
+  datasetsDone([{id: 'aaaaaaaaaaaa', name: 'test', count: 1}]);
+  await flush();
+  assert.equal($('[data-search-controls]').disabled, false, 'datasets must enable search before history');
+  assert.equal(searchCalls, 0, 'prefill must not search');
+  $('[data-query]').value = 'apple'; $('[data-limit]').value = '20'; $('[data-mode]').value = 'tfidf';
+  $('[data-search-form]').onsubmit({preventDefault() {}});
+  await flush();
+  assert.equal(searchCalls, 1);
+  assert.equal($('[data-history]').value, fresh.id);
+  historyDone([{id: 'cccccccccccc', created: '2026-10-25T01:00:00+00:00', query: 'old', method: 'tfidf', result_count: 0}]);
+  await pending;
+  assert.equal($('[data-history]').value, fresh.id, 'delayed initial history must keep new selection');
+  assert.match($('[data-history]').innerHTML, /bbbbbbbbbbbb/);
+  assert.match($('[data-history]').innerHTML, /cccccccccccc/);
+  assert.equal(searchCalls, 1, 'history load must not search');
+  elements.clear();
+  let datasetsLater;
+  const waitingDatasets = new Promise((resolve) => { datasetsLater = resolve; });
+  const historyFirstAPI = (url) => {
+    if (url === '/api/datasets') return waitingDatasets;
+    if (url === '/api/discovery/searches') return Promise.resolve([fresh]);
+    if (url === '/api/discovery/searches/' + fresh.id) return Promise.resolve(fresh);
+    throw Error(url);
+  };
+  const historyFirst = new Function('$', 'api', 'esc', 'fmt', 'sourceLabel', source + '\nreturn {render};')
+    ($, historyFirstAPI, String, String, String);
+  const historyFirstPending = historyFirst.render({isConnected: true}, {});
+  await flush();
+  $('[data-history]').value = fresh.id;
+  $('[data-history]').onchange();
+  await flush();
+  assert.equal($('[data-search-controls]').disabled, true, 'reading history must not enable pending datasets');
+  datasetsLater([{id: 'aaaaaaaaaaaa', name: 'test', count: 1}]);
+  await historyFirstPending;
+  assert.equal($('[data-search-controls]').disabled, false);
+  elements.clear();
+  const departed = render({isConnected: true}, {});
+  leave();
+  await departed;
+  assert.equal($('[data-search-controls]').disabled, true, 'departed page must not receive stale data');
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([node, "-e", script, str(path)], capture_output=True, text=True, timeout=20, check=False)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("params", [
