@@ -6,6 +6,8 @@ from fastapi import APIRouter
 
 from ..local import models
 
+ModelKey = Literal["e5", "whisper", "ocr"]
+
 router = APIRouter(prefix="/api/models")
 
 
@@ -15,7 +17,7 @@ def web():
 
 
 @router.get("")
-def model_status(key: Literal["e5", "whisper"] | None = None):
+def model_status(key: ModelKey | None = None):
     return models.status(key)
 
 
@@ -30,5 +32,5 @@ def _setup_job(progress, key):
 @router.post("/{key}/setup")
 def setup_model(key: str):
     if key not in models.MODEL_SPECS:
-        raise ValueError("model: e5/whisper 중 하나여야 합니다.")
+        raise ValueError("model: e5/whisper/ocr 중 하나여야 합니다.")
     return web().submit(f"{key} 모델 준비", _setup_job, key, kind="model")

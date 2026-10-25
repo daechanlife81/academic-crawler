@@ -76,7 +76,7 @@ export async function render(main, params) {
   const noTitle = data.length && data.every((m) => m.origin === "upload") &&
     !(await Promise.all(data.map((m) => api(`/api/datasets/${m.id}/docs?size=20`)))).some((d) => d.rows.some((r) => r.title));
   const cols = academic ? ACADEMIC_COLS : noTitle ? { content: "본문" } : { title: "제목", content: "본문" };
-  const preserveDuplicates = data.some((m) => ["review", "community"].includes(m.info?.preset) || ["comment", "transcript"].includes(m.info?.kind));
+  const preserveDuplicates = data.some((m) => ["review", "community"].includes(m.info?.preset) || ["comment", "transcript", "visual_text"].includes(m.info?.kind));
   let H = emptyHistory();
 
   main.innerHTML = `<div class="with-aside">

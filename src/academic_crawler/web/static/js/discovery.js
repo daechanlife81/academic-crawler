@@ -52,7 +52,7 @@ export async function render(main, params) {
     </section>
     <section class="research_card"><h3>로컬 모델 관리</h3>
       <p class="guide">상태 조회·방식 선택·검색은 모델을 다운로드하지 않습니다. 아래 준비 버튼을 누르면 알려진 고정 모델 파일만 한 번 무료로 내려받습니다.
-        이후 추론은 로컬에서 실행하며 파일·임베딩 캐시는 직접 삭제하기 전까지 디스크에 남습니다. Whisper는 후속 음성 인식용 모델입니다.</p>
+        이후 추론은 로컬에서 실행하며 파일·임베딩 캐시는 직접 삭제하기 전까지 디스크에 남습니다. Whisper 음성 전사와 프레임 OCR은 <a href="#/media">미디어 전사·프레임 OCR</a>에서 실행합니다.</p>
       <div data-models>모델 상태를 확인하고 있습니다.</div><p data-model-status role="status" aria-live="polite"></p>
     </section>
     <section class="research_card"><h3>저장된 탐색</h3><div class="research_controls"><label class="research_grow">최근 50건 <select data-history disabled><option value="">기록을 불러오고 있습니다.</option></select></label></div>

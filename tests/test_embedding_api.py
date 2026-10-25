@@ -518,3 +518,29 @@ function harness() {
 """
     result = subprocess.run([node, "-e", script, str(path)], capture_output=True, text=True, timeout=20, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_ocr_model_status_setup_and_cli_closed_keys(client, queued, monkeypatch):
+    calls = []
+    monkeypatch.setattr(models, "status", lambda key=None: calls.append(("status", key)) or model_state(key))
+    monkeypatch.setattr(models, "setup", lambda key: calls.append(("setup", key)) or model_state(key))
+    assert client.get("/api/models", params={"key": "ocr"}).json()["key"] == "ocr"
+    started = client.post("/api/models/ocr/setup").json()
+    finish(queued)
+    assert client.get(f"/api/jobs/{started['job_id']}").json()["result"]["key"] == "ocr"
+    assert calls == [("status", "ocr"), ("setup", "ocr")]
+    forwarded = []
+    monkeypatch.setattr(discovery_cli, "_api", lambda *a, **kw: forwarded.append((a, kw)) or response(model_state("ocr")))
+    assert CliRunner().invoke(discovery_cli.app, ["models", "ocr"]).exit_code == 0
+    assert forwarded == [(("GET", "/api/models"), {"params": {"key": "ocr"}})]
+
+
+def test_shared_server_request_supports_bounded_upload_timeout(monkeypatch):
+    calls = []
+    monkeypatch.setattr(httpx, "request", lambda *a, **kw: calls.append((a, kw)) or httpx.Response(200, json={}))
+    discovery_cli._job_api("POST", "/api/media/upload", server="http://localhost:3001", timeout=300)
+    assert calls == [(("POST", "http://localhost:3001/api/media/upload"), {"timeout": 300})]
+    for invalid in (0, -1, 301, True, float("inf"), float("nan")):
+        with pytest.raises(Exception, match="300초"):
+            discovery_cli._job_api("POST", "/api/media/upload", server="http://localhost:3001", timeout=invalid)
+    assert len(calls) == 1

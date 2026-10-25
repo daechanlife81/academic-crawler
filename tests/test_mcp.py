@@ -30,6 +30,7 @@ ACADEMIC_TOOLS = {"acrawl_academic_estimate", "acrawl_academic_analysis"}
 MONITOR_TOOLS = {"acrawl_monitors", "acrawl_monitor_estimate", "acrawl_monitor_create"}
 DISCOVERY_TOOLS = {"acrawl_search", "acrawl_searches", "acrawl_import_subtitles", "acrawl_models",
                    "acrawl_setup_model", "acrawl_embedding_search"}
+MEDIA_TOOLS = {"acrawl_media", "acrawl_import_media", "acrawl_download_media", "acrawl_transcribe_media", "acrawl_media_frames"}
 COLLECT = {"keywords": ["사과"], "sources": ["naver:news"], "start": "2026-01-01", "end": "2026-03-31"}
 
 
@@ -85,12 +86,12 @@ def child_env(**extra) -> dict:
 @pytest.mark.anyio
 async def test_tool_list_is_the_v1_table_with_annotations(acrawl):
     tools = {t.name: t.annotations for t in (await acrawl.list_tools()).tools}
-    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS
+    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS
     assert {n for n, a in tools.items() if a.read_only_hint} == {
         "acrawl_status", "acrawl_estimate", "acrawl_jobs", "acrawl_datasets", "acrawl_docs", "acrawl_tables", "acrawl_network",
         "acrawl_textom_list", "acrawl_textom_results", "acrawl_comment_estimate", "acrawl_research", "acrawl_evidence", "acrawl_research_export",
         "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate", "acrawl_searches",
-        "acrawl_models"}
+        "acrawl_models", "acrawl_media"}
     assert tools["acrawl_collect"].open_world_hint and tools["acrawl_collect_academic"].open_world_hint
     assert not tools["acrawl_refine"].open_world_hint and not any(a.destructive_hint for a in tools.values())
     assert tools["acrawl_setup_model"].open_world_hint and not tools["acrawl_setup_model"].read_only_hint
@@ -116,7 +117,7 @@ async def test_model_and_embedding_tools_forward_closed_inputs_without_changing_
     tools = {tool.name: tool for tool in (await acrawl.list_tools()).tools}
     legacy = tools["acrawl_search"].input_schema["properties"]
     assert legacy["mode"]["enum"] == ["lsa", "tfidf"] and legacy["mode"]["default"] == "lsa"
-    assert tools["acrawl_setup_model"].input_schema["properties"]["key"]["enum"] == ["e5", "whisper"]
+    assert tools["acrawl_setup_model"].input_schema["properties"]["key"]["enum"] == ["e5", "whisper", "ocr"]
     assert "mode" not in tools["acrawl_embedding_search"].input_schema["properties"]
     assert await tool_error(acrawl, "acrawl_setup_model", key="arbitrary/repository")
     assert len(calls) == 3
@@ -267,7 +268,7 @@ async def test_web_server_serves_the_tools_over_http(tmp_path, monkeypatch):
         up = httpx.post(f"{base}/api/upload", files={"file": (src.name, src.read_bytes())}).json()
         ds = httpx.post(f"{base}/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과"}).json()["id"]
         async with Client(f"{base}/mcp/") as client:
-            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS
+            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS
             assert (await call(client, "acrawl_status"))["web_ui"] == base
             refused = await tool_error(client, "acrawl_import_file", path=str(src))
             assert "보유데이터" in refused and f"{base}/#/collect" in refused
@@ -337,7 +338,7 @@ def test_acrawl_mcp_answers_over_stdio_without_importing_the_web_app(tmp_path):
         proc.stdin.close()
         proc.wait(10)
         watchdog.cancel()
-    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS
+    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS
     imported = err.read_text()
     assert "mcp.server" in imported and "academic_crawler.web" not in imported
 
@@ -371,3 +372,57 @@ async def test_mcp_subtitles_bound_local_path_read(acrawl, tmp_path):
         file.truncate(20 * 1024 * 1024)
     assert "2MiB" in await tool_error(acrawl, "acrawl_import_subtitles", path=str(path))
     assert not (web.OUT / "uploads").exists()
+
+
+@pytest.mark.anyio
+async def test_media_tool_annotations_closed_ocr_and_forwarding(acrawl, monkeypatch):
+    tools = {t.name: t for t in (await acrawl.list_tools()).tools}
+    assert tools["acrawl_media"].annotations.read_only_hint
+    assert tools["acrawl_download_media"].annotations.open_world_hint
+    assert not tools["acrawl_download_media"].annotations.read_only_hint
+    for key in MEDIA_TOOLS - {"acrawl_media", "acrawl_download_media"}:
+        assert not tools[key].annotations.read_only_hint and not tools[key].annotations.open_world_hint
+    assert tools["acrawl_setup_model"].input_schema["properties"]["key"]["enum"] == ["e5", "whisper", "ocr"]
+    calls = []
+    def api(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        return httpx.Response(200, json={"job_id": "c" * 12})
+    monkeypatch.setattr(mcp_server, "_api", api)
+    mid, rid = "a" * 12, "b" * 12
+    await call(acrawl, "acrawl_media")
+    await call(acrawl, "acrawl_media", media_id=mid, run_id=rid)
+    await call(acrawl, "acrawl_download_media", url="https://example.org/file", name="미디어")
+    await call(acrawl, "acrawl_transcribe_media", media_id=mid, language="ko")
+    await call(acrawl, "acrawl_media_frames", media_id=mid, max_frames=3)
+    assert calls == [("GET", "/api/media", {}), ("GET", f"/api/media/{mid}/runs/{rid}", {}),
+                     ("POST", "/api/media/download", {"json": {"url": "https://example.org/file", "name": "미디어"}}),
+                     ("POST", f"/api/media/{mid}/transcribe", {"json": {"language": "ko", "name": ""}}),
+                     ("POST", f"/api/media/{mid}/frames", {"json": {"max_frames": 3, "name": ""}})]
+    assert "media_id" in await tool_error(acrawl, "acrawl_media", run_id=rid)
+    assert "12자리" in await tool_error(acrawl, "acrawl_media", media_id="../file")
+    assert len(calls) == 5
+
+
+def test_http_media_import_rejects_before_path_access(monkeypatch):
+    from types import SimpleNamespace
+    def forbidden(*args, **kwargs):
+        raise AssertionError("HTTP request must not touch a local file")
+    monkeypatch.setattr(Path, "expanduser", forbidden)
+    with pytest.raises(Exception, match="HTTP MCP"):
+        mcp_server.acrawl_import_media(SimpleNamespace(headers={"host": "localhost:3001"}), "/private/secret")
+
+
+@pytest.mark.anyio
+async def test_stdio_media_import_streams_file_and_returns_without_polling(acrawl, tmp_path, monkeypatch):
+    file = tmp_path / "source.wav"
+    file.write_bytes(b"media-source")
+    calls = []
+    def api(method, path, **kwargs):
+        assert hasattr(kwargs["files"]["file"][1], "read")
+        assert kwargs["files"]["file"][1].read() == b"media-source"
+        calls.append((method, path, kwargs["data"]))
+        return httpx.Response(200, json={"media_id": "a" * 12, "job_id": "b" * 12})
+    monkeypatch.setattr(mcp_server, "_api", api)
+    result = await call(acrawl, "acrawl_import_media", path=str(file), name="name")
+    assert result == {"media_id": "a" * 12, "job_id": "b" * 12}
+    assert calls == [("POST", "/api/media/upload", {"name": "name"})]

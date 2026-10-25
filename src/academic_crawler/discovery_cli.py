@@ -21,8 +21,10 @@ def _api(method, path, **kwargs):
     return request(method, path, **kwargs)
 
 
-def _job_api(method, path, *, server, **kwargs):
+def _job_api(method, path, *, server, timeout=10, **kwargs):
     """오래 걸리는 작업은 이 CLI가 종료되어도 실행 중인 웹 서버가 소유한다."""
+    if type(timeout) not in (int, float) or not 0 < timeout <= 300:
+        raise typer.BadParameter("요청 대기 시간은 0초 초과 300초 이하여야 합니다.")
     try:
         address = urlsplit(server)
         port = address.port
@@ -36,7 +38,7 @@ def _job_api(method, path, *, server, **kwargs):
         raise typer.BadParameter("--server는 경로·인증정보 없는 HTTP(S) 서버 주소여야 합니다 (예: http://127.0.0.1:3001).")
     base = address._replace(path="", query="", fragment="").geturl()
     try:
-        response = httpx.request(method, base + path, timeout=10, **kwargs)
+        response = httpx.request(method, base + path, timeout=timeout, **kwargs)
     except (httpx.RequestError, httpx.InvalidURL):
         typer.echo(f"웹 서버에 연결할 수 없습니다: {server}. 먼저 acrawl web을 실행하고 --server 주소를 확인하세요.", err=True)
         raise typer.Exit(1) from None
@@ -117,13 +119,13 @@ def search(
 
 
 @app.command("models")
-def model_status(key: Annotated[Literal["e5", "whisper"] | None, typer.Argument()] = None):
+def model_status(key: Annotated[Literal["e5", "whisper", "ocr"] | None, typer.Argument()] = None):
     """로컬 모델·실행 환경 상태를 조회한다. 다운로드하지 않는다."""
     _json(_api("GET", "/api/models", params={"key": key} if key else {}).json())
 
 
 @app.command("setup-model")
-def setup_model(key: Literal["e5", "whisper"],
+def setup_model(key: Literal["e5", "whisper", "ocr"],
                 server: Annotated[str, typer.Option(help="모델을 준비할 웹 서버 (acrawl web 필요)")] = DEFAULT_SERVER):
     """실행 중인 웹 서버에 알려진 무료 모델을 한 번 다운로드한다. 모델과 추론은 그 서버에 유지된다."""
     started = _job_api("POST", f"/api/models/{key}/setup", server=server).json()

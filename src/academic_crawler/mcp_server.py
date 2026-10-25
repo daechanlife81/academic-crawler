@@ -208,13 +208,13 @@ def acrawl_search(selections: list[dict], query: str, mode: Literal["lsa", "tfid
 
 @_tool(READ)
 def acrawl_models() -> list[dict]:
-    """고정 E5·Whisper 모델의 파일·실행 환경 준비 상태와 대략적인 다운로드 크기를 읽는다. 외부 호출 없음.
+    """고정 E5·Whisper·OCR 모델의 파일·실행 환경 준비 상태와 대략적인 다운로드 크기를 읽는다. 외부 호출 없음.
     파일이 없으면 acrawl_setup_model로 알려진 무료 모델을 한 번 다운로드하며 추론은 로컬에서 실행한다."""
     return _api("GET", "/api/models").json()
 
 
 @_tool(WRITE_REMOTE)
-def acrawl_setup_model(key: Literal["e5", "whisper"]) -> dict:
+def acrawl_setup_model(key: Literal["e5", "whisper", "ocr"]) -> dict:
     """명시적 요청으로 알려진 무료 모델의 고정 파일을 한 번 다운로드한다. 임의 저장소·경로는 받지 않는다.
     acrawl_models의 대략적인 크기·설치 안내를 먼저 알린다. job_id를 acrawl_jobs로 조회한다. 이후 추론은 로컬이다."""
     return _api("POST", f"/api/models/{key}/setup").json()
@@ -261,6 +261,63 @@ def acrawl_import_subtitles(ctx: Context, path: str, name: str | None = None, me
         return preview
     return _api("POST", "/api/discovery/subtitles/import", json={
         "upload_id": preview["upload_id"], "name": name or "", "media_url": media_url or ""}).json()
+
+
+def _media_id(value):
+    if not re.fullmatch(r"[0-9a-f]{12}", value):
+        raise ToolError("미디어·실행 ID는 12자리 소문자 16진수여야 합니다.")
+    return value
+
+
+@_tool(READ)
+def acrawl_media(media_id: str | None = None, run_id: str | None = None) -> dict | list[dict]:
+    """최신 50개 미디어 또는 보관 원본·실행 이력·불변 결과를 읽는다. 재계산·다운로드 없음.
+    run_id는 media_id와 함께 준다. 완료 실행의 export 링크로 전체 전사·OCR 원문을 읽는다."""
+    if run_id and not media_id:
+        raise ToolError("run_id 조회에는 media_id가 필요합니다.")
+    path = f"/{_media_id(media_id)}" if media_id else ""
+    if run_id:
+        path += f"/runs/{_media_id(run_id)}"
+    return _api("GET", "/api/media" + path).json()
+
+
+@_tool(WRITE)
+def acrawl_import_media(ctx: Context, path: str, name: str | None = None) -> dict:
+    """stdio에서 로컬 미디어 파일(250MiB·30분 이하)을 스트리밍 업로드한다. HTTP MCP 경로 접근은 차단한다.
+    지원 형식은 MP4/MOV/MKV/WebM/WAV/FLAC/MP3/OGG/AAC 계열. job_id를 acrawl_jobs로 조회한다.
+    FFmpeg 검증만 실행하며 모델 다운로드·전사·OCR은 명시적 별도 요청이다. 서버 원본은 자동 삭제되지 않는다."""
+    if base := _http_base(ctx):
+        raise ToolError("HTTP MCP에서는 서버 파일 경로를 읽을 수 없습니다. 웹 미디어 화면에서 올리세요: " + base + "/#/media")
+    from .local.media import MAX_BYTES
+    file = Path(path).expanduser()
+    if not file.is_file() or not 0 < file.stat().st_size <= MAX_BYTES:
+        raise ToolError("비어 있지 않은 250MiB 이하 로컬 파일이 필요합니다.")
+    with file.open("rb") as source:
+        return _api("POST", "/api/media/upload", files={"file": (file.name, source)}, data={"name": name or ""}).json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_download_media(url: str, name: str | None = None) -> dict:
+    """공개 HTTP(S) 직접 미디어 파일을 최대 250MiB·120초 전송 한도로 내려받고 최대 30분 길이를 검증한다.
+    사설 IP·로그인·쿠키·사이트 추출은 지원하지 않는다. 전사·OCR·모델 준비는 별도 명시 요청이다.
+    원본은 자동 삭제되지 않으며 job_id를 acrawl_jobs로 조회한다."""
+    return _api("POST", "/api/media/download", json={"url": url, "name": name or ""}).json()
+
+
+@_tool(WRITE)
+def acrawl_transcribe_media(media_id: str, language: Literal["auto", "ko", "en"] = "auto", name: str | None = None) -> dict:
+    """보관·검증한 미디어의 최대 30분 음성을 로컬 Whisper로 전사한다. 자동 모델 다운로드 없음.
+    acrawl_models로 Whisper와 FFmpeg 준비를 확인하고 필요하면 acrawl_setup_model을 명시 요청한다.
+    인식 오류·무음이 가능하고 화자를 판별하지 않는다. job_id를 acrawl_jobs로 조회한다. 빈 전사는 데이터셋을 만들지 않는다."""
+    return _api("POST", f"/api/media/{_media_id(media_id)}/transcribe", json={"language": language, "name": name or ""}).json()
+
+
+@_tool(WRITE)
+def acrawl_media_frames(media_id: str, max_frames: int = 10, name: str | None = None) -> dict:
+    """보관 영상의 균등 프레임 1~30개를 로컬 Tesseract 한국어·영어 OCR로 읽는다. 자동 준비 없음.
+    acrawl_models의 OCR 모델·Tesseract·FFmpeg가 필요하다. 샘플 사이 장면은 포함되지 않으며 객체·사람을 판별하지 않는다.
+    점수는 OCR 엔진 점수이고 확률이 아니다. 빈 OCR도 프레임은 보존한다. job_id를 acrawl_jobs로 조회한다."""
+    return _api("POST", f"/api/media/{_media_id(media_id)}/frames", json={"max_frames": max_frames, "name": name or ""}).json()
 
 
 @_tool(READ)
