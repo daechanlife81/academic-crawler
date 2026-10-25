@@ -40,11 +40,11 @@ Two sequential substeps, each with a fresh implementer and scoped review:
 
 ## Task 3: Media, ASR, downloads and frame OCR
 
-Reuse existing Whisper cached revision where runtime is feasible; otherwise choose a documented compatible local fallback. Add safe upload/probe/download jobs, local timed ASR and bounded frame OCR, source metadata/artifacts, ordinary datasets, HTTP/CLI/MCP and UI flows. Verify actual short licensed public audio and generated public-domain test video/text frames. No media account cookies or arbitrary server paths. Detailed brief follows model stage.
+Two sequential reviewed substeps: 3a owns local media/download cores, OCR model registry extension and focused tests; 3b owns owned artifact/run storage, router, CLI/MCP/UI and integration tests. Whisper fixed cached revision runs faster-whisper CPU int8/4threads, VAD, local files only. Upload/direct public HTTP(S) media download<=250MiB, probe duration<=30min, bounded dimensions/streams, ffmpeg protocol/demuxer restrictions, timeouts and sanitized errors. Download validates every redirect/public resolved IP and pins connection addresses, no proxy/auth/cookies/server paths. ASR creates timed transcript docs. OCR samples<=30 frames (default10), scales<=1280px, preserves frame hashes/times and word boxes/text without object/person inference; empty OCR still preserves frames but creates no empty dataset. OCR setup pins official tessdata_fast revision87416418657359cb625c412a48b6e1d6d41c29bd, kor+eng hashes, owned model cache. Detailed subbriefs finalized from Task2 contracts. Real check fixtures: Google FLEURS CC-BY4.0 Korean test row0 and English validation row0; generated CC0 Korean/English text video. No account media/site extraction support is claimed.
 
 ## Task 4: Grounded answers
 
-Add immutable masked answer preparation/execution over frozen search sources, validated citations, Jev support judgments and explicit insufficient/review results, usage bounds, CLI/UI and read/prepare MCP. Reuse existing generation/masking helpers and preserve existing research. Mock all paid paths by default; actual public-fixture execution only within concrete free/subscription/paid usage constraints. Detailed brief follows media stage.
+Add immutable masked answer preparation/execution over frozen search sources, validated citations, Jev support judgments and explicit insufficient/review results, usage bounds, CLI/UI and read/prepare MCP. Two product approvals: generation payload is known at preparation; generated claims become a second exact masked verification payload, shown/hashed before Jev or its failure fallback. Drafts are visibly unverified. This avoids claiming a pre-generation hash covers unknown future claim bytes. Reuse generation/masking helpers; preserve existing research. Mock all paid paths by default; actual public-fixture execution only within concrete free/subscription/paid usage constraints. Detailed brief follows media stage.
 
 ## Task 5: Evaluation, live checks, docs and completion
 
@@ -54,6 +54,7 @@ Add reproducible small relevance/load harness and opt-in bounded free-source int
 - User authorizes all listed remaining work including former extension candidates, sequentially, no further questions.
 - Ruling: keep heavy model dependencies optional and provision models separately from inference — preserves existing installations and prevents unnoticed network transfer during analysis — local features need one-time runtime/model preparation.
 - Ruling: visual analysis means sampled frame evidence and OCR in this release, not inferred object identities — existing local tools provide auditable visual text without sending private frames away — non-text visual meaning remains limited and must be labeled.
+- Ruling: answer generation and support verification use separate exact-payload approvals — verification includes generated claims that do not exist during first preparation — users review one additional draft/payload before external verification.
 - [x] Task1 performance/review complete.
 - [ ] Task2 embeddings/review complete.
 - [ ] Task3 media/review complete.
