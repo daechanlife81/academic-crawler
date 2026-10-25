@@ -559,3 +559,81 @@ def test_overlong_recorded_passage_preserves_local_window_and_exposes_actual_exc
     assert p["evidence"][0]["result"]["passage"] == recorded
     assert json.loads(p["generation"]["prompt"].split("\n", 1)[1])["sources"] == [
         {"id": "S1", "text": text[2:2002]}]
+
+
+@pytest.mark.parametrize("tail,terms,masked_tail", [
+    ("PRIVATESECRET", ["PRIVATESECRET"], "█" * 6),
+    ("person@example.invalid", [], "█" * 6),
+])
+def test_legacy_excerpt_end_preserves_full_text_masking_in_both_previews(monkeypatch, tail, terms, masked_tail):
+    text = "x " * 997 + tail
+    p = a.prepare(search(text), "q", mask_terms=terms)
+    expected = "x " * 997 + masked_tail
+    source = p["sources"][0]
+    assert source["text"] == text[:2000] and source["masked_text"] == expected
+    assert source["coverage"]["ranges"] == [{"start": 0, "end": 2000}]
+    assert p["evidence"][0]["document"]["content"] == text
+    assert json.loads(p["generation"]["prompt"].split("\n", 1)[1]) == {
+        "question": "q", "sources": [{"id": "S1", "text": expected}]}
+    generated = value("The excerpt contains text.", [{"source_id": "S1", "quote": expected[-20:]}])
+    sent = []
+    install_generation(monkeypatch, generated, sent)
+    draft = a.generate(p, request_budget=1)
+    assert sent == [{"prompt": p["generation"]["prompt"], "schema": p["generation"]["schema"], "request_budget": 1}]
+    assert draft["verification_prepared"]["payload"]["state"]["sources"] == [{"id": "S1", "text": expected}]
+    assert json.loads(draft["verification_prepared"]["fallback"]["prompt"].split("\n", 1)[1])["state"]["sources"] == [
+        {"id": "S1", "text": expected}]
+    _check_boundary_verification_outbound(monkeypatch, draft, expected)
+    with pytest.raises(ValueError, match="invalid_override"):
+        a.prepare(search(text), "q", mask_terms=terms, masked_overrides={"S1": text[:2000]})
+
+
+@pytest.mark.parametrize("text,needle,start_delta,end_delta,terms", [
+    ("prefix password=synthetic-secret-value suffix", "synthetic-secret-value", 0, 0, []),
+    ("prefix password=synthetic-secret-value suffix", "synthetic-secret-value", 2, -2, []),
+    ("prefix person@example.invalid suffix", "person@example.invalid", 3, -3, []),
+    ("prefix PRIVATESECRET suffix", "PRIVATESECRET", 2, -2, ["PRIVATESECRET"]),
+])
+def test_e5_excerpt_boundaries_preserve_full_pattern_masks_in_both_previews(
+        monkeypatch, text, needle, start_delta, end_delta, terms):
+    start = text.index(needle) + start_delta
+    end = text.index(needle) + len(needle) + end_delta
+    s = search(text, method="embedding")
+    passage = {"start": start, "end": end, "text": text[start:end], "representation": "searchable_text"}
+    s["results"][0]["passage"] = passage
+    p = a.prepare(s, "q", mask_terms=terms)
+    expected = "█" * (end - start)
+    source = p["sources"][0]
+    assert source["text"] == text[start:end] and source["masked_text"] == expected
+    assert source["coverage"]["ranges"] == [{"start": start, "end": end}]
+    assert source["coverage"]["recorded_range"] == {"start": start, "end": end}
+    assert p["evidence"][0]["document"]["content"] == text
+    assert p["evidence"][0]["result"]["passage"] == passage
+    assert json.loads(p["generation"]["prompt"].split("\n", 1)[1]) == {
+        "question": "q", "sources": [{"id": "S1", "text": expected}]}
+    generated = value("The excerpt contains masked text.", [{"source_id": "S1", "quote": expected}])
+    sent = []
+    install_generation(monkeypatch, generated, sent)
+    draft = a.generate(p, request_budget=1)
+    assert sent == [{"prompt": p["generation"]["prompt"], "schema": p["generation"]["schema"], "request_budget": 1}]
+    citation = draft["claims"][0]["citations"][0]
+    assert citation["start"] == 0 and citation["end"] == end - start
+    assert citation["original_start"] == start and citation["original_end"] == end
+    assert draft["verification_prepared"]["payload"]["state"]["sources"] == [{"id": "S1", "text": expected}]
+    assert json.loads(draft["verification_prepared"]["fallback"]["prompt"].split("\n", 1)[1])["state"]["sources"] == [
+        {"id": "S1", "text": expected}]
+    _check_boundary_verification_outbound(monkeypatch, draft, expected)
+    with pytest.raises(ValueError, match="invalid_override"):
+        a.prepare(s, "q", mask_terms=terms, masked_overrides={"S1": text[start:end]})
+
+
+def _check_boundary_verification_outbound(monkeypatch, draft, expected):
+    p, sent = draft["verification_prepared"], []
+    monkeypatch.setattr(a, "jev_ready", lambda: True)
+    def fake(payload):
+        sent.append(deepcopy(payload))
+        return response(p)
+    monkeypatch.setattr(a, "_jev", fake)
+    out = a.verify(p, request_budget=1, max_usd=p["estimate"]["usd"])
+    assert out["complete"] and sent == [p["payload"]]
+    assert sent[0]["state"]["sources"] == [{"id": "S1", "text": expected}]

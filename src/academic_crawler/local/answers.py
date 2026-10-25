@@ -134,8 +134,9 @@ def prepare(search: dict, question: str, *, ranks: list[int] | None = None,
             coverage.update(recorded_range={"start": passage["start"], "end": passage["end"]},
                             shortened=end < passage["end"],
                             notice="Only the selected range is sent; remaining document or recorded passage text is excluded.")
+        # Mask before slicing so sensitive spans crossing excerpt boundaries retain their context.
         sources.append({"id": sid, "rank": rank, "text": text[start:end],
-                        "masked_text": mask_text(text[start:end], mask_terms), "coverage": coverage})
+                        "masked_text": mask_text(text, mask_terms)[start:end], "coverage": coverage})
         evidence.append({"source_id": sid, "rank": rank, "document": deepcopy(row["document"]),
                          "result": deepcopy(row)})
     masked_question = mask_text(question, mask_terms)
