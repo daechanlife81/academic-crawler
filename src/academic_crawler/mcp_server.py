@@ -270,6 +270,23 @@ def _media_id(value):
 
 
 @_tool(READ)
+def acrawl_answers(answer_id: str | None = None) -> dict | list[dict]:
+    """최근 50개 답변 또는 고정 원문·전송 payload·단계·사용량을 읽는다. 외부 호출·재계산 없음.
+    초안은 검증 전이며 판정 완료도 사실 보장이 아니다. 생성·유료 검증은 웹/CLI에서 각각 정확한 해시와 예산을 승인한다."""
+    path = f"/{_media_id(answer_id)}" if answer_id else ""
+    return _api("GET", "/api/answers" + path).json()
+
+
+@_tool(WRITE)
+def acrawl_prepare_answer(search_id: str, question: str, ranks: list[int] | None = None,
+                          mask_terms: list[str] | None = None, masked_overrides: dict[str, str] | None = None) -> dict:
+    """저장된 검색 원문을 고정하고 추가 마스킹 가능한 정확한 전송 미리보기·해시·예상량만 로컬 준비한다.
+    원본 변경·삭제 후에도 근거는 보존된다. 모델 호출 없음. 실제 생성/유료 Jev 검증은 MCP에 없으며 웹/CLI의 별도 승인만 사용한다."""
+    return _api("POST", "/api/answers/prepare", json={"search_id": _media_id(search_id), "question": question,
+                "ranks": ranks, "mask_terms": mask_terms or [], "masked_overrides": masked_overrides}).json()
+
+
+@_tool(READ)
 def acrawl_media(media_id: str | None = None, run_id: str | None = None) -> dict | list[dict]:
     """최신 50개 미디어 또는 보관 원본·실행 이력·불변 결과를 읽는다. 재계산·다운로드 없음.
     run_id는 media_id와 함께 준다. 완료 실행의 export 링크로 전체 전사·OCR 원문을 읽는다."""

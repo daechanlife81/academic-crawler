@@ -121,6 +121,7 @@ export async function render(main, params) {
       ${(data.notice || []).map((n) => `<p class="guide">${esc(n)}</p>`).join("")}
       <p class="guide">점수는 선택 자료 안의 상대적 유사도입니다. 신뢰도·사실 판정이 아니며 다른 탐색의 점수와 직접 비교하지 마세요.</p>
       <a class="btn light_grey" href="/api/discovery/searches/${encodeURIComponent(data.id)}/export" download>당시 원문·결과 JSON 다운로드</a>
+      <a class="btn light_grey" href="#/answers?search=${encodeURIComponent(data.id)}">이 검색으로 근거 기반 답변 준비</a>
       <details><summary>저장한 자료 범위·계산 설정·해시</summary><pre>${esc(JSON.stringify({ selections: data.selections, parameters: data.parameters, input_hash: data.input_hash, corpus_hash: data.corpus_hash }, null, 2))}</pre></details>
       ${data.results.map((r) => {
         const d = r.document;

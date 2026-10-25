@@ -30,6 +30,7 @@ ACADEMIC_TOOLS = {"acrawl_academic_estimate", "acrawl_academic_analysis"}
 MONITOR_TOOLS = {"acrawl_monitors", "acrawl_monitor_estimate", "acrawl_monitor_create"}
 DISCOVERY_TOOLS = {"acrawl_search", "acrawl_searches", "acrawl_import_subtitles", "acrawl_models",
                    "acrawl_setup_model", "acrawl_embedding_search"}
+ANSWER_TOOLS = {"acrawl_answers", "acrawl_prepare_answer"}
 MEDIA_TOOLS = {"acrawl_media", "acrawl_import_media", "acrawl_download_media", "acrawl_transcribe_media", "acrawl_media_frames"}
 COLLECT = {"keywords": ["사과"], "sources": ["naver:news"], "start": "2026-01-01", "end": "2026-03-31"}
 
@@ -86,12 +87,12 @@ def child_env(**extra) -> dict:
 @pytest.mark.anyio
 async def test_tool_list_is_the_v1_table_with_annotations(acrawl):
     tools = {t.name: t.annotations for t in (await acrawl.list_tools()).tools}
-    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS
+    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS | ANSWER_TOOLS
     assert {n for n, a in tools.items() if a.read_only_hint} == {
         "acrawl_status", "acrawl_estimate", "acrawl_jobs", "acrawl_datasets", "acrawl_docs", "acrawl_tables", "acrawl_network",
         "acrawl_textom_list", "acrawl_textom_results", "acrawl_comment_estimate", "acrawl_research", "acrawl_evidence", "acrawl_research_export",
         "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate", "acrawl_searches",
-        "acrawl_models", "acrawl_media"}
+        "acrawl_models", "acrawl_media", "acrawl_answers"}
     assert tools["acrawl_collect"].open_world_hint and tools["acrawl_collect_academic"].open_world_hint
     assert not tools["acrawl_refine"].open_world_hint and not any(a.destructive_hint for a in tools.values())
     assert tools["acrawl_setup_model"].open_world_hint and not tools["acrawl_setup_model"].read_only_hint
@@ -268,7 +269,7 @@ async def test_web_server_serves_the_tools_over_http(tmp_path, monkeypatch):
         up = httpx.post(f"{base}/api/upload", files={"file": (src.name, src.read_bytes())}).json()
         ds = httpx.post(f"{base}/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과"}).json()["id"]
         async with Client(f"{base}/mcp/") as client:
-            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS
+            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS | ANSWER_TOOLS
             assert (await call(client, "acrawl_status"))["web_ui"] == base
             refused = await tool_error(client, "acrawl_import_file", path=str(src))
             assert "보유데이터" in refused and f"{base}/#/collect" in refused
@@ -338,7 +339,7 @@ def test_acrawl_mcp_answers_over_stdio_without_importing_the_web_app(tmp_path):
         proc.stdin.close()
         proc.wait(10)
         watchdog.cancel()
-    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS
+    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS | ANSWER_TOOLS
     imported = err.read_text()
     assert "mcp.server" in imported and "academic_crawler.web" not in imported
 
@@ -426,3 +427,24 @@ async def test_stdio_media_import_streams_file_and_returns_without_polling(acraw
     result = await call(acrawl, "acrawl_import_media", path=str(file), name="name")
     assert result == {"media_id": "a" * 12, "job_id": "b" * 12}
     assert calls == [("POST", "/api/media/upload", {"name": "name"})]
+
+
+@pytest.mark.anyio
+async def test_answer_tools_are_read_prepare_only_and_forward_exact_inputs(acrawl, monkeypatch):
+    calls = []
+    def api(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        return httpx.Response(200, json={"prepared": True})
+    monkeypatch.setattr(mcp_server, "_api", api)
+    tools = {t.name: t.annotations for t in (await acrawl.list_tools()).tools}
+    assert tools["acrawl_answers"].read_only_hint
+    assert not tools["acrawl_prepare_answer"].read_only_hint and not tools["acrawl_prepare_answer"].open_world_hint
+    assert not any("answer" in name and ("generate" in name or "verify" in name) for name in tools)
+    await call(acrawl, "acrawl_answers")
+    await call(acrawl, "acrawl_answers", answer_id="a" * 12)
+    await call(acrawl, "acrawl_prepare_answer", search_id="b" * 12, question="합성 질문", ranks=[2],
+               mask_terms=["비공개"], masked_overrides={"question": "██ 질문"})
+    assert calls == [("GET", "/api/answers", {}), ("GET", "/api/answers/" + "a" * 12, {}),
+                     ("POST", "/api/answers/prepare", {"json": {"search_id": "b" * 12, "question": "합성 질문",
+                      "ranks": [2], "mask_terms": ["비공개"], "masked_overrides": {"question": "██ 질문"}}})]
+    assert "12자리" in await tool_error(acrawl, "acrawl_answers", answer_id="../outside")
