@@ -72,7 +72,12 @@ Ownership: new web/static/js/discovery.js; app.js route, index.html nav, dataset
 - Task2 fix round1/5 (1 addressed,0 open; f3445b6..30e8165): UTC microsecond creation times replace discovery-only second precision, with 55 same-second searches and reversed IDs proving newest50 order. API/MCP48 pass in35.69s; offline Ruff/diff check pass. Scoped independent re-review: spec and quality PASS. Task2 complete.
 - Task3 complete at5ea6eaf with spec PASS/quality PASS WITH NIT; browser native controls/import/defaults verified. Remaining CSS nit goes to final triage.
 - Browser additional checks pass: effective TF-IDF fallback for one-document corpus, OOV query produces zero results, invalid subtitle end/start disables import, renamed source marks saved result stale while original evidence remains intact. Expected TEXTOM-disconnected409 and invalid-input400 only; no new JS exceptions. Only synthetic temporary datasets used.
+- Final regression after timestamp fix: `PYTHON_DOTENV_DISABLED=1 uv run pytest -q` -> **503 passed in66.67s**. Whole-phase8b96f25..6f5d533 independent review: spec PASS, quality PASS with three nonblocking notes; no correctness/security/evidence/compatibility blockers.
+- Final polish998ab04: scoped discovery label specificity fixed; archive history I/O/initial loading cost documented in README/skill. Browser computed row/gap8px and screenshot confirm the layout. One scoped independent re-review PASS; no new issues. No Python/JS behavior changed after final regression.
+- Final minor triage: direct zero-projected-query branch coverage remains deferred (OOV and real rank-deficient LSA covered, static handling sound). Full archive JSON scanning remains a disclosed performance follow-up; summaries only are accumulated, not all snapshot bodies at once. No index/cache/retention added.
+- Final declined-to-judge items reviewed: real-world synonym/multilingual relevance, worst-case benchmark/SLA and broad device certification were not established by synthetic correctness checks; no such claims made. Full WebVTT rendering, ASR/pretrained models/media fetching and deployment/security changes remain outside this phase's explicit scope. Earlier phases retain whole-project regression coverage; live/paid behavior was not exercised.
+- Synthetic QA server stopped; temporary Store and fixtures removed; screenshots/report retained under ignored .playwright-mcp/. Shared feature branch preserved, no push/merge/deploy. Phase4a complete.
 - [x] Task1 core implemented/reviewed.
 - [x] Task2 backend integrated/reviewed.
 - [x] Task3 UI/docs complete/reviewed.
-- [ ] Browser/full regression/final review complete.
+- [x] Browser/full regression/final review complete.
