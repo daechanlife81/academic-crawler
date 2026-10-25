@@ -116,15 +116,37 @@ def acrawl_collect(keywords: list[str], sources: list[str], start: str, end: str
 
 
 @_tool(WRITE_REMOTE)
-def acrawl_collect_academic(keywords: list[str], start_year: int, end_year: int) -> dict:
-    """KCI 학술 논문 수집 (논문명·키워드·초록 검색, 단어마다 데이터셋 하나) → 작업 id 들(jobs). 단어마다 최대 건수는
-    acrawl_status 의 limits.kci.max. .env 에 KCI_API_KEY 가 있어야 한다 (없으면 바로 오류)."""
-    kci = next(s for s in _api("GET", "/api/sources").json() if s["id"] == "kci:article")
-    if not kci["has_key"]:  # 웹 화면 학술(KCI) 탭과 같은 안내
-        raise ToolError("KCI Open API 인증키가 아직 발급되지 않아 학술 데이터를 수집할 수 없습니다." if kci["requested"]
-                        else "KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.")
-    body = {"keywords": keywords, "start_year": start_year, "end_year": end_year}
+def acrawl_collect_academic(keywords: list[str], start_year: int, end_year: int,
+                            provider: Literal["kci", "openalex"] = "kci", limit: int = 1000,
+                            use_api_key: bool = False, approved_usage: bool = False) -> dict:
+    """학술 수집 → jobs. 기본 KCI는 기존 인증키 필요. OpenAlex는 익명 기본, 제목·초록·전문색인·키워드 검색이나
+    저장은 제목·제공 초록·메타데이터만. 단어마다 최대 limit건; 중단/상한은 result.complete/reason으로 확인.
+    OpenAlex 계정 키를 쓰려면 먼저 acrawl_academic_estimate 결과를 사용자에게 알려 승인받은 뒤
+    use_api_key=true, approved_usage=true를 함께 준다. 무료 예산 소진 시 선불 잔액까지 차감될 수 있다."""
+    if provider == "kci":
+        kci = next(s for s in _api("GET", "/api/sources").json() if s["id"] == "kci:article")
+        if not kci["has_key"]:
+            raise ToolError("KCI Open API 인증키가 아직 발급되지 않아 학술 데이터를 수집할 수 없습니다." if kci["requested"]
+                            else "KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.")
+    body = {"keywords": keywords, "start_year": start_year, "end_year": end_year, "provider": provider,
+            "limit": limit, "use_api_key": use_api_key, "approved_usage": approved_usage}
     return _api("POST", "/api/collect/academic", json=body).json()
+
+
+@_tool(READ)
+def acrawl_academic_estimate(keywords: list[str], start_year: int, end_year: int,
+                             provider: Literal["kci", "openalex"] = "openalex", limit: int = 1000,
+                             use_api_key: bool = False) -> dict:
+    """학술 수집 요청·USD 상한. 외부 호출 없음. 계정 키 사용 시 선불 잔액 차감 가능성을 먼저 사용자에게 알린다."""
+    return _api("POST", "/api/collect/academic/estimate", json={"keywords": keywords, "start_year": start_year,
+                "end_year": end_year, "provider": provider, "limit": limit, "use_api_key": use_api_key}).json()
+
+
+@_tool(READ)
+def acrawl_academic_analysis(dataset_ids: list[str]) -> dict:
+    """저장 원문 1~5개에서 DOI 중복, 내부 인용·공저자·기관 관계와 출처별 비교를 읽는다. 외부 호출·원본 변경 없음.
+    OpenAlex는 해외 전용이 아니며, 메타데이터 미제공은 0이 아니다. 다운로드는 /api/academic/export 경로를 쓴다."""
+    return _api("POST", "/api/academic/analyze", json={"dataset_ids": dataset_ids}).json()
 
 
 @_tool(WRITE)

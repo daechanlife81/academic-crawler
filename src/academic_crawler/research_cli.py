@@ -73,6 +73,22 @@ def show(ds: str, run_id: str):
     _json(_api("GET", f"/api/datasets/{ds}/research/{run_id}").json())
 
 
+@app.command("academic")
+def academic(dataset_ids: list[str] = typer.Argument(..., help="비교할 데이터셋 ID 1~5개"),
+             output: Path | None = typer.Option(None, "-o", help="json 또는 xlsx 내보내기")):
+    """저장된 학술자료의 DOI 중복·인용·공저자·출처를 비교한다. 외부 호출 없음."""
+    if output is None:
+        _json(_api("POST", "/api/academic/analyze", json={"dataset_ids": dataset_ids}).json())
+        return
+    fmt = output.suffix.lstrip(".").lower()
+    if fmt not in ("json", "xlsx"):
+        raise typer.BadParameter("출력 확장자는 json 또는 xlsx여야 합니다.")
+    response = _api("GET", "/api/academic/export", params={"dataset_ids": dataset_ids, "fmt": fmt})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(response.content)
+    typer.echo(str(output.resolve()))
+
+
 @app.command("export")
 def export(ds: str, run_id: str, output: Path):
     fmt = output.suffix.lstrip(".")

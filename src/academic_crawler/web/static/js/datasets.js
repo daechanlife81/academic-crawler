@@ -12,7 +12,7 @@ export function collectInfo(m) {
     <tr><th>수집 채널</th><td colspan="3">${esc(channelsText(m))}</td></tr>
     <tr><th>수집 기간</th><td>${esc(period(m))}</td><th>출처</th><td>${esc(ORIGIN_LABEL[m.origin] || m.origin)}</td></tr>
     <tr><th>수집 건수</th><td>${m.count.toLocaleString()}건</td><th>수집 일시</th><td>${esc(m.created.replace("T", " "))}</td></tr>
-    <tr><th>수집 범위</th><td colspan="3">${m.origin === "local" ? (m.info.full_text ? "제목, 원문 본문, URL" : "제목, 검색 요약, URL") : "제목, 본문, URL"}</td></tr>
+    <tr><th>수집 범위</th><td colspan="3">${m.origin === "local" ? (m.info.full_text ? "제목, 원문 본문, URL" : "제목, 검색 요약, URL") : m.origin === "academic" ? "제목, 제공 초록, 학술 메타데이터, URL" : "제목, 본문, URL"}</td></tr>
   </tbody></table>`;
 }
 
@@ -62,7 +62,7 @@ export function channelKind(m) {
   }
   return Object.entries(groups).map(([p, ks]) => `${sourceLabel(p)}${ks.some(Boolean) ? `(${ks.filter(Boolean).join(",")})` : ""}`).join(" ");
 }
-const researchActions = (m) => `<div class="pd20"><a class="btn light_grey" href="#/research?ds=${esc(m.id)}">연구·근거</a>${Object.keys(m.channels || {}).some((s) => s === "youtube" || s === "youtube:video") ? ` <a class="btn light_grey" href="#/youtube-comments?ds=${esc(m.id)}">YouTube 댓글 수집</a>` : ""}</div>`;
+const researchActions = (m) => `<div class="pd20"><a class="btn light_grey" href="#/research?ds=${esc(m.id)}">연구·근거</a>${Object.keys(m.channels || {}).some((s) => /^(kci|openalex):/.test(s)) || m.origin === "academic" ? ` <a class="btn light_grey" href="#/academic?ds=${esc(m.id)}">학술 관계·비교</a>` : ""}${Object.keys(m.channels || {}).some((s) => s === "youtube" || s === "youtube:video") ? ` <a class="btn light_grey" href="#/youtube-comments?ds=${esc(m.id)}">YouTube 댓글 수집</a>` : ""}</div>`;
 const termOf = (m) => (m.info?.start ? `${m.info.start}~${m.info.end}` : m.period ? `${m.period[0]}~${m.period[1]}` : "-");
 
 export async function render(main, params) {
@@ -70,7 +70,7 @@ export async function render(main, params) {
   const chks = new Set(params.ds ? [params.ds] : []);
   main.innerHTML = `<div class="with-aside">
     <div class="contents list_page">
-      <div class="tab_fd" role="tablist"><a class="on" data-tab="list">포털</a><a data-tab="academic">학술(KCI)</a><a data-tab="upload">보유데이터</a></div>
+      <div class="tab_fd" role="tablist"><a class="on" data-tab="list">포털</a><a data-tab="academic">학술(KCI·OpenAlex)</a><a data-tab="upload">보유데이터</a></div>
       <div class="scrollarea box"><div class="list_box">
         <div class="search_input"><input type="text" id="search_keyword" placeholder="키워드검색" aria-label="키워드검색"><a id="btn_search" title="검색"><i class="fas fa-search fa-lg"></i></a></div>
         <div class="tbl_top"><label><b><em id="select_count">0</em>개</b> 선택 / 총 <em id="total_count">-</em> 개</label>
@@ -87,7 +87,7 @@ export async function render(main, params) {
   let all = [], jobs = [];
   const load = async () => { [all, jobs] = await Promise.all([api("/api/datasets"), api("/api/jobs")]); };
   const rowsOf = () => {
-    const running = jobs.filter((j) => j.kind === JOB_KIND[tab] && j.state !== "done" && (!q || j.title.includes(q)))
+    const running = jobs.filter((j) => j.kind === JOB_KIND[tab] && (j.state !== "done" || (tab === "academic" && !j.result?.dataset)) && (!q || j.title.includes(q)))
       .map((j) => ({ job: j, id: `job_${j.id}`, name: j.title, created: j.created }));
     return [...running, ...all.filter((m) => TABS[tab].includes(m.origin) && (!q || m.name.includes(q)))];
   };
@@ -100,7 +100,9 @@ export async function render(main, params) {
     $(".collect_list thead", main).innerHTML = `<tr><th><input type="checkbox" id="select_ckb_all" aria-label="전체 선택"></th>${head().map((h) => `<th>${h}</th>`).join("")}</tr>`;
     const slice = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
     $(".collect_list tbody", main).innerHTML = slice.map((r) => {
-      const state = r.job ? (r.job.state === "error" ? `<span title="${esc(r.job.message)}">수집실패</span>` : "수집중") : "수집완료";
+      const state = r.job ? (r.job.state === "error" ? `<span title="${esc(r.job.message)}">수집실패</span>`
+        : r.job.state === "done" ? `<span title="${esc((r.job.result?.keywords || []).map((k) => k.reason).join(", "))}">${r.job.result?.complete ? "검색 결과 없음" : "수집 중단 · 0건"}</span>` : "수집중")
+        : r.info?.collection?.complete === false ? "일부 수집" : "수집완료";
       const cells = tab === "upload" ? [esc(r.created.slice(0, 10)), r.job ? "-" : fmtSize(r.size), state]
         : [r.job ? "-" : esc(channelKind(r)), r.job ? "-" : esc(termOf(r)), esc(r.created.slice(0, 10)), r.job ? "-" : fmtSize(r.size), state];
       return `<tr data-id="${r.id}" class="${chks.has(r.id) ? "checked" : ""}"><td><input type="checkbox" ${chks.has(r.id) ? "checked" : ""} tabindex="-1" aria-label="${esc(r.name)} 선택"></td>
@@ -136,7 +138,7 @@ export async function render(main, params) {
         body = `<tr><td>${esc(m.name)}</td><td>${esc(m.created.slice(0, 10))}</td><td>${fmtSize(m.size)}</td><td>${eye("")}</td></tr>`;
       } else if (m.origin === "academic") {
         headRow = "<th>채널</th><th>수집량(건)</th><th>용량</th><th>원문</th>";
-        body = chans.map((c) => `<tr><td>KCI 논문</td><td>${c.count.toLocaleString()}</td><td>${fmtSize(c.size)}</td><td>${eye(c.source)}</td></tr>`).join("");
+        body = chans.map((c) => `<tr><td>${esc(sourceLabel(c.source))}</td><td>${c.count.toLocaleString()}</td><td>${fmtSize(c.size)}</td><td>${eye(c.source)}</td></tr>`).join("");
       } else {
         headRow = "<th>채널</th><th>섹션</th><th>수집량(건)</th><th>용량</th><th>원문</th>";
         body = chans.map((c) => { const [p, k] = c.source.split(":");

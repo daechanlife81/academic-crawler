@@ -58,7 +58,7 @@ export async function render(main) {
   const [sources, L] = await Promise.all([api("/api/sources").catch(() => []), api("/api/limits")]);
   main.innerHTML = `<div class="collect_page">
     <div class="tab_fd" role="tablist">
-      <a class="on" data-tab="portal" role="tab">포털/채널</a><a data-tab="academic" role="tab">학술(KCI)</a><a data-tab="data" role="tab">보유데이터</a>
+      <a class="on" data-tab="portal" role="tab">포털/채널</a><a data-tab="academic" role="tab">학술(KCI·OpenAlex)</a><a data-tab="data" role="tab">보유데이터</a>
     </div>
     <div class="scrollarea box"><div class="wrap_scroll pd32">
       <div data-pane="portal">${portalPane(L)}</div>
@@ -236,11 +236,16 @@ async function submitPortal(pane, L) {
 /* ── 학술(KCI) ── */
 function academicPane(L) {
   const year = today().getFullYear();
-  return `<p class="notice_line" id="kci_notice" hidden></p>
+  return `<section class="boxcont tline"><h5>학술 출처</h5><div class="boxcont_body">
+      <label>제공처 <select id="academic_provider"><option value="kci">KCI</option><option value="openalex">OpenAlex</option></select></label>
+      <label>단어별 최대 건수 <input type="number" id="academic_limit" min="1" max="${L.kci.max}" value="${L.kci.max}" aria-label="학술 수집 최대 건수"></label>
+      <label id="academic_account" hidden><input type="checkbox" id="academic_use_key"> 기존 OpenAlex 계정 키 사용 (선불 잔액 차감 가능)</label>
+      <p class="guide" id="academic_scope"></p></div></section>
+    <p class="notice_line" id="kci_notice" hidden></p>
     <section class="boxcont tline"><h5>수집 단어</h5><div class="boxcont_body">
       <div class="keyword_input">${keywordRow(true, "수집 단어를 입력하세요.")}</div>
-      <span class="guide">학술(KCI) 데이터는 단어마다 최대 ${fmt(L.kci.max)}건까지 수집할 수 있습니다 (요청 1회 ${fmt(L.kci.page)}건). 논문명·키워드·초록에서 찾습니다.
-        KCI 는 하루 호출 한도를 따로 밝히지 않습니다.</span></div></section>
+      <span class="guide">KCI 최대 ${fmt(L.kci.max)}건 (요청당 ${fmt(L.kci.page)}건), OpenAlex 최대 ${fmt(L.openalex.max)}건 (요청당 ${fmt(L.openalex.page)}건).
+        수집된 자료에서 DOI·인용·공저자 관계를 확인할 수 있습니다.</span></div></section>
     <section class="boxcont tline"><h5>기간</h5><div class="boxcont_body">
       <div class="termarea"><a title="연도"><i class="fas fa-calendar-alt"></i></a><input type="number" id="year_start" min="1950" max="${year}" placeholder="시작 연도" aria-label="시작 연도">
         <em>~</em><a title="연도"><i class="fas fa-calendar-alt"></i></a><input type="number" id="year_end" min="1950" max="${year}" placeholder="종료 연도" aria-label="종료 연도"></div></div></section>`;
@@ -249,17 +254,29 @@ function academicPane(L) {
 // 키가 없으면 안내를 띄운다. .env 에 신청일(KCI_KEY_REQUESTED)을 적어 두었으면 '신청 중'으로 보인다
 function setupAcademic(pane, sources) {
   const kci = sources.find((s) => s.id === "kci:article") || {}, notice = $("#kci_notice", pane);
-  notice.hidden = !!kci.has_key;
   pane.dataset.kci = kci.has_key ? "" : kci.requested ? "pending" : "none";
   notice.innerHTML = kci.requested
     ? `<i class="fas fa-hourglass-half"></i> KCI Open API 인증키 <b>신청 중</b>입니다 (${esc(kci.requested)} 신청 · 발급 대기).
       승인 메일을 받으면 발급된 키를 .env 의 KCI_API_KEY 에 넣고 서버를 다시 켜면 수집할 수 있습니다.`
     : `<i class="fas fa-info-circle"></i> KCI Open API 키(KCI_API_KEY)가 없습니다. KCI 포털(www.kci.go.kr)의 KCI 데이터 제공 &gt; OPEN API 에서
       인증키를 신청하고, 발급되면 .env 에 넣은 뒤 서버를 다시 켜면 수집할 수 있습니다 (README 참고).`;
+  const update = () => {
+    const oa = $("#academic_provider", pane).value === "openalex";
+    notice.hidden = oa || !!kci.has_key;
+    $("#academic_account", pane).hidden = !oa;
+    $("#academic_use_key", pane).disabled = !sources.find((s) => s.id === "openalex:work")?.has_key;
+    if (!oa) $("#academic_use_key", pane).checked = false;
+    $("#academic_scope", pane).textContent = oa
+      ? "OpenAlex: 제목·초록·전문 색인·키워드를 검색합니다. 저장은 제목·제공 초록·학술 메타데이터이며 전문은 내려받지 않습니다. 익명 검색이 기본입니다. 한국 논문도 포함됩니다."
+      : "KCI: 논문명·키워드·초록에서 찾습니다. KCI는 하루 호출 한도를 따로 밝히지 않습니다.";
+  };
+  $("#academic_provider", pane).onchange = update;
+  update();
 }
 
 async function submitAcademic(pane) {
-  if (!$("#kci_notice", pane).hidden) {
+  const provider = $("#academic_provider", pane).value;
+  if (provider === "kci" && pane.dataset.kci) {
     return fail(pane.dataset.kci === "pending" ? "KCI Open API 인증키가 아직 발급되지 않아 학술 데이터를 수집할 수 없습니다."
       : "KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.");
   }
@@ -270,7 +287,19 @@ async function submitAcademic(pane) {
   if (!s) return fail("시작일자를 지정해 주세요");
   if (!e) return fail("종료일자를 지정해 주세요");
   if (+s > +e) return fail("종료일자는 시작일자보다 커야합니다.");
-  await api("/api/collect/academic", { json: { keywords, start_year: +s, end_year: +e } });
+  const limit = +$("#academic_limit", pane).value, use_api_key = provider === "openalex" && $("#academic_use_key", pane).checked;
+  if (!Number.isInteger(limit) || limit < 1 || limit > +$("#academic_limit", pane).max) return fail("최대 건수를 허용 범위 안의 정수로 지정해 주세요.");
+  const body = { keywords, start_year: +s, end_year: +e, provider, limit, use_api_key };
+  if (provider === "openalex") {
+    const est = await api("/api/collect/academic/estimate", { json: body });
+    const msg = [`OpenAlex에 검색어 ${keywords.join(", ")} / ${s}~${e}년 조건을 전송합니다.`,
+      `최대 ${fmt(est.requests)}회 요청 · 사용량 최대 $${est.usd.toFixed(3)} (${use_api_key ? "계정" : "익명"}).`,
+      use_api_key ? "무료 예산을 소진하면 선불 잔액이 차감될 수 있습니다." : "익명 무료 한도에 도달하면 받은 결과까지 저장하고 중단합니다.",
+      "상한·오류로 일부만 수집될 수 있습니다. 이 조건으로 수집합니까?"];
+    if (!(await ui.confirm(msg.join("\n")))) return false;
+    body.approved_usage = use_api_key;
+  }
+  await api("/api/collect/academic", { json: body });
   return true;
 }
 

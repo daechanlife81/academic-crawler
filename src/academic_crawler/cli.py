@@ -9,6 +9,7 @@ import json
 import logging
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 import typer
@@ -255,19 +256,49 @@ def local_collect(keyword: list[str] = KEYWORD, source: str = SOURCE, limit: int
     typer.echo(f"{len(docs)}건 → {out}")
 
 
-@local.command("academic", help=f"KCI 학술 논문 수집 (논문명·키워드·초록 검색, 단어마다 최대 {limits.KCI['max']:,}건) → jsonl. "
-               ".env 에 KCI_API_KEY 필요.")
+@local.command("academic", help=f"KCI 또는 OpenAlex 학술 수집 (단어마다 최대 {limits.KCI['max']:,}건) → jsonl. "
+               "기본 KCI는 KCI_API_KEY 필요. OpenAlex는 익명 기본.")
 def local_academic(keyword: list[str] = typer.Option(..., "--keyword", "-k", help="수집 단어 (여러 번, 최대 5개)"),
                    start_year: int = typer.Option(..., help="시작 연도"), end_year: int = typer.Option(..., help="종료 연도"),
-                   out: Path = typer.Option(Path("data/academic.jsonl"), "-o")):
-    from .local import academic
+                   out: Path = typer.Option(Path("data/academic.jsonl"), "-o"),
+                   provider: Literal["kci", "openalex"] = "kci",
+                   limit: int = typer.Option(1000, min=1, max=1000),
+                   use_api_key: bool = typer.Option(False, help="OpenAlex 계정 사용. 무료 예산 소진 시 선불 잔액 차감 가능"),
+                   estimate_only: bool = typer.Option(False, "--estimate-only")):
+    from .local import academic, openalex
     from .local.collect import MissingKey
     try:
-        docs = academic.collect(keyword, start_year, end_year)
-    except (MissingKey, academic.KciError) as e:
-        typer.secho(f"KCI 수집 실패: {e}", fg="red", err=True)
+        if not 1900 <= start_year <= end_year <= 2100:
+            raise ValueError("수집 연도는 1900~2100 사이이며 시작 연도부터 순서대로 지정해 주세요.")
+        if not 1 <= len(keyword) <= 5 or any(not k.strip() for k in keyword) or len(set(keyword)) != len(keyword):
+            raise ValueError("중복 없는 수집 단어를 1~5개 지정해 주세요.")
+        if provider == "kci" and use_api_key:
+            raise ValueError("--use-api-key는 OpenAlex 옵션입니다. KCI는 기존 인증키를 사용합니다.")
+        if provider == "openalex":
+            estimate = openalex.estimate(len(keyword), limit, use_api_key=use_api_key)
+            typer.echo(json.dumps(estimate, ensure_ascii=False))
+            if estimate_only:
+                return
+            if use_api_key and not typer.confirm("위 요청·USD 상한으로 OpenAlex 계정을 사용합니까? 선불 잔액이 차감될 수 있습니다."):
+                raise typer.Abort()
+            result = openalex.collect(keyword, start_year, end_year, limit, use_api_key=use_api_key)
+            docs = result.pop("docs")
+            typer.echo(json.dumps(result, ensure_ascii=False))
+            if not docs:
+                raise typer.Exit(1)
+        else:
+            if estimate_only:
+                typer.echo(json.dumps({"requests": len(keyword) * 3 * ((limit + limits.KCI["page"] - 1) // limits.KCI["page"]),
+                                       "usd": 0, "limit": limit}))
+                return
+            docs = (academic.collect(keyword, start_year, end_year) if limit == limits.KCI["max"]
+                    else academic.collect(keyword, start_year, end_year, limit))
+    except (MissingKey, academic.KciError, openalex.OpenAlexError, ValueError) as e:
+        typer.secho(f"학술 수집 실패: {e}", fg="red", err=True)
         raise typer.Exit(1) from e
     _write_jsonl(docs, out)
+    if provider == "openalex":
+        out.with_suffix(out.suffix + ".meta.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     typer.echo(f"{len(docs)}건 → {out}")
 
 

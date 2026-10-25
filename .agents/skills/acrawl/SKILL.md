@@ -40,6 +40,7 @@ TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 
 - 네이버 검색 API 는 모든 네이버 채널이 월 호출 한도 하나를 나눠 쓴다.
 - 수집 중에 Serper 크레딧이 떨어지거나 YouTube 한도를 넘으면 그 채널만 멈추고, 받은 문서와 다른 채널은 저장된다.
 - KCI 는 `KCI_API_KEY` 가 있어야 수집할 수 있다. `acrawl_status` 의 `kci:article` 에 `requested` 가 있으면 키를 신청해 두고 발급을 기다리는 중이다.
+- OpenAlex는 `acrawl_collect_academic(..., provider="openalex")`로 익명 수집이 기본이다. 먼저 `acrawl_academic_estimate`로 요청·USD 상한을 알린다. 기존 `OPENALEX_API_KEY`를 쓰려면 선불 잔액 차감 가능성까지 알리고 승인받아 `use_api_key=true`, `approved_usage=true`를 함께 준다. 가입·충전은 하지 않는다. 부분 수집은 작업 결과의 `keywords[].reason`과 `complete`를 확인한다.
 
 ## MCP 에 없는 일
 
@@ -55,6 +56,8 @@ TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 
 - stdio 에서는 작업 목록이 MCP 서버 프로세스의 메모리에 있다. 웹 화면의 '수집중' 행에는 MCP 작업이 보이지 않고, 끝난 데이터셋만 보인다. MCP 서버가 꺼지면 진행 중인 작업도 멈춘다.
 
 ## 연구 확장
+
+- 학술 관계·비교는 `acrawl_academic_analysis(dataset_ids)` 또는 `acrawl research academic DATASET_A DATASET_B -o academic.xlsx`로 읽는다. 외부 조회 없이 DOI·OpenAlex ID 중복 후보, 선택 자료 내부 인용, ID가 있는 공저자·기관 관계, 출처·연도·언어별 메타데이터 범위를 보여준다. 원본을 삭제하지 않는다. OpenAlex에는 한국 논문도 있으므로 국내·해외 집단으로 설명하지 않는다. 인용수 미제공을 0으로 취급하지 않는다. 공저자·기관 연결은 표시 노드 사이만 계산하고 가중치는 전체 선택 자료를 쓴다.
 
 - `acrawl_comment_estimate(ds_id, ...)`로 저장된 YouTube 영상의 댓글 수집 상한·API 쿼터를 먼저 알린 뒤 `acrawl_collect_comments`를 쓴다. 새 데이터셋은 `acrawl_jobs` 결과의 `dataset`에 있다. 영상별 `complete`·`reason`을 함께 확인한다. 댓글 비활성화·호출 상한 도달은 전수 수집 완료가 아니다.
 - 리뷰·커뮤니티 파일의 평점·원본 ID·부모 ID를 유지하려면 웹의 열 매핑 가져오기 또는 `acrawl research import 파일 mapping.json --preset review`를 쓴다. 기존 업로드 방식은 유지된다.

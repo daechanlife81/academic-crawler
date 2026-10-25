@@ -1021,6 +1021,12 @@ select.w15p { width: 96px; }
 .research h4 { margin: 12px 0 6px; }
 .research p { margin: 8px 0; }
 .research .research_controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
+.academic_page .academic_datasets { display: grid; gap: 8px; max-height: 260px; overflow: auto; margin: 16px 0; }
+.academic_page .academic_graph { max-width: 900px; margin: auto; }
+.academic_page .academic_graph svg { width: 100%; }
+.academic_page .table-wrap { max-height: 460px; overflow: auto; margin: 12px 0; }
+.academic_page details { margin: 12px 0; }
+.academic_original { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0; }
 .research label:not(.research_approval) { display: flex; flex-direction: column; gap: 5px; font-weight: 500; }
 .research input:not([type=checkbox]), .research select, .research textarea { max-width: 100%; padding: 8px; border: 1px solid #b9b5c4; border-radius: 3px; background: #fff; color: #333; }
 .research input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; }

@@ -410,6 +410,30 @@ uv run acrawl research export DATASET_ID RUN_ID research.zip
 
 MCP에는 `acrawl_comment_estimate`, `acrawl_collect_comments`, `acrawl_research`, `acrawl_evidence`, `acrawl_research_export`를 추가했다. 기존 도구와 기본 인자는 유지한다. 유료 속성분석 실행은 MCP에 노출하지 않는다. HTTP MCP에서는 연구 패키지를 URL로 받으며 서버가 실행 중이어야 한다.
 
-OpenAlex·인용 관계, 자동 모니터링, 의미 검색·음성/영상 분석은 후속 단계이며 이번 기능에는 포함되지 않는다.
+자동 모니터링, 의미 검색·음성/영상 분석은 후속 단계다. OpenAlex·학술 관계는 아래 기능으로 추가했다.
 
 생성 백엔드는 Copilot → Codex 순서다. 외부 전송용 subprocess에는 저장소·도구 사용 권한을 주지 않으며, 인증 파일을 복사하지 않는다. Copilot은 환경변수 또는 OS 인증 저장소의 인증을 이용한다. Codex CLI가 빈 도구 목록을 증명하지 못하면 폴백을 실행하지 않고 `tools_not_disabled`로 표시한다. 이 경우 속성 기준은 직접 입력할 수 있다.
+
+## 학술 확장: OpenAlex·DOI·인용·공저자
+
+웹의 **데이터 수집 → 학술(KCI·OpenAlex)**에서 제공처를 고른다. 기본값은 기존 KCI이며 키·검색 방식은 유지한다. OpenAlex는 제목·초록·전문 색인·키워드를 검색하고, 제목·제공되는 초록·학술 메타데이터를 저장한다. 전문 PDF를 내려받지는 않는다. 초록이 없으면 빈 값으로 남는다.
+
+- **범위와 사용량**: 단어별 최대 1,000건, 요청당 100건, 검색어 최대 5개다. OpenAlex 검색은 호출당 $0.001의 사용량이며, 실행 전에 요청·USD 상한을 보여준다. 기본은 키를 보내지 않는 익명 검색이다. 익명 예산 또는 호출 한도에 걸리면 중단한다. 계정 키는 `OPENALEX_API_KEY`를 설정하고 **계정 키 사용**을 직접 선택했을 때만 사용한다. 계정 무료 일일 예산을 소진하면 보유 선불 잔액이 차감될 수 있어 별도로 확인한다. 가입·충전·자동 결제 설정은 하지 않는다. 한도·가격 확인일: 2026-10-25. [인증·한도](https://help.openalex.org/api/authentication/), [호출별 사용량](https://help.openalex.org/access/example-costs/), [기본 페이지 방식](https://help.openalex.org/api/paging/).
+- **부분 수집 기록**: 검색 결과 수, 저장 수, 실제 요청 수, 수집 시점과 범위, 중단 사유를 남긴다. 상한·429·오류로 중단한 자료는 수집리스트에 ‘일부 수집’으로 표시한다. 0건이면 데이터셋을 만들지 않고 작업 결과에 이유를 남긴다. 자동 재시도나 참고문헌 연쇄 수집은 하지 않는다.
+- **학술 관계·비교**: 학술 수집리스트에서 열고 데이터셋을 1~5개 선택한다. 정규화한 DOI 또는 OpenAlex ID로 중복 후보를 묶어 원문을 대조한다. 원본 행을 삭제하거나 기존 분석의 중복제거 규칙을 바꾸지 않는다. 같은 제목·저자 이름만으로 동일 자료나 인물로 합치지 않는다.
+- **인용과 참여 관계**: 인용 화살표는 인용한 자료에서 인용된 자료로 향하며, 선택한 자료 사이만 연결한다. 미수집 참고문헌 수를 별도로 표시한다. 공저자·기관은 안정적인 OpenAlex ID가 있는 경우에만 연결하고, 가중치는 함께 참여한 고유 자료 수다. 화면은 노드 100개·연결 500개까지 제공한다. 공저자·기관 연결 수는 표시 대상으로 고른 노드 사이의 수이며, 생략한 노드 간 쌍은 계산하지 않는다. 그림은 이 중 노드 24개·연결 60개까지 보여준다.
+- **비교 해석**: KCI와 OpenAlex는 수집 출처의 차이다. OpenAlex에는 한국 논문도 있으므로 국내·해외 집단으로 해석하지 않는다. 출처·연도·언어별 자료 수와 DOI·초록·저자·인용정보의 제공 여부를 비교한다. 인용수 미제공은 0회와 구별한다. 같은 논문이 여러 출처에 있으면 각 출처 통계에 포함된다. 출처마다 내용이 다르면 관계는 합집합, 피인용수는 관측 최댓값이다. OpenAlex 목록 응답은 저자가 100명을 넘는 논문에서 일부만 제공할 수 있으므로 전수 공저 관계가 아니다. [학술 메타데이터](https://help.openalex.org/data/works/attributes/), [저자 제공 범위](https://help.openalex.org/data/authorships/).
+- **근거·내보내기**: 중복·관계의 근거에서 원문과 원래 데이터셋·문서 번호를 확인한다. JSON/XLSX에는 원문 기록, 관계 표, 비교 결과, 입력 해시와 계산 방법이 포함된다. XLSX의 긴 셀은 표시 표에서 줄일 수 있으며 `snapshot` 시트의 `json` 값에서 `json:` 접두사를 빼고 `part` 순으로 합치면 전체 JSON을 복원할 수 있다. 서버가 실행 중이어야 다운로드할 수 있다.
+
+```bash
+# 기존 KCI 명령 유지
+uv run acrawl local academic -k 디지털웰빙 --start-year 2020 --end-year 2026 -o data/kci.jsonl
+# 외부 요청 없는 견적 → 익명 수집 (같은 이름의 .jsonl.meta.json에 수집 범위·중단 상태 저장)
+uv run acrawl local academic --provider openalex -k "digital wellbeing" --start-year 2020 --end-year 2026 --limit 500 --estimate-only
+uv run acrawl local academic --provider openalex -k "digital wellbeing" --start-year 2020 --end-year 2026 --limit 500 -o data/openalex.jsonl
+# 저장된 웹 데이터셋의 로컬 비교·내보내기
+uv run acrawl research academic DATASET_A DATASET_B
+uv run acrawl research academic DATASET_A DATASET_B -o academic.xlsx
+```
+
+MCP는 기존 `acrawl_collect_academic`에 `provider="openalex"`, `limit`을 선택적으로 받는다. 기존 호출은 KCI 그대로다. `acrawl_academic_estimate`는 외부 요청 없이 견적을 계산하고, `acrawl_academic_analysis(dataset_ids)`는 저장 자료만 비교한다. OpenAlex 계정 키를 사용하려면 견적과 선불 차감 가능성을 사용자에게 알린 뒤 `use_api_key=true`, `approved_usage=true`를 함께 준다. HTTP API도 같은 승인 조건을 검사한다.

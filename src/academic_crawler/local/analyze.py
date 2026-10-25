@@ -99,9 +99,9 @@ def edgelist(m: pd.DataFrame) -> pd.DataFrame:
 
 UNITS = {"D": "일", "W": "주", "M": "월", "Y": "년"}
 # TEXTOM 채널 표기: 포털(세부채널)
-PORTALS = {"naver": "네이버", "daum": "다음", "google": "구글", "kci": "KCI", "bigkinds": "빅카인즈"}
+PORTALS = {"naver": "네이버", "daum": "다음", "google": "구글", "kci": "KCI", "bigkinds": "빅카인즈", "openalex": "OpenAlex"}
 SECTIONS = {"blog": "블로그", "news": "뉴스", "cafe": "카페", "kin": "지식IN", "web": "웹문서", "video": "동영상",
-            "facebook": "페이스북", "article": "논문"}
+            "facebook": "페이스북", "article": "논문", "work": "학술자료"}
 
 
 def channel_label(source: str) -> str:

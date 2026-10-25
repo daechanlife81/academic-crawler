@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import pandas as pd
@@ -32,6 +32,7 @@ from ..local.refine import clean_text, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
 from .research import router as research_router
+from .scholarly import router as scholarly_router
 from .store import Store
 
 load_dotenv()
@@ -225,6 +226,7 @@ def sources():
     from ..local.collect import SERPER, SOURCES, UNAVAILABLE, has_key
     return ([{"id": s, "has_key": has_key(s), **({"serper": True} if s in SERPER else {})} for s in SOURCES]
             + [{"id": "kci:article", "has_key": has_key("kci:article"), "requested": os.environ.get("KCI_KEY_REQUESTED", "").strip()}]
+            + [{"id": "openalex:work", "has_key": bool(os.environ.get("OPENALEX_API_KEY", "").strip()), "anonymous": True}]
             + [{"id": s, "has_key": False, "unavailable": note} for s, note in UNAVAILABLE.items()])
 
 
@@ -327,12 +329,50 @@ class AcademicCollect(BaseModel):
     keywords: list[str] = Field(min_length=1)
     start_year: int = Field(ge=1900, le=2100)
     end_year: int = Field(ge=1900, le=2100)
+    provider: Literal["kci", "openalex"] = "kci"
+    limit: int = Field(1000, ge=1, le=1000)
+    use_api_key: bool = False
+    approved_usage: bool = False
+
+
+def _validate_academic(req: AcademicCollect):
+    keywords = _keywords(req.keywords)
+    if req.end_year < req.start_year:
+        raise ValueError("종료일자는 시작일자보다 커야합니다.")
+    if req.provider == "kci" and req.use_api_key:
+        raise ValueError("use_api_key는 OpenAlex 계정 사용 옵션입니다. KCI는 기존 인증키를 사용합니다.")
+    return keywords
+
+
+@app.post("/api/collect/academic/estimate")
+def academic_estimate(req: AcademicCollect):
+    keywords = _validate_academic(req)
+    if req.provider == "openalex":
+        from ..local.openalex import estimate
+        return {"provider": req.provider, "keywords": keywords,
+                **estimate(len(keywords), req.limit, use_api_key=req.use_api_key)}
+    return {"provider": "kci", "keywords": keywords, "limit": req.limit,
+            "requests": len(keywords) * 3 * ((req.limit + limits.KCI["page"] - 1) // limits.KCI["page"]),
+            "usd": 0, "auth": "kci", "prepaid_possible": False}
 
 
 def _academic_job(progress, req: AcademicCollect, keyword: str):
     from ..local import academic
+    if req.provider == "openalex":
+        from ..local import openalex
+        out = openalex.collect([keyword], req.start_year, req.end_year, req.limit,
+                               use_api_key=req.use_api_key, progress=progress)
+        result = {k: v for k, v in out.items() if k != "docs"}
+        if out["docs"]:
+            meta = store().create(keyword, "academic", out["docs"], {
+                "keywords": [keyword], "sources": ["openalex:work"], "provider": "openalex",
+                "start": str(req.start_year), "end": str(req.end_year), "collection": result,
+                "options": {"limit": req.limit, "use_api_key": req.use_api_key}})
+            result["dataset"] = meta["id"]
+        return result
     progress("KCI 논문 수집 중")
-    docs = academic.collect([keyword], req.start_year, req.end_year)
+    docs = (academic.collect([keyword], req.start_year, req.end_year) if req.limit == limits.KCI["max"]
+            else academic.collect([keyword], req.start_year, req.end_year, req.limit))
     if not docs:
         raise ValueError("수집된 논문이 없습니다.")
     meta = store().create(keyword, "academic", docs, {
@@ -342,9 +382,12 @@ def _academic_job(progress, req: AcademicCollect, keyword: str):
 
 @app.post("/api/collect/academic")
 def academic_collect(req: AcademicCollect):
-    keywords = _keywords(req.keywords)
-    if req.end_year < req.start_year:
-        raise ValueError("종료일자는 시작일자보다 커야합니다.")
+    keywords = _validate_academic(req)
+    if req.use_api_key:
+        if not req.approved_usage:
+            raise ValueError("계정 사용량 견적을 확인하고 approved_usage=true로 승인해 주세요. 선불 잔액이 차감될 수 있습니다.")
+        if not os.environ.get("OPENALEX_API_KEY", "").strip():
+            raise ValueError("OPENALEX_API_KEY가 없습니다. 익명 검색을 사용하거나 기존 키를 설정해 주세요.")
     return {"jobs": [submit(kw, _academic_job, req, kw, kind="academic")["job_id"] for kw in keywords]}
 
 
@@ -1220,5 +1263,6 @@ def _mcp_no_slash():
 
 
 app.include_router(research_router)
+app.include_router(scholarly_router)
 app.mount("/mcp", _mcp)
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
