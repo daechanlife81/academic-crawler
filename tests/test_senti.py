@@ -1,5 +1,6 @@
 import json
 import random
+import threading
 from types import SimpleNamespace
 
 import pandas as pd
@@ -114,6 +115,23 @@ def test_emotion_polarity_and_word_tables(monkeypatch, tmp_path):
     assert w.values.tolist() == [["호감(good feeling)", "좋", 4.5, 3, 50.0], ["슬픔(sadness)", "슬프", 4.5, 2, 33.33],
                                  ["놀람(fright)", "놀라", 4.5, 1, 16.67]]  # 빈도 순, 감성강도 1~5 (예전 0~3 캐시는 안 씀)
     assert json.loads((tmp_path / "jev_words_v2.json").read_text())["좋"]["intensity"] == 4.5
+
+
+def test_concurrent_word_jobs_keep_each_others_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("ACRAWL_CACHE", str(tmp_path))
+    gate = threading.Barrier(2)
+
+    async def fake(jobs, progress=None, concurrency=8):
+        gate.wait(timeout=5)  # 두 작업 모두 캐시를 읽은 뒤에 쓰게 한다 (웹은 작업 2개를 같이 돌린다)
+        return [SimpleNamespace(answers={"emotion": SimpleNamespace(choice="기쁨", confidence=0.9),
+                                         "intensity": SimpleNamespace(score=2.0)}) for _ in jobs]
+    monkeypatch.setattr(senti, "_jev_all", fake)
+    words = (["a1", "a2"], ["b1", "b2"])
+    threads = [threading.Thread(target=senti.jev_words, args=([{"tokens": w}], 10)) for w in words]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(json.loads((tmp_path / "jev_words_v2.json").read_text(encoding="utf-8"))) == ["a1", "a2", "b1", "b2"]
+    assert [senti.estimate_words([{"tokens": w}], 10)["requests"] for w in words] == [0, 0]  # 같은 단어에 다시 돈을 내지 않는다
 
 
 def test_estimate_and_templates():

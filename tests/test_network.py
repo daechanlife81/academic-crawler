@@ -55,3 +55,25 @@ def test_edge_graph_from_custom_rows():
                               {"source": "b", "target": "c", "value": 0}, {"source": "c", "target": "a", "value": 2}]
     assert all(-1 <= n["x"] <= 1 and n["category"] >= 1 for n in g["data_list"]) and g["categories"] >= 1
     assert len(network.edge_graph([[f"w{i}", f"w{i + 1}", 1] for i in range(80)])["data_list"]) == 50  # TEXTOM 안내: 최대 50개
+
+
+def test_shortest_counts_every_path_but_lists_at_most_100():
+    # s → (a1|b1) → … → (aL|bL) → t: 층마다 갈래가 2배라 최단경로가 2^L 개다. 다 나열하면 L=18 에 26만 줄·661MB 가 된다
+    L = 12
+    layer = lambda i: (f"a{i}", f"b{i}")  # noqa: E731
+    steps = [("s",), *(layer(i) for i in range(1, L + 1)), ("t",)]
+    words = [w for step in steps for w in step]
+    m = pd.DataFrame(0, index=pd.Index(words, name="word"), columns=words)
+    for prev, cur in zip(steps, steps[1:]):
+        for x in prev:
+            for y in cur:
+                m.loc[x, y] = m.loc[y, x] = 1
+    s = network.shortest(m, "s", "t")
+    assert list(s["paths"].columns) == ["시작단어", "도착단어", "최단경로 길이", "최단경로 수", "경로"]
+    src, dst, length, count, cell = s["paths"].iloc[0].tolist()
+    lines = cell.split("\n")
+    assert (src, dst, length, count) == ("s", "t", L + 1, 2 ** L) and len(lines) == 100 and len(set(lines)) == 100
+    for line in lines:  # 적힌 경로는 모두 실제 최단경로
+        p = line.split(",")
+        assert p[0] == "s" and p[-1] == "t" and len(p) == L + 2 and all(m.loc[x, y] > 0 for x, y in zip(p, p[1:]))
+    assert len(s["sankey"]) == 4 * L  # 생키는 최단경로 위의 연결선 전부 (화면이 이 연결선에 경로 색을 칠한다)

@@ -222,6 +222,59 @@ def test_dictionary_refine_edit_upload_merge(client, tmp_path):
     assert merged["count"] == 4 and merged["origin"] == "merge"
 
 
+def test_refined_upload_rejects_duplicate_and_fractional_numbers(client, tmp_path):
+    import io
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    x = pd.read_excel(io.BytesIO(client.get(f"/api/datasets/{ds}/versions/1/refined").content))
+
+    def upload(frame):
+        buf = io.BytesIO()
+        frame.to_excel(buf, index=False)
+        return client.post(f"/api/datasets/{ds}/versions/1/upload", files={"file": ("r.xlsx", buf.getvalue())}).status_code
+    assert upload(x) == 200
+    assert upload(pd.concat([x, x.iloc[[1]]], ignore_index=True)) == 400  # 번호 1,2,2: 2번 문서가 두 번 들어간다
+    assert upload(x.assign(번호=[1.0, 2.4])) == 400  # 1.0, 2.4 를 1, 2 로 받지 않는다
+    assert [v["v"] for v in client.get(f"/api/datasets/{ds}").json()["versions"]] == [1, 2]  # 거절된 업로드는 버전을 만들지 않는다
+
+
+def test_downloads_are_private_per_request_and_removed_after_sending(client, tmp_path, monkeypatch):
+    import io
+    import threading
+    src = textom_xlsx(tmp_path / "t.xlsx")
+    up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
+    ds = client.post("/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과", "content_col": "본문"}).json()["id"]
+    downloads = tmp_path / "downloads"
+    gates, write = (threading.Barrier(2), threading.Barrier(2)), web.write_tables
+
+    def write_side_by_side(tables, path):  # 두 요청이 같이 쓰고, 둘 다 다 쓴 뒤에 보내게 한다
+        gates[0].wait(timeout=5)
+        write(tables, path)
+        gates[1].wait(timeout=5)
+    monkeypatch.setattr(web, "write_tables", write_side_by_side)
+    got = {}
+
+    def download(n):
+        got[n] = client.get(f"/api/datasets/{ds}/versions/1/download?kinds=ngram&n={n}")
+    threads = [threading.Thread(target=download, args=(n,)) for n in (2, 3)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    for n, res in got.items():
+        assert res.status_code == 200
+        assert len(str(pd.read_excel(io.BytesIO(res.content)).iloc[0, 0]).split()) == n  # 요청한 N 의 N-gram 이 온다
+    assert not list(downloads.glob("*"))
+    monkeypatch.setattr(web, "write_tables", write)
+    client.post("/api/dict", json={"name": "과일"})
+    for path in (f"/api/datasets/{ds}/versions/1/refined", f"/api/datasets/{ds}/versions/1/network/download?kinds=attr",
+                 "/api/dict/과일/export", "/api/dict-example", "/api/wordfile-example",
+                 f"/api/datasets/{ds}/versions/1/senti/template", "/api/senti/example", "/api/custom/example/wordcloud"):
+        assert client.get(path).content.startswith(b"PK"), path
+        assert not list(downloads.glob("*")), path
+    assert client.post("/api/xlsx", json={"name": "표", "sheets": [{"name": "s", "columns": ["a"], "rows": [[1]]}]}).content.startswith(b"PK")
+    assert not list(downloads.glob("*"))
+
+
 def test_tables_extra_kinds_and_wordfile(client, tmp_path):
     src = textom_xlsx(tmp_path / "t.xlsx")
     up = client.post("/api/upload", files={"file": ("t.xlsx", src.read_bytes())}).json()
