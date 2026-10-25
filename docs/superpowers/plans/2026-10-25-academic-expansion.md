@@ -42,6 +42,14 @@ Run targeted tests after each layer, one full regression once integration stabil
 - Ruling: pair enumeration must be bounded before allocation. Coauthor/institution graphs select stable visible IDs first; total_edges counts pairs among selected nodes (total_edges_scope=selected_nodes). Counts and weights cover all selected works; omitted-node pairs are not enumerated. Cost if wrong: fewer visible connections, explicitly documented.
 - Task1 implementation: 88adbf8; 117 targeted tests passed in 2.03s; independent review pending.
 - Task2 integration: existing MCP regression plus new academic API/CLI/export checks, 19 passed in 32.35s. Changed JS syntax checks pass; new Python/test Ruff clean.
-- [ ] Task1 core implemented and reviewed.
-- [ ] Task2 integration complete.
-- [ ] Task3 verification/docs complete.
+- Task1 review: PASS, no Important/Critical findings (task-1-review.md).
+- Regression before final review fixes: 309 passed in 35.38s. New/core Python Ruff and changed JS syntax pass; existing app/CLI broad lint debt left unchanged.
+- Browser QA (synthetic temporary server, external connections blocked): provider-specific KCI notice, OpenAlex anonymous default, exact 2-request/$0.002 preview, approved mock collection, partial dataset label, source comparison, coauthor view, duplicate original records, metadata evidence and URL scheme safety pass. No console errors. Screenshot .playwright-mcp/academic-qa.png (ignored artifact).
+- Final review: Important jobs-list producer/consumer mismatch plus minor analyze-button width issue. Assigned one fix wave to original implementer; final verification pending. No real collections or account usage.
+- [x] Task1 core implemented and reviewed.
+- Final fix wave: b14620c; academic-only safe job summary and full-size analyze button, 21 API/MCP tests passed in 23.54s. Scoped re-review: both findings ADDRESSED, no new material breakage.
+- Final regression: 311 passed in 28.38s. New/core modules and tests Ruff clean; five changed JS modules pass node --check; git diff --check clean. Existing whole-file app/CLI lint debt was not changed.
+- Browser re-verification after server restart: completed partial collection appears once as its dataset, false zero-result row absent; analyze button width116px and labelFits=true; no console errors. Anonymous preview/cancel and explicit account/prepaid notice/cancel tested with mock collector and external Python connections blocked. No actual collections, model calls or account usage.
+- Local implementation preserved on feat/research-evidence; no remote publishing or user-data changes. Temporary QA datasets/server are separate from the user's store.
+- [x] Task2 integration complete.
+- [x] Task3 verification/docs complete.
