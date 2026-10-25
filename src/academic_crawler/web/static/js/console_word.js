@@ -1,5 +1,5 @@
 // 콘솔 · 단어분석: 단어 빈도 · N-gram · TF-IDF · 시계열
-import { $, $$, esc, ui, layer, initChart, loadingHtml, fmtSize } from "./util.js";
+import { $, $$, esc, ui, layer, initChart, disposeCharts, loadingHtml, fmtSize } from "./util.js";
 import * as C from "./charts.js";
 import { ctx, tables, downloadAll, saveState, panelTop, descBox, optRow, emptyBox, mainBtn, VIZ_BTN, APPLY_BTN, wordTable, vizPanel, xlsx, fileName } from "./console_parts.js";
 
@@ -117,10 +117,8 @@ async function seriesPage(left, right, saved) {
   $("[data-reset]", right).onclick = () => { Object.assign(ls, { marker: "emptyCircle", smooth: false, legend: "bottom", legendSize: 12, lines: {} }); drawSet(); drawChart(); save(); };
   $("[data-png]", right).onclick = () => chart && Object.assign(document.createElement("a"), { href: chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" }), download: `${fileName("시계열")}.png` }).click();
   $("[data-big]", right).onclick = () => {
-    let big;
-    const l = layer({ title: "시계열", wide: true, white: true, html: `<div class="chart big"></div>`, onClose: () => big?.dispose() });
-    big = initChart($(".chart", l.body));
-    big.setOption(C.seriesLine(data, ls), true);
+    const l = layer({ title: "시계열", wide: true, white: true, html: `<div class="chart big"></div>`, onClose: () => disposeCharts(l.body) });
+    initChart($(".chart", l.body)).setOption(C.seriesLine(data, ls), true);
   };
   const run = async () => {
     const q = { unit: p.unit, trend: p.trend, ...(p.mode === "word" ? { words: p.words.join(",") } : {}) };

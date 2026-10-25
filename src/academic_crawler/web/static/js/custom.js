@@ -1,5 +1,5 @@
 // 커스터마이징 (TEXTOM /custom_visual): 가로 탭 10종 · 시각화 결과(다운로드) · 시각화 파일 업로드 · 시각화 설정(키워드 선정 포함)
-import { $, $$, api, esc, ui, initChart } from "./util.js";
+import { $, $$, api, esc, ui, initChart, disposeCharts } from "./util.js";
 import * as C from "./charts.js";
 
 // 시각화 설정은 TEXTOM VSOption 처럼 화면을 새로 불러오기 전까지 탭을 옮겨도 남는다
@@ -10,7 +10,7 @@ let type = "wordcloud", file = null, uploaded = null, rows = null, net = null, m
 const GUIDE = "추출한 단어를 Excel 파일(UTF-8로 인코딩)로 업로드 해보세요.";
 const edgeGuide = (name) => `추출한 단어를 엑셀 파일(UTF-8로 인코딩)로 업로드 하시면 최대 50개의 단어를 반영하는 ${name} 시각화가 생성됩니다. 첫번째 행은 열이름(word1, word2, weight)을 포함해야합니다.`;
 
-export function leave() { chart?.dispose(); chart = null; pie?.dispose(); pie = null; }
+export function leave() { if (chart) disposeCharts(chart.getDom()); chart = null; pie?.dispose(); pie = null; }
 
 export function render(main) {
   main.innerHTML = `<section class="custom_visual_area">

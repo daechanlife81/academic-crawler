@@ -1,5 +1,5 @@
 // 분석 콘솔 공용 부품: 단어표 · 시각화 결과(설정 포함) · 결과 탭 · 분석 상태 저장 · 분석 알고리즘 팝업
-import { $, $$, api, esc, ui, layer, initChart, emptyHtml, waitJob } from "./util.js";
+import { $, $$, api, esc, ui, layer, initChart, disposeCharts, emptyHtml, waitJob } from "./util.js";
 import * as C from "./charts.js";
 
 export const ctx = { ds: null, v: null, meta: null, ver: null, sub: null, cache: {} };
@@ -244,10 +244,9 @@ export function vizPanel(right, types, { title = "시각화 결과", empty = "�
   $("[data-png]", right).onclick = () => chart && Object.assign(document.createElement("a"), { href: chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" }), download: `${fileName(VIZ_NAME[type])}.png` }).click();
   $("[data-big]", right).onclick = () => {
     if (!chart) return;
-    let big;
     const l = layer({ title: VIZ_NAME[type], wide: true, white: true, html: `<div class="big_tools"><button class="btn light_grey sm" data-big-png><i class="fas fa-download"></i> 다운로드</button></div><div class="chart big"></div>`,
-      onClose: () => big?.dispose() });
-    big = initChart($(".chart", l.body));
+      onClose: () => disposeCharts(l.body) });
+    const big = initChart($(".chart", l.body));
     big.setOption(option(S[type], true), true);
     $("[data-big-png]", l.body).onclick = () => Object.assign(document.createElement("a"), { href: big.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" }), download: `${fileName(VIZ_NAME[type])}.png` }).click();
   };
@@ -265,12 +264,13 @@ export function resultPanel(right, { title, tabs, empty, headTools = "" }) {
     <div class="c_rbody"><div class="r_tabs" ${tabs.length > 1 ? "" : "hidden"}>${tabs.map(([k, n], i) => `<button data-t="${k}" class="${i ? "" : "on"}">${n}</button>`).join("")}</div>
     <div class="r_body">${emptyBox(empty)}</div></div>`;
   let tab = tabs[0][0], render = null;
-  const open = () => { if (render) render(tab, $(".r_body", right)); };
+  const body = () => { const b = $(".r_body", right); disposeCharts(b); return b; };  // 결과 영역을 다시 그리기 전에 들어 있던 차트를 버린다
+  const open = () => { if (render) render(tab, body()); };
   $$(".r_tabs button", right).forEach((b) => (b.onclick = () => { tab = b.dataset.t; $$(".r_tabs button", right).forEach((x) => x.classList.toggle("on", x === b)); open(); }));
   return {
     show(fn) { render = fn; open(); },
-    empty(msg) { render = null; $(".r_body", right).innerHTML = emptyBox(msg); },
-    loading(msg = "분석중입니다.") { $(".r_body", right).innerHTML = `<div class="c_empty"><div class="loading_area"><span class="spin"></span><p>${esc(msg)}</p></div></div>`; },
+    empty(msg) { render = null; body().innerHTML = emptyBox(msg); },
+    loading(msg = "분석중입니다.") { body().innerHTML = `<div class="c_empty"><div class="loading_area"><span class="spin"></span><p>${esc(msg)}</p></div></div>`; },
     select(k) { $(`.r_tabs button[data-t="${k}"]`, right)?.click(); },
     hideTab(k, hidden) { const b = $(`.r_tabs button[data-t="${k}"]`, right); if (b) b.hidden = hidden; },
     get tab() { return tab; },
@@ -288,16 +288,15 @@ export function tableView(t, { name, head = {}, cls = "", cell = num, dl = true 
 
 // 결과 탭 안의 차트 (크게보기 · 다운로드 포함)
 export function chartView(el, option, name, settings = "") {
+  disposeCharts(el);  // 설정을 바꿀 때마다 같은 자리에 다시 그린다
   el.innerHTML = `<div class="tab_tools"><button class="btn light_grey sm" data-cbig><i class="fas fa-search-plus"></i> 크게보기</button>
       <button class="btn light_grey sm" data-cpng><i class="fas fa-download"></i> 다운로드</button></div><div class="chart"></div>${settings}`;
   const c = initChart($(".chart", el));
   c.setOption(option, true);
   $("[data-cpng]", el).onclick = () => Object.assign(document.createElement("a"), { href: c.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" }), download: `${fileName(name)}.png` }).click();
   $("[data-cbig]", el).onclick = () => {
-    let big;
-    const l = layer({ title: name, wide: true, white: true, html: `<div class="chart big"></div>`, onClose: () => big?.dispose() });
-    big = initChart($(".chart", l.body));
-    big.setOption(option, true);
+    const l = layer({ title: name, wide: true, white: true, html: `<div class="chart big"></div>`, onClose: () => disposeCharts(l.body) });
+    initChart($(".chart", l.body)).setOption(option, true);
   };
   return c;
 }

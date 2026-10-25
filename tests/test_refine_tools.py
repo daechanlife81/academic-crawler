@@ -1,3 +1,6 @@
+import threading
+from contextlib import suppress
+
 import pandas as pd
 import pytest
 
@@ -102,3 +105,38 @@ def test_dictionary_move_and_rename(tmp_path, monkeypatch):
     assert [g["name"] for g in dictionary.groups()] == ["나", "다"]
     with pytest.raises(ValueError):
         dictionary.rename("다", "나")
+
+
+def test_dictionary_move_to_the_same_group_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACRAWL_DICT_DIR", str(tmp_path))
+    dictionary.add("가", [("핸드폰", "스마트폰"), ("것", "")])
+    assert dictionary.move("가", ["핸드폰", "것"], "가") == 0
+    assert [r["before"] for r in dictionary.load("가")] == ["핸드폰", "것"]
+
+
+def test_dictionary_collapses_whitespace_inside_imported_cells(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACRAWL_DICT_DIR", str(tmp_path))
+    xlsx = tmp_path / "in.xlsx"  # 엑셀 셀 안의 줄바꿈(Alt+Enter)·탭
+    pd.DataFrame({"변경할단어": ["alpha\nbeta", "x\n \ty", "tab\there", " "], "수정단어": ["AB", "XY", "T", "blank"]}).to_excel(xlsx, index=False)
+    assert dictionary.import_table("H", xlsx) == 3
+    assert [(r["before"], r["after"]) for r in dictionary.load("H")] == [("alpha beta", "AB"), ("x y", "XY"), ("tab here", "T")]
+    # 예전에 저장된 빈 변경할단어 행(모든 띄어쓰기를 바꾸는 규칙)은 읽지 않는다
+    (tmp_path / "old.tsv").write_text(" \ty\tY\t\n것\t\tY\t\n", encoding="utf-8")
+    assert dictionary.pairs(["old"]) == [("것", "")]
+
+
+def test_dictionary_concurrent_adds_keep_both_words(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACRAWL_DICT_DIR", str(tmp_path))
+    dictionary.create("L")
+    gate, load = threading.Barrier(2), dictionary.load
+
+    def load_then_wait(name):  # 둘 다 읽은 뒤에 저장하게 한다. 잠금이 둘째 읽기를 막으면 첫째는 혼자 지나간다
+        rows = load(name)
+        with suppress(threading.BrokenBarrierError):
+            gate.wait(timeout=0.5)
+        return rows
+    monkeypatch.setattr(dictionary, "load", load_then_wait)
+    threads = [threading.Thread(target=dictionary.add, args=("L", [(w, w + "!")])) for w in ("one", "two")]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(r["before"] for r in load("L")) == ["one", "two"]

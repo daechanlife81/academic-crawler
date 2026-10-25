@@ -160,3 +160,40 @@ def test_local_viz_writes_textom_format_html(tmp_path):
         html = out.read_text(encoding="utf-8")
         assert "customModel(kind" in html and '"fontSize": 18' in html
         assert ('"data_list"' in html) == (kind == "network")  # 네트워크류는 좌표·군집을 미리 계산해 넣는다
+
+
+def test_local_viz_escapes_labels_that_close_the_script(tmp_path):
+    import json
+    import re
+    from typer.testing import CliRunner
+    from academic_crawler.cli import app
+    label = "</script><script>alert(1)</script>"
+    src = tmp_path / "viz.csv"
+    src.write_text(f'"{label}",10\n정상,5\n', encoding="utf-8")
+    out = tmp_path / "chart.html"
+    r = CliRunner().invoke(app, ["local", "viz", "bar", str(src), "-o", str(out)])
+    assert r.exit_code == 0, r.output
+    html = out.read_text(encoding="utf-8")
+    bodies = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S)  # 브라우저처럼 첫 </script> 에서 스크립트가 끝난다
+    assert len(bodies) == 3 and "alert(1)" not in [b.strip() for b in bodies]  # echarts 2개 + 모듈 1개
+    rows = json.JSONDecoder().raw_decode(bodies[2], bodies[2].index("customModel(kind, ") + len("customModel(kind, "))[0]
+    assert rows[0] == [label, 10]  # 라벨 자체는 그대로 그린다
+
+
+def test_apply_edits_ignores_blank_sources():
+    import signal
+    from academic_crawler.local.edit import apply_edits
+
+    def give_up(*_):
+        raise TimeoutError("apply_edits 가 끝나지 않습니다")
+    docs = [{"tokens": ["a", "b"]}]
+    old = signal.signal(signal.SIGALRM, give_up)
+    signal.alarm(5)  # 빈 정제 전은 모든 자리에 맞아 i 가 멈춘다 → 멈추면 5초 뒤 실패한다
+    try:
+        out, changes = apply_edits(docs, [(" ", "x"), ("a", "A")])
+        kept, dropped = apply_edits(docs, [], drop=["  "])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert [d["tokens"] for d in out] == [["A", "b"]] and changes == [{"before": "a", "after": "A", "count": 1}]
+    assert kept[0]["tokens"] == ["a", "b"] and dropped == []  # 빈 삭제어가 모든 문서를 지우면 안 된다

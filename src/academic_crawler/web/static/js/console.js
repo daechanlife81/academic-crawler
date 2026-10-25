@@ -1,5 +1,5 @@
 // 데이터 분석 콘솔 (새 창, TEXTOM /analyze_/{sv_no}/{menu}): 어두운 머리띠 · 메뉴바 · 하위 탭 · 왼쪽/오른쪽 패널 · 데이터 정보 서랍
-import { $, $$, api, esc, emptyHtml, openWin, fmtSize } from "./util.js";
+import { $, $$, api, esc, emptyHtml, openWin, fmtSize, disposeCharts } from "./util.js";
 import { ctx, loadState } from "./console_parts.js";
 import { groupsOf } from "./cleans.js";
 import { POS } from "./analyze.js";
@@ -22,7 +22,7 @@ const PAGES = {
 const ANALYZER = { kiwi: "Kiwi", en_token: "영문 토큰" };
 const DRAWER_KEY = "acrawl.console_drawer";
 
-export function leave() { $$(".chart").forEach((el) => window.echarts?.getInstanceByDom(el)?.dispose()); }
+export function leave() { disposeCharts(document.body); }
 
 export async function render(main, params) {
   const meta = params.ds ? await api(`/api/datasets/${params.ds}`).catch(() => null) : null;

@@ -114,23 +114,37 @@ def ego(m: pd.DataFrame, word: str) -> dict[str, pd.DataFrame]:
     return {"ego_attr": attr, "ego_centrality": cent, "ego_matrix": sub}
 
 
-def shortest(m: pd.DataFrame, source: str, target: str) -> dict[str, pd.DataFrame]:
-    """두 단어 사이 모든 최단경로 (TEXTOM 표: 시작단어 · 도착단어 · 최단경로 길이 · 최단경로 수 · 경로) 와 생키 연결."""
+def shortest(m: pd.DataFrame, source: str, target: str, max_paths: int = 100) -> dict[str, pd.DataFrame]:
+    """두 단어 사이 최단경로 (TEXTOM 표: 시작단어 · 도착단어 · 최단경로 길이 · 최단경로 수 · 경로) 와 생키 연결.
+    경로 수는 층(거리)별로 더해 세고 표에는 max_paths 개까지만 적는다 (층마다 갈래가 곱해져 수십만 개가 되면 나열이 메모리를 다 쓴다)."""
     for w in (source, target):
         if w not in m.index:
             raise ValueError(f"'{w}' 이(가) 분석 단어에 없습니다.")
     g = graph(m)
-    paths = g.get_all_shortest_paths(g.vs.find(name=source).index, to=g.vs.find(name=target).index)
-    if source == target or not paths:
+    s, t = g.vs.find(name=source).index, g.vs.find(name=target).index
+    ds, dt = g.distances(source=s)[0], g.distances(source=t)[0]
+    length = ds[t]
+    if source == target or length == math.inf:
         raise ValueError("최단경로 분석 결과가 없습니다.")
     names = g.vs["name"]
-    links = {}
-    for p in paths:
-        for a, b in zip(p, p[1:]):
-            links[(names[a], names[b])] = int(m.at[names[a], names[b]])
-    row = (source, target, len(paths[0]) - 1, len(paths), "\n".join(",".join(names[i] for i in p) for p in paths))  # TEXTOM: "GS25,후기"
+    # 최단경로 위의 연결선 u → v = 시작→u + 1 + v→도착 이 최단경로 길이인 것. 층(ds) 순서로 보면 v 의 경로 수는 앞 층 u 들의 합이다
+    layered = sorted((u for u in range(g.vcount()) if ds[u] + dt[u] == length), key=ds.__getitem__)
+    nxt = {u: sorted(v for v in g.neighbors(u) if ds[u] + 1 + dt[v] == length) for u in layered}
+    count = {u: 0 for u in layered} | {s: 1}
+    for u in layered:
+        for v in nxt[u]:
+            count[v] += count[u]
+    listed, stack = [], [[s]]
+    while stack and len(listed) < max_paths:
+        p = stack.pop()
+        if p[-1] == t:
+            listed.append(p)
+        else:
+            stack.extend([*p, v] for v in reversed(nxt[p[-1]]))  # 번호(매트릭스 순)가 작은 이웃부터
+    row = (source, target, int(length), count[t], "\n".join(",".join(names[i] for i in p) for p in listed))  # TEXTOM: "GS25,후기"
+    links = [(names[u], names[v], int(m.at[names[u], names[v]])) for u in layered for v in nxt[u]]
     return {"paths": pd.DataFrame([row], columns=["시작단어", "도착단어", "최단경로 길이", "최단경로 수", "경로"]),
-            "sankey": pd.DataFrame([(a, b, v) for (a, b), v in links.items()], columns=["source", "target", "weight"])}
+            "sankey": pd.DataFrame(links, columns=["source", "target", "weight"])}
 
 
 def edge_graph(rows: list[list], max_words: int = 50) -> dict:

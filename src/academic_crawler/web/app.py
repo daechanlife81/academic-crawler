@@ -7,6 +7,7 @@ import os
 import re
 import traceback
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime
@@ -20,6 +21,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from ..export import write_tables
 from ..local import dictionary, limits
@@ -647,11 +649,11 @@ async def version_upload(ds_id: str, v: int, file: UploadFile = File(...)):
     if not {"번호", "정제데이터"} <= set(df.columns):
         raise ValueError("'번호'와 '정제데이터' 열이 있어야 합니다. 정제리스트의 [다운로드] 파일을 고쳐서 올리세요.")
     df["정제데이터"] = df["정제데이터"].fillna("")
-    nos = [int(n) for n in df["번호"]]
-    if set(nos) != set(base):
+    nos = df["번호"].tolist()
+    if Counter(nos) != Counter(base.keys()):  # 번호가 겹치거나(1,2,2) 소수(2.4)면 원래 번호와 다른 것이다
         raise ValueError("번호(A열)가 정제 데이터와 다릅니다. 번호를 바꾸지 말고 올려 주세요.")
     # 특수문자는 단어 구분자로 쓰지 않고 지운다 (TEXTOM 정제 업로드와 같음)
-    docs = [{**base[n], "tokens": [w for w in re.sub(r"[^\w\s]", "", t).split() if w]}
+    docs = [{**base[int(n)], "tokens": [w for w in re.sub(r"[^\w\s]", "", t).split() if w]}
             for n, t in zip(nos, df["정제데이터"].astype(str))]
     base_meta = st.version(ds_id, v)
     return st.add_version(ds_id, docs, {"options": base_meta.get("options", {}), "from": v, **_carry(base_meta),
@@ -670,6 +672,22 @@ def dataset_merge(req: Merge):
     metas = [st.get(i) for i in req.ids]
     docs = [d for i in req.ids for d in st.docs(i)]
     return st.create(req.name, "merge", docs, {"merged": [{"id": m["id"], "name": m["name"]} for m in metas]})
+
+
+def _send_xlsx(write, filename: str) -> FileResponse:
+    """요청마다 새 파일에 써서 보내고, 보낸 뒤 지운다 (이름을 같이 쓰면 동시 요청이 서로의 파일을 덮고, 안 지우면 쌓인다)."""
+    path = OUT / "downloads" / f"{uuid.uuid4().hex[:12]}.xlsx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        write(path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return FileResponse(path, filename=filename, background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+def _xlsx_response(df: pd.DataFrame, name: str, header: bool = True) -> FileResponse:
+    return _send_xlsx(lambda p: df.to_excel(p, index=False, header=header), name)
 
 
 # ── 사용자사전 ──────────────────────────────────────────────────────────
@@ -755,17 +773,13 @@ async def dict_import(name: str, file: UploadFile = File(...)):
 
 @app.get("/api/dict/{name}/export")
 def dict_export(name: str):
-    path = OUT / "downloads" / f"dict_{uuid.uuid4().hex[:8]}.xlsx"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return FileResponse(dictionary.export_table(name, path), filename=f"사용자사전_{name}.xlsx")
+    return _send_xlsx(lambda p: dictionary.export_table(name, p), f"사용자사전_{name}.xlsx")
 
 
 @app.get("/api/dict-example")
 def dict_example():
-    path = OUT / "downloads" / "사용자사전_예시.xlsx"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"변경할단어": ["디지털 웰빙", "핸드폰", "것"], "수정단어": ["디지털웰빙", "스마트폰", ""]}).to_excel(path, index=False)
-    return FileResponse(path, filename=path.name)
+    return _xlsx_response(pd.DataFrame({"변경할단어": ["디지털 웰빙", "핸드폰", "것"], "수정단어": ["디지털웰빙", "스마트폰", ""]}),
+                          "사용자사전_예시.xlsx")
 
 
 class TableQuery(BaseModel):
@@ -808,9 +822,7 @@ def version_download(ds_id: str, v: int, q: TableQuery = Depends()):
     meta = store().get(ds_id)
     tables = _version_tables(ds_id, v, q)
     tag = q.kinds.replace(",", "_") + (f"_{q.coef}" if "similarity" in q.kinds else "")
-    out = OUT / "downloads" / f"{ds_id}_v{v}_{tag}.xlsx"
-    write_tables(tables, out)
-    return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_{tag}.xlsx")
+    return _send_xlsx(lambda p: write_tables(tables, p), f"{meta['name'].strip(chr(34))}_v{v}_{tag}.xlsx")
 
 
 class NetworkQuery(BaseModel):
@@ -840,10 +852,9 @@ def version_network(ds_id: str, v: int, q: NetworkQuery = Depends()):
 @app.get("/api/datasets/{ds_id}/versions/{v}/network/download")
 def version_network_download(ds_id: str, v: int, q: NetworkQuery = Depends()):
     meta = store().get(ds_id)
+    tables = _network(ds_id, v, q)
     tag = q.kinds.replace(",", "_")
-    out = OUT / "downloads" / f"{ds_id}_v{v}_network_{tag}.xlsx"
-    write_tables(_network(ds_id, v, q), out)
-    return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_네트워크_{tag}.xlsx")
+    return _send_xlsx(lambda p: write_tables(tables, p), f"{meta['name'].strip(chr(34))}_v{v}_네트워크_{tag}.xlsx")
 
 
 # ── 토픽 분석 · QAP ─────────────────────────────────────────────────────
@@ -928,13 +939,6 @@ def senti_estimate(ds_id: str, v: int, kind: str = Query("doc", pattern="^(doc|w
     from ..local import senti
     docs = store().tokens(ds_id, v)
     return senti.estimate([senti.doc_text(d) for d in docs]) if kind == "doc" else senti.estimate_words(docs, top)
-
-
-def _xlsx_response(df: pd.DataFrame, name: str, header: bool = True) -> FileResponse:
-    path = OUT / "downloads" / f"{uuid.uuid4().hex[:8]}.xlsx"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_excel(path, index=False, header=header)
-    return FileResponse(path, filename=name)
 
 
 # 원문파일·예시파일: TEXTOM 처럼 머리글 없는 A열(문장)·B열(감성)
@@ -1064,19 +1068,13 @@ def version_refined(ds_id: str, v: int):
                        "채널": [r["source"].partition(":")[0] for r in rows], "세부채널": [r["source"].partition(":")[2] for r in rows],
                        "시작 날짜": start, "종료 날짜": end, "url": [r["url"] for r in rows],
                        "정제데이터": [" ".join(r["tokens"]) for r in rows], "날짜": [r["date"] for r in rows]})
-    out = OUT / "downloads" / f"{ds_id}_v{v}_refined.xlsx"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    df.to_excel(out, index=False)
-    return FileResponse(out, filename=f"{meta['name'].strip(chr(34))}_v{v}_정제데이터.xlsx")
+    return _xlsx_response(df, f"{meta['name'].strip(chr(34))}_v{v}_정제데이터.xlsx")
 
 
 @app.get("/api/wordfile-example")
 def wordfile_example():
     """매트릭스 '파일 업로드' 예시파일 (A열에 분석할 단어)."""
-    path = OUT / "downloads" / "단어파일_예시.xlsx"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"단어": ["디지털웰빙", "스마트폰", "청소년", "건강"]}).to_excel(path, index=False)
-    return FileResponse(path, filename=path.name)
+    return _xlsx_response(pd.DataFrame({"단어": ["디지털웰빙", "스마트폰", "청소년", "건강"]}), "단어파일_예시.xlsx")
 
 
 class XlsxReq(BaseModel):
@@ -1087,13 +1085,12 @@ class XlsxReq(BaseModel):
 @app.post("/api/xlsx")
 def make_xlsx(req: XlsxReq):
     """화면의 표를 그대로 엑셀로 (콘솔 '선택 다운로드' 등)."""
-    out = OUT / "downloads" / f"table_{uuid.uuid4().hex[:8]}.xlsx"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with pd.ExcelWriter(out) as w:
-        for i, sh in enumerate(req.sheets):
-            pd.DataFrame(sh.get("rows", []), columns=sh.get("columns")).to_excel(
-                w, sheet_name=re.sub(r"[\\/*?:\[\]]", "_", str(sh.get("name") or f"Sheet{i + 1}"))[:31], index=False)
-    return FileResponse(out, filename=f"{re.sub(r'[\\/:*?"<>|]', '_', req.name)}.xlsx")
+    def write(path: Path) -> None:
+        with pd.ExcelWriter(path) as w:
+            for i, sh in enumerate(req.sheets):
+                pd.DataFrame(sh.get("rows", []), columns=sh.get("columns")).to_excel(
+                    w, sheet_name=re.sub(r"[\\/*?:\[\]]", "_", str(sh.get("name") or f"Sheet{i + 1}"))[:31], index=False)
+    return _send_xlsx(write, f"{re.sub(r'[\\/:*?"<>|]', '_', req.name)}.xlsx")
 
 
 # ── TEXTOM ──────────────────────────────────────────────────────────────

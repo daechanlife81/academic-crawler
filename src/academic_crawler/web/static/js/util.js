@@ -115,6 +115,10 @@ export function initChart(el) {
   chartResize.observe(el);
   return chart;
 }
+// 차트가 든 요소를 비우거나 떼기 전에 부른다. ECharts 는 dispose() 전까지 인스턴스를 쥐고 있어 innerHTML 로만 지우면 창을 닫을 때까지 샌다
+export function disposeCharts(root) {
+  for (const el of [root, ...$$(".chart", root)]) { window.echarts?.getInstanceByDom(el)?.dispose(); chartResize.unobserve(el); }
+}
 
 export const loadingHtml = (msg = "데이터를 불러오고 있습니다.") => `<div class="loading_area"><span class="spin"></span><p>${esc(msg)}</p></div>`;
 export const emptyHtml = (msg) => `<div class="empty_area"><i class="fas fa-tasks"></i><p>${esc(msg)}</p></div>`;

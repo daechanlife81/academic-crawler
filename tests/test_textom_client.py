@@ -1,6 +1,7 @@
 """TEXTOM 클라이언트: 2026-10-23 실측 응답 shape(docs/textom-api.md)으로 모킹."""
 
 import json
+import threading
 from urllib.parse import parse_qs
 
 import httpx
@@ -130,3 +131,54 @@ def test_writes_retry_only_connection_failures(tmp_path):
     c, sent = _client([httpx.ReadTimeout("x"), httpx.Response(502), httpx.Response(200, content=b"PK\x03\x04")])  # GET 은 전처럼 3번까지
     c.download_content(1, tmp_path)
     assert sent == ["GET"] * 3
+
+
+PENDING = {"pretreat_list": {"keyword_type": "list", "merge_idx": "7", "sv_no": "1", "total_size": "1", "keyword_info": []}}
+
+
+@respx.mock(base_url=ORIGIN)
+def test_refine_finds_collections_past_the_first_list_page(respx_mock, client):
+    # 새 수집이 쌓이면 오래된 수집은 2쪽 이후로 밀린다 (웹 화면은 어느 쪽에서든 전처리를 누를 수 있다)
+    pages = {1: [{"idx": str(i), "state": "finish"} for i in range(100, 90, -1)], 2: [{"idx": "42", "state": "finish"}], 3: []}
+    listed = respx_mock.post("/collect_list/get_collect_list").mock(
+        side_effect=lambda req: ok({"data_list": pages[int(form(req)["offset"][0])], "order_res": []}))
+    version = respx_mock.post("/collect_list/set_version").mock(return_value=ok({}))
+    respx_mock.post("/preprocess/get_pretreat_list").mock(return_value=httpx.Response(200, json=PENDING))
+    submit = respx_mock.post("/preprocess/pretreat_submit").mock(return_value=httpx.Response(200, json={"is_success": True}))
+    client.refine(42, preprocess_history())
+    assert [form(c.request)["offset"] for c in listed.calls] == [["1"], ["2"]]  # 찾은 쪽에서 멈춘다
+    assert form(version.calls.last.request)["head_collect_index"] == ["42"] and submit.call_count == 1
+    with pytest.raises(TextomError, match="찾을 수 없습니다"):
+        client.refine(7, preprocess_history())  # 빈 쪽이 나올 때까지 넘긴 뒤 없다고 한다
+    assert [form(c.request)["offset"] for c in listed.calls[2:]] == [["1"], ["2"], ["3"]] and submit.call_count == 1
+
+
+def test_refine_does_not_interleave_with_another_refine():
+    # set_version 은 계정 전체에 하나뿐인 '선택' 이다. A 가 선택한 뒤 B 가 선택하면 A 는 B 의 수집을 A 의 옵션으로 (유료로) 돌린다
+    server = {"pending": None, "submitted": []}
+    a_selected, b_selected = threading.Event(), threading.Event()
+
+    def handler(req):
+        f, me = {k: v[0] for k, v in form(req).items()}, threading.current_thread().name
+        if req.url.path == "/collect_list/get_collect_list":
+            return ok({"data_list": [{"idx": "1", "state": "finish"}, {"idx": "2", "state": "finish"}], "order_res": []})
+        if req.url.path == "/collect_list/set_version":
+            server["pending"] = f["head_collect_index"]
+            (a_selected if me == "A" else b_selected).set()
+            return ok({})
+        if req.url.path == "/preprocess/get_pretreat_list":
+            if me == "A":
+                b_selected.wait(0.3)  # A 가 선택과 등록 사이에 있는 동안 B 가 선택하려 든다. 막혀 있으면 B 는 선택하지 못한다
+            return httpx.Response(200, json={"pretreat_list": {"keyword_type": "list", "merge_idx": server["pending"], "total_size": "1"}})
+        server["submitted"].append((me, f["merge_idx"]))
+        return httpx.Response(200, json={"is_success": True})
+
+    def run(name, idx):
+        if name == "B":
+            a_selected.wait(5)
+        TextomClient(TextomSession(cookies={}, user_id="me"), delay=0, transport=httpx.MockTransport(handler)).refine(idx, preprocess_history())
+
+    threads = [threading.Thread(target=run, args=(n, i), name=n) for n, i in (("A", "1"), ("B", "2"))]
+    [t.start() for t in threads]
+    [t.join(10) for t in threads]
+    assert server["submitted"] == [("A", "1"), ("B", "2")]

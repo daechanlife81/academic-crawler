@@ -11,7 +11,6 @@
 """
 
 import json
-import os
 import re
 import shutil
 import uuid
@@ -19,6 +18,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from ..fileio import locked, write_text_atomic
 from ..local.refine import clean_text
 
 
@@ -26,11 +26,12 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _write_json(path: Path, data, indent: int | None = 1) -> None:
+    write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=indent))
+
+
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    write_text_atomic(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -47,6 +48,10 @@ class Store:
         if not re.fullmatch(r"[0-9a-f]{12}", ds_id) or not d.is_dir():
             raise KeyError(f"데이터를 찾을 수 없습니다: {ds_id}")
         return d
+
+    def _lock(self, ds_id: str):
+        """데이터셋 하나의 읽고-바꾸고-쓰기를 한 번에 하나만 (웹 스레드·MCP 서버·CLI 가 같은 파일을 쓴다)."""
+        return locked(self._dir(ds_id) / ".lock")
 
     # ── 수집 데이터 ──────────────────────────────────────────────
 
@@ -67,7 +72,7 @@ class Store:
                 "period": [dates[0], dates[-1]] if dates else None,
                 "channels": dict(Counter(r["source"] for r in rows).most_common()), "info": info or {}}
         _write_jsonl(d / "raw.jsonl", rows)
-        (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        _write_json(d / "meta.json", meta)
         return meta
 
     def list(self) -> list[dict]:
@@ -104,10 +109,11 @@ class Store:
         return [{"source": k, **v} for k, v in out.items()]
 
     def rename(self, ds_id: str, name: str) -> None:
-        path = self._dir(ds_id) / "meta.json"
-        meta = json.loads(path.read_text(encoding="utf-8"))
-        meta["name"] = name
-        path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        with self._lock(ds_id):
+            path = self._dir(ds_id) / "meta.json"
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            meta["name"] = name
+            _write_json(path, meta)
 
     def delete(self, ds_id: str) -> None:
         shutil.rmtree(self._dir(ds_id))
@@ -115,30 +121,32 @@ class Store:
     # ── 정제 버전 ────────────────────────────────────────────────
 
     def add_version(self, ds_id: str, token_docs: list[dict], info: dict) -> dict:
-        vdir = self._dir(ds_id) / "versions"
-        v = max((int(p.stem) for p in vdir.glob("*.json")), default=0) + 1
-        return self._save_version(ds_id, v, token_docs, info)
+        with self._lock(ds_id):  # 번호를 받고 저장을 마칠 때까지: 같이 만든 두 버전이 같은 번호를 받지 않는다
+            vdir = self._dir(ds_id) / "versions"
+            v = max((int(p.stem) for p in vdir.glob("*.json")), default=0) + 1
+            return self._save_version(ds_id, v, token_docs, info)
 
     def _save_version(self, ds_id: str, v: int, token_docs: list[dict], info: dict) -> dict:
         vdir = self._dir(ds_id) / "versions"
         meta = {"v": v, "created": _now(), "count": len(token_docs), "docs": sum(bool(d["tokens"]) for d in token_docs),
                 "changes": [], "memo": "", **info}
         _write_jsonl(vdir / f"{v}.jsonl", token_docs)
-        (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        _write_json(vdir / f"{v}.json", meta)
         shutil.rmtree(vdir / str(v), ignore_errors=True)  # 지운 버전 번호를 다시 쓸 때 남은 파일이 섞이지 않게
         return meta
 
     def update_version(self, ds_id: str, v: int, token_docs: list[dict], **info) -> dict:
         """기존 버전에 덮어쓴다 (키워드 정제 '기존버전 적용'). info 의 changes 는 이어 붙인다."""
-        meta = self.version(ds_id, v)
-        meta.update(count=len(token_docs), docs=sum(bool(d["tokens"]) for d in token_docs), updated=_now(),
-                    **{k: v_ for k, v_ in info.items() if k != "changes"})
-        meta["changes"] = meta.get("changes", []) + info.get("changes", [])
-        vdir = self._dir(ds_id) / "versions"
-        _write_jsonl(vdir / f"{v}.jsonl", token_docs)
-        (vdir / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-        shutil.rmtree(vdir / str(v) / "analysis", ignore_errors=True)  # 바뀐 버전의 분석 상태는 버린다
-        return meta
+        with self._lock(ds_id):
+            meta = self.version(ds_id, v)
+            meta.update(count=len(token_docs), docs=sum(bool(d["tokens"]) for d in token_docs), updated=_now(),
+                        **{k: v_ for k, v_ in info.items() if k != "changes"})
+            meta["changes"] = meta.get("changes", []) + info.get("changes", [])
+            vdir = self._dir(ds_id) / "versions"
+            _write_jsonl(vdir / f"{v}.jsonl", token_docs)
+            _write_json(vdir / f"{v}.json", meta)
+            shutil.rmtree(vdir / str(v) / "analysis", ignore_errors=True)  # 바뀐 버전의 분석 상태는 버린다
+            return meta
 
     def version(self, ds_id: str, v: int) -> dict:
         path = self._dir(ds_id) / "versions" / f"{v}.json"
@@ -156,26 +164,28 @@ class Store:
         return [d for d in self.rows(ds_id, v) if d["tokens"]]
 
     def set_version_fields(self, ds_id: str, v: int, **fields) -> dict:
-        meta = self.version(ds_id, v)
-        meta.update(fields)
-        (self._dir(ds_id) / "versions" / f"{v}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-        return meta
+        with self._lock(ds_id):
+            meta = self.version(ds_id, v)
+            meta.update(fields)
+            _write_json(self._dir(ds_id) / "versions" / f"{v}.json", meta)
+            return meta
 
     def delete_version(self, ds_id: str, v: int) -> None:
-        self.version(ds_id, v)
-        vdir = self._dir(ds_id) / "versions"
-        for ext in ("json", "jsonl"):
-            (vdir / f"{v}.{ext}").unlink()
-        shutil.rmtree(vdir / str(v), ignore_errors=True)
+        with self._lock(ds_id):
+            self.version(ds_id, v)
+            vdir = self._dir(ds_id) / "versions"
+            for ext in ("json", "jsonl"):
+                (vdir / f"{v}.{ext}").unlink()
+            shutil.rmtree(vdir / str(v), ignore_errors=True)
 
     def save_dict_snapshot(self, ds_id: str, v: int, data: dict) -> None:
-        path = self._dir(ds_id) / "versions" / str(v) / "dict.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        _write_json(self._dir(ds_id) / "versions" / str(v) / "dict.json", data, indent=None)
 
     def dict_snapshot(self, ds_id: str, v: int) -> dict:
+        """정제 때 쓴 사전. 키워드 정제·정제 업로드 버전은 그 정제 그룹 첫 버전(root)의 것이다."""
         self.version(ds_id, v)
-        path = self._dir(ds_id) / "versions" / str(v) / "dict.json"
+        root = next(x["root"] for x in self.get(ds_id)["versions"] if x["v"] == v)
+        path = self._dir(ds_id) / "versions" / str(root) / "dict.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
     # ── 분석 콘솔 상태 (메뉴별 마지막 선택·파라미터·결과) ─────────
@@ -189,11 +199,9 @@ class Store:
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
     def save_analysis(self, ds_id: str, v: int, sub: str, patch: dict) -> dict:
-        """얕은 병합 후 원자적으로 쓴다 (임시 파일 → 바꿔치기)."""
-        path = self._analysis_path(ds_id, v, sub)
-        state = {**self.analysis(ds_id, v, sub), **patch, "saved": _now()}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
-        return state
+        """얕은 병합 후 원자적으로 쓴다."""
+        with self._lock(ds_id):
+            path = self._analysis_path(ds_id, v, sub)
+            state = {**self.analysis(ds_id, v, sub), **patch, "saved": _now()}
+            _write_json(path, state, indent=None)
+            return state

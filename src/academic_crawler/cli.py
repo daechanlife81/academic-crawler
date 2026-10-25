@@ -478,7 +478,8 @@ def local_viz(kind: str = typer.Argument(..., help="wordcloud|bar|ego|pie|line|n
         raise typer.BadParameter(str(e)) from e
     charts = (Path(__file__).parent / "web" / "static" / "js" / "charts.js").read_text(encoding="utf-8")
     out.parent.mkdir(parents=True, exist_ok=True)
-    dump = lambda v: json.dumps(v, ensure_ascii=False)  # noqa: E731
+    # JSON 이 <script type="module"> 안에 들어간다 → 라벨의 </script> 가 스크립트를 닫지 못하게 < 를 유니코드 이스케이프로 바꿔 쓴다
+    dump = lambda v: json.dumps(v, ensure_ascii=False).replace("<", "\\u003c")  # noqa: E731
     out.write_text(VIZ_HTML.format(title=f"acrawl {kind}", charts=charts, kind=dump(kind), rows=dump(rows), net=dump(net), ego=dump(ego or ""),
                                    settings=dump(opts)), encoding="utf-8")
     typer.echo(f"저장: {out}")

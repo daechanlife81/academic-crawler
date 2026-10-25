@@ -33,15 +33,16 @@ export function cleanSide(aside, { button, onSelect, onDeleted }) {
   const groups = () => st.all.flatMap(groupsOf).filter((g) => !st.q || g.name.includes(st.q)).sort((a, b) => (b.created > a.created ? 1 : -1));
   const draw = () => {
     const ing = running().filter((j) => !st.q || j.title.includes(st.q));
-    const rows = groups(), pages = Math.max(1, Math.ceil((rows.length + ing.length) / PAGE_SIZE));
-    st.page = Math.min(st.page, pages);
-    $("[data-total]", aside).textContent = rows.length + ing.length;
-    const ingRows = st.page === 1 ? ing.map((j) => `<tr class="ing"><td class="l"><a class="link_layer" title="${esc(j.title)}">${esc(j.title.replace(/^전처리_/, ""))}</a></td>
-      <td>-</td><td><span class="badge-ing sm">정제중</span></td><td></td></tr>`) : [];
-    $("[data-body]", aside).innerHTML = [...ingRows, ...rows.slice((st.page - 1) * PAGE_SIZE, st.page * PAGE_SIZE - ingRows.length).map((g) =>
+    // 정제중 작업과 정제 그룹을 한 목록으로 묶어 페이지를 나눈다 (작업이 첫 페이지 자리를 차지해도 그룹이 빠지지 않게)
+    const rows = [...ing.map((j) => `<tr class="ing"><td class="l"><a class="link_layer" title="${esc(j.title)}">${esc(j.title.replace(/^전처리_/, ""))}</a></td>
+      <td>-</td><td><span class="badge-ing sm">정제중</span></td><td></td></tr>`), ...groups().map((g) =>
       `<tr data-key="${g.key}" class="${g.key === st.key ? "checked" : ""}"><td class="l"><a class="link_layer" title="${esc(g.name)}">${esc(g.name)}</a></td>
         <td>${esc(g.created.slice(2, 10))}</td><td>${g.versions.length}</td>
-        <td><button class="btn_del_row" data-del="${g.key}" title="삭제"><i class="fas fa-trash-alt"></i> 삭제</button></td></tr>`)].join("")
+        <td><button class="btn_del_row" data-del="${g.key}" title="삭제"><i class="fas fa-trash-alt"></i> 삭제</button></td></tr>`)];
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    st.page = Math.min(st.page, pages);
+    $("[data-total]", aside).textContent = rows.length;
+    $("[data-body]", aside).innerHTML = rows.slice((st.page - 1) * PAGE_SIZE, st.page * PAGE_SIZE).join("")
       || `<tr><td colspan="4" class="no_list">등록된 데이터가 존재하지 않습니다.<br>[데이터 전처리] 메뉴에서 정제할 데이터를 등록해주세요.</td></tr>`;
     pager($(".pager", aside), st.page, pages, (n) => { st.page = n; draw(); });
   };
@@ -159,16 +160,19 @@ export async function render(main, params) {
   };
 
   const select = (g, v) => {
+    const same = !!g && g.key === cur?.key;
     cur = g;
     curV = g && g.versions.some((x) => x.v === v) ? v : g?.versions.at(-1).v ?? null;
-    picked.clear();
+    // 체크한 버전은 같은 그룹을 다시 그릴 때(자동 새로고침)는 남기고 사라진 버전만 뺀다
+    for (const x of picked) if (!same || !g.versions.some((y) => y.v === x)) picked.delete(x);
     $("#item_data_name", main).value = g ? g.name : "데이터를 선택해주세요.";
     side.mark(g?.key ?? null); drawVersions(); drawInfo();
     if (g) history.replaceState(null, "", `#/cleans?ds=${g.ds.id}&v=${curV}`);
   };
+  const editing = () => !$("#item_data_name", main).disabled || $$("#vers_list input[type=text]", main).some((i) => !i.disabled);
   const refresh = async () => {
     await side.load();
-    select((cur && find(cur.ds.id, curV)) || groups()[0] || null, curV);
+    if (!editing()) select((cur && find(cur.ds.id, curV)) || groups()[0] || null, curV);  // 데이터명·메모를 고치는 동안은 입력을 덮지 않는다
     clearTimeout(timer);
     timer = setTimeout(refresh, running().length ? 5000 : 30000);  // TEXTOM 은 30초마다 새로고침
   };
@@ -224,8 +228,9 @@ export async function render(main, params) {
       return;
     }
     if (t?.dataset.memook) {
-      const row = t.closest("tr");
-      await api(`/api/datasets/${cur.ds.id}/versions/${t.dataset.memook}`, { method: "PATCH", json: { memo: $("input[type=text]", row).value } });
+      const row = t.closest("tr"), input = $("input[type=text]", row);
+      await api(`/api/datasets/${cur.ds.id}/versions/${t.dataset.memook}`, { method: "PATCH", json: { memo: input.value } });
+      input.disabled = true; t.hidden = true; $("[data-memo]", row).hidden = false;  // 편집을 끝내야 새로고침이 표를 다시 그린다
       return refresh();
     }
     if (t?.name === "item_chk_ver") {

@@ -60,14 +60,19 @@ export async function render(main, params) {
     if (docDone || docBusy) return;
     docBusy = true;
     const q = $("#dq", main).value.trim();
-    const d = await api(`/api/datasets/${meta.id}/docs?page=${docPage + 1}&size=${DOC_PAGE}&q=${encodeURIComponent(q)}${docTab === "tok" ? `&v=${ver.v}` : ""}`);
-    docPage += 1;
-    docDone = docPage * DOC_PAGE >= d.total;
-    $("#d_count", main).textContent = q ? d.total.toLocaleString() : "-";
-    $("#d_total", main).textContent = (docTab === "tok" ? ver.count : meta.count).toLocaleString();
-    $("#doc_body", main).insertAdjacentHTML("beforeend", d.rows.map((r) => `<tr><td class="no">${r.no}</td>
-      <td>${docTab === "tok" ? esc(r.tokens) || '<span class="faint">-</span>' : `${r.title ? `<b>${esc(r.title)}</b> ` : ""}${esc(r.content)}`}</td></tr>`).join(""));
-    docBusy = false;
+    try {
+      const d = await api(`/api/datasets/${meta.id}/docs?page=${docPage + 1}&size=${DOC_PAGE}&q=${encodeURIComponent(q)}${docTab === "tok" ? `&v=${ver.v}` : ""}`);
+      docPage += 1;
+      docDone = docPage * DOC_PAGE >= d.total;
+      $("#d_count", main).textContent = q ? d.total.toLocaleString() : "-";
+      $("#d_total", main).textContent = (docTab === "tok" ? ver.count : meta.count).toLocaleString();
+      $("#doc_body", main).insertAdjacentHTML("beforeend", d.rows.map((r) => `<tr><td class="no">${r.no}</td>
+        <td>${docTab === "tok" ? esc(r.tokens) || '<span class="faint">-</span>' : `${r.title ? `<b>${esc(r.title)}</b> ` : ""}${esc(r.content)}`}</td></tr>`).join(""));
+    } catch (e) {
+      ui.alert(e.message);
+    } finally {
+      docBusy = false;  // 실패해도 풀어야 검색·탭·스크롤로 다시 시도할 수 있다
+    }
   };
   new IntersectionObserver((es) => es[0].isIntersecting && loadDocs(false), { root: $("#doc_scroll", main) }).observe($("#doc_more", main));
   $$("[data-doc]", main).forEach((b) => (b.onclick = () => {

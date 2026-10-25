@@ -11,10 +11,12 @@ NAVER API HUB 는 | 만 알아듣고 "" · + · - 는 무시하므로(2026-10 �
 """
 
 import html
+import ipaddress
 import logging
 import math
 import os
 import re
+import socket
 import time
 import xml.etree.ElementTree as ET
 from contextlib import suppress
@@ -42,6 +44,7 @@ KEYS = {"naver": ("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET"), "daum": ("KAKAO_RES
         "google:news": (), "google:web": ("SERPER_API_KEY",), "google:facebook": ("SERPER_API_KEY",), "kci": ("KCI_API_KEY",)}
 
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/154 Safari/537.36"}
+REDIRECTS = 5  # 본문 요청이 따라가는 최대 이동 횟수
 
 
 class MissingKey(RuntimeError):
@@ -115,7 +118,8 @@ def _naver(http: httpx.Client, kind: str, keyword: str, limit: int, start, end) 
     cid, secret = _env(*KEYS["naver"])
     headers = {"X-NCP-APIGW-API-KEY-ID": cid, "X-NCP-APIGW-API-KEY": secret}
     page, out = limits.NAVER["page"], []
-    for offset in range(1, min(limit, limits.NAVER["max"]) + 1, page):  # API 한계: start <= 1000, display <= 100
+    # API 한계: start <= 1000, display <= 100. 최신순 앞쪽이 모두 기간보다 새 글일 수 있어 limit 과 무관하게 끝까지 넘긴다
+    for offset in range(1, limits.NAVER["max"] + 1, page):
         # 2026-07 부터 개발자센터(openapi.naver.com) 신규 신청 중단 → 네이버 클라우드 NAVER API HUB 키 사용
         r = http.get(f"https://naverapihub.apigw.ntruss.com/search/v1/{NAVER[kind]}", headers=headers,
                      params={"query": keyword, "display": page, "start": offset, "sort": "date" if start or end else "sim"})
@@ -180,7 +184,7 @@ def _youtube(http: httpx.Client, keyword: str, limit: int, start, end, unit) -> 
         if e:
             params["publishedBefore"] = f"{e.isoformat()}T23:59:59Z"
         got = []
-        while len(got) < limit:
+        for _ in range(math.ceil(limit / limits.YOUTUBE["page"])):  # estimate() 가 알린 검색 횟수 안에서 (쪽이 짧게 와도 더 묻지 않는다)
             r = http.get("https://www.googleapis.com/youtube/v3/search", params=params)
             if _youtube_quota(r):
                 log.warning("YouTube 하루 검색 한도(%d회)를 넘어 수집을 멈춥니다 (%d건까지 받음)",
@@ -193,7 +197,7 @@ def _youtube(http: httpx.Client, keyword: str, limit: int, start, end, unit) -> 
                 sn = it["snippet"]
                 got.append({"source": "youtube", "title": sn["title"], "content": sn.get("description", ""),
                             "url": f"https://www.youtube.com/watch?v={it['id']['videoId']}", "date": sn["publishedAt"][:10]})
-            if not body.get("nextPageToken"):
+            if len(got) >= limit or not body.get("nextPageToken"):
                 break
             params["pageToken"] = body["nextPageToken"]
         out += got[:limit]
@@ -326,11 +330,35 @@ def estimate(n_keywords: int, sources: list[str], start: date | None, end: date 
             "youtube_searches": n_keywords * n * youtube}
 
 
+def _addresses(host: str) -> list[str]:
+    """호스트가 풀리는 주소들 (테스트는 DNS 를 막으므로 이 함수를 바꿔 끼운다)."""
+    return [info[4][0] for info in socket.getaddrinfo(host, None)]
+
+
+def _public(host: str | None) -> bool:
+    """공인 주소로만 풀리는 호스트인가. 검색 결과(나 그 이동)가 이 컴퓨터·내부망을 가리키면 그 응답이 문서 본문으로 저장된다."""
+    try:
+        addrs = _addresses(host or "")
+    except OSError:
+        return False
+    return bool(addrs) and all(ipaddress.ip_address(a).is_global for a in addrs)
+
+
 def fetch_full_text(http: httpx.Client, url: str) -> str:
-    """원문 페이지 본문 추출. 네이버 블로그는 iframe 대신 모바일 페이지를 읽는다."""
+    """원문 페이지 본문 추출. 네이버 블로그는 iframe 대신 모바일 페이지를 읽는다.
+    이동(redirect)은 REDIRECTS 번까지 직접 따라가며 hop 마다 http(s)·공인 주소인지 본다. 아니면 다른 실패처럼 httpx.HTTPError."""
     if "blog.naver.com" in url:
         url = url.replace("://blog.naver.com", "://m.blog.naver.com")
-    r = http.get(url, headers=UA, follow_redirects=True)
+    for _ in range(REDIRECTS + 1):
+        target = httpx.URL(url)
+        if target.scheme not in ("http", "https") or not _public(target.host):
+            raise httpx.HTTPError(f"공개 주소가 아니라 읽지 않습니다: {url}")
+        r = http.get(url, headers=UA, follow_redirects=False)
+        if r.next_request is None:
+            break
+        url = str(r.next_request.url)
+    else:
+        raise httpx.TooManyRedirects(f"이동이 {REDIRECTS}번을 넘었습니다: {url}", request=r.request)
     r.raise_for_status()
     soup = BeautifulSoup(r.text, "html.parser")
     for tag in soup(["script", "style", "nav", "header", "footer", "aside", "form"]):

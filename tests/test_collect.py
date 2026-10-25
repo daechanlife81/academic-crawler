@@ -1,10 +1,25 @@
+import ipaddress
 import json
 from datetime import date
 
 import httpx
+import pytest
 import respx
 
 from academic_crawler.local.collect import collect
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """conftest 가 DNS 를 막는다 → 이름은 공인 주소로 풀린 셈 치고, IP 리터럴은 그대로 (그래서 루프백은 거절된다)."""
+    from academic_crawler.local import collect as C
+
+    def resolve(host):
+        try:
+            return [str(ipaddress.ip_address(host))]
+        except ValueError:
+            return ["93.184.216.34"]
+    monkeypatch.setattr(C, "_addresses", resolve, raising=False)
 
 
 @respx.mock
@@ -275,3 +290,46 @@ def test_readme_and_collect_page_numbers_come_from_limits():
         assert phrase in table, phrase
     js = (root / "src/academic_crawler/web/static/js/collect.js").read_text(encoding="utf-8")
     assert not re.findall(r"\d{1,3},\d{3}", js)  # 화면의 API 수치는 /api/limits 에서 온다
+
+
+def test_full_text_refuses_redirects_to_private_addresses(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "k")
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(SERPER).mock(return_value=httpx.Response(200, json={"organic": [
+            {"title": "a", "link": "https://blog.kr/leak", "snippet": "요약 1"}, {"title": "b", "link": "https://blog.kr/moved", "snippet": "요약 2"}]}))
+        mock.get("https://blog.kr/leak").mock(return_value=httpx.Response(302, headers={"location": "http://127.0.0.1:3001/api/datasets"}))
+        internal = mock.get("http://127.0.0.1:3001/api/datasets").mock(return_value=httpx.Response(200, text="<main>비밀</main>"))
+        mock.get("https://blog.kr/moved").mock(return_value=httpx.Response(302, headers={"location": "/post"}))
+        mock.get("https://blog.kr/post").mock(return_value=httpx.Response(200, text="<main>원문</main>"))
+        docs = collect("k", ["google:web"], full_text=True, delay=0)
+    # 이 컴퓨터(루프백)로 가는 이동은 요청조차 하지 않고 요약을 남긴다. 공개 주소로 가는 이동은 따라간다
+    assert internal.call_count == 0 and [d["content"] for d in docs] == ["요약 1", "원문"]
+
+
+@respx.mock
+def test_naver_pages_past_limit_when_early_pages_are_out_of_range(monkeypatch):
+    monkeypatch.setenv("NAVER_CLIENT_ID", "id")
+    monkeypatch.setenv("NAVER_CLIENT_SECRET", "secret")
+    # 최신순 1쪽(100건)은 모두 기간보다 새 글이고 2쪽부터 기간 안 → limit=100 이어도 2쪽을 받아야 한다
+    page = lambda req: httpx.Response(200, json={"items": [  # noqa: E731
+        {"title": "t", "description": "d", "link": f"https://b/{req.url.params['start']}/{i}",
+         "postdate": "20260301" if req.url.params["start"] == "1" else "20260115"} for i in range(100)]})
+    route = respx.get("https://naverapihub.apigw.ntruss.com/search/v1/blog").mock(side_effect=page)
+    docs = collect("k", ["naver:blog"], limit=100, start=date(2026, 1, 1), end=date(2026, 1, 31))
+    assert [int(c.request.url.params["start"]) for c in route.calls] == [1, 101] and len(docs) == 100
+
+
+@respx.mock
+def test_youtube_requests_no_more_searches_than_estimated(monkeypatch):
+    from academic_crawler.local.collect import estimate
+    monkeypatch.setenv("YOUTUBE_API_KEY", "k")
+
+    def page(req):  # 50건을 청했는데 25건 + nextPageToken 이 온다
+        token = req.url.params.get("pageToken")
+        items = [{"id": {"videoId": f"{token}{i}"}, "snippet": {"title": "t", "publishedAt": "2026-01-01T00:00:00Z"}} for i in range(25)]
+        return httpx.Response(200, json={"items": items, **({} if token else {"nextPageToken": "p2"})})
+    route = respx.get("https://www.googleapis.com/youtube/v3/search").mock(side_effect=page)
+    day = (date(2026, 1, 1), date(2026, 1, 1))
+    docs = collect("k", ["youtube"], start=day[0], end=day[1], unit="D")
+    # 수집 전에 알린 검색 횟수(하루 1회)를 넘지 않는다. 60일치면 하루 한도 100회를 약속하고 200회를 쓰게 된다
+    assert route.call_count == estimate(1, ["youtube"], *day, "D")["youtube_searches"] == 1 and len(docs) == 25

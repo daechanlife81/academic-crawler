@@ -48,9 +48,13 @@ export async function render(main, params) {
   const drawPos = async () => {
     const body = $("#pos_body", main);
     if (!cur) { body.innerHTML = `<tr><td colspan="9">정제목록이 존재하지 않습니다.</td></tr>`; return; }
-    const sel = `<select id="ver_sel" aria-label="정제버전">${cur.versions.map((x) => `<option value="${x.v}" ${x.v === curV ? "selected" : ""}>${no(cur, x.v)}</option>`).join("")}</select>`;
+    const g = cur, v = curV;  // 기다리는 사이 다른 데이터·버전으로 옮기면 늦은 응답은 버린다
+    const sel = `<select id="ver_sel" aria-label="정제버전">${g.versions.map((x) => `<option value="${x.v}" ${x.v === v ? "selected" : ""}>${no(g, x.v)}</option>`).join("")}</select>`;
     body.innerHTML = `<tr><td>${sel}</td><td colspan="8"><span class="faint">불러오는 중…</span></td></tr>`;
-    pos = await api(`/api/datasets/${cur.ds.id}/versions/${curV}/pos`).catch(() => ({ analyzer: "-", pos_counts: null }));
+    pos = null;
+    const r = await api(`/api/datasets/${g.ds.id}/versions/${v}/pos`).catch(() => ({ analyzer: "-", pos_counts: null }));
+    if (cur !== g || curV !== v) return;
+    pos = r;
     const c = pos.pos_counts;
     body.innerHTML = `<tr><td>${sel}</td><td>${esc(ANALYZER[pos.analyzer] || pos.analyzer)}</td>
       ${POS.map(([k]) => `<td>${c ? `${c[k]}개` : "-"}</td>`).join("")}<td>${c ? `${Object.values(c).reduce((a, b) => a + b, 0)}개` : "-"}</td></tr>`;
