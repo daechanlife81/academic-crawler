@@ -4,6 +4,7 @@ import json
 import re
 import uuid
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from ..fileio import write_text_atomic
 from ..local import semantic, transcripts
 from ..local.metadata import with_provenance
-from .research_store import digest, now
+from .research_store import digest
 
 router = APIRouter(prefix="/api/discovery")
 
@@ -93,7 +94,8 @@ def search(req: SearchRequest):
     result = semantic.search(snapshot["documents"], req.query, mode=req.mode, limit=req.limit)
     result["parameters"]["limit"] = req.limit
     search_id = uuid.uuid4().hex[:12]
-    saved = {"id": search_id, "created": now(), **snapshot, "corpus_hash": digest(snapshot),
+    saved = {"id": search_id, "created": datetime.now(UTC).isoformat(timespec="microseconds"),
+             **snapshot, "corpus_hash": digest(snapshot),
              "input_hash": digest({**snapshot, "query": result["query"], "mode": req.mode,
                                    "parameters": result["parameters"]}), **result}
     write_text_atomic(web().OUT / "searches" / f"{search_id}.json",
@@ -104,6 +106,7 @@ def search(req: SearchRequest):
 @router.get("/searches")
 def searches():
     summaries = []
+    # shortcut: 이력 전체를 해독한다. 보관량 때문에 느려지면 별도 요약 저장을 검토한다.
     for path in (web().OUT / "searches").glob("*.json"):
         if re.fullmatch(r"[0-9a-f]{12}", path.stem) and not path.is_symlink():
             saved = _read(path.stem)

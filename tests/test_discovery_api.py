@@ -3,7 +3,8 @@ import math
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -101,13 +102,19 @@ def test_search_uses_all_rows_and_does_not_sample_at_the_web_row_limit(client):
     assert len(export(client, result["id"]).json()["documents"]) == 501
 
 
-def test_history_is_newest_fifty_and_never_returns_the_full_corpus(client):
-    saved = export(client, search(client, dataset()).json()["id"]).json()
-    for n in range(55):
-        copy = {**saved, "id": f"{n + 100:012x}", "created": f"2026-10-25T00:00:{n:02d}+00:00"}
-        (web.OUT / "searches" / f"{copy['id']}.json").write_text(json.dumps(copy), encoding="utf-8")
+def test_history_is_newest_fifty_within_one_second_despite_reversed_ids(client, monkeypatch):
+    ds = dataset()
+    moments = iter(datetime(2026, 10, 25, tzinfo=UTC).replace(microsecond=n) for n in range(55))
+    ids = iter(f"{55 - n:012x}" + "0" * 20 for n in range(55))
+    monkeypatch.setattr(discovery, "datetime", SimpleNamespace(now=lambda tz: next(moments)))
+    monkeypatch.setattr(discovery, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=next(ids))))
+    saved = [search(client, ds).json() for _ in range(55)]
+    assert len({row["created"] for row in saved}) == 55
+    assert len({datetime.fromisoformat(row["created"]).replace(microsecond=0) for row in saved}) == 1
+    assert [row["id"] for row in saved] == sorted((row["id"] for row in saved), reverse=True)
     history = client.get("/api/discovery/searches").json()
-    assert len(history) == 50 and history == sorted(history, key=lambda row: (row["created"], row["id"]), reverse=True)
+    assert len(history) == 50
+    assert [row["id"] for row in history] == [row["id"] for row in reversed(saved)][:50]
     assert all(set(row) == {"id", "created", "query", "method", "selections", "result_count"} for row in history)
 
 
