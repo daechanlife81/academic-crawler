@@ -78,7 +78,7 @@ def check(*, run_live=False, transport_factory=None):
     report = {"status": "not_run", "complete": False, "query": QUERY, "request_budget": 2,
               "requests": 0, "receipts": [], "sources": [],
               "credentialed_providers": {"status": "not_run", "reason": "credentials/accounts/paid calls outside this check"},
-              "complete_kind": "Both bounded sample pipelines produced evidence; does not mean exhaustive provider coverage",
+              "complete_kind": "Both bounded sample pipelines produced evidence without provider/data errors; does not mean exhaustive provider coverage",
               "scope": "Bounded anonymous metadata samples; no paging/retries/fulltext/model inference",
               "openalex_documentation": "https://help.openalex.org/api/authentication/"}
     if not run_live:
@@ -113,6 +113,8 @@ def check(*, run_live=False, transport_factory=None):
                                      else "no_evidence")
                 else:
                     row["status"] = "empty"
+                if row["reason"] not in ("bounded_sample", "complete", "limit"):
+                    row["status"] = "incomplete"
             except Exception:  # noqa: BLE001 -- omit raw exceptions, provider payloads and source text.
                 row["reason"] = "request_or_local_pipeline_failed"
     report["requests"] = len(report["receipts"])

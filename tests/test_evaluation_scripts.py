@@ -243,6 +243,55 @@ def test_two_free_requests_use_production_collection_store_search_evidence():
         assert row["pipeline"]["external_answer_requests"] == 0
 
 
+@pytest.mark.parametrize(("case", "reason", "count", "source_complete", "exit_code"), [
+    ("partial_invalid", "invalid_records", 1, False, 1),
+    ("incomplete_page", "incomplete_page", 1, False, 1),
+    ("malformed_response", "malformed_response", 0, False, 1),
+    ("http_error", "http_403", 0, False, 1),
+    ("bounded_limit", "limit", 3, False, 0),
+    ("complete", "complete", 1, True, 0),
+])
+def test_public_cli_propagates_provider_failures_but_allows_valid_bounded_samples(
+        case, reason, count, source_complete, exit_code, monkeypatch, capsys):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.host == "news.google.com":
+            return _fake_public(request)
+        if case == "http_error":
+            return httpx.Response(403, text="private provider error body")
+        valid = {"id": "https://openalex.org/W123", "title": "Climate change study"}
+        bodies = {
+            "partial_invalid": {"meta": {"count": 2}, "results": [valid, {}]},
+            "incomplete_page": {"meta": {"count": 10}, "results": [valid]},
+            "malformed_response": {"meta": {"count": "invalid"}, "results": [valid]},
+            "bounded_limit": {"meta": {"count": 10}, "results": [
+                {**valid, "id": f"https://openalex.org/W{123 + index}"} for index in range(3)]},
+            "complete": {"meta": {"count": 1}, "results": [valid]},
+        }
+        return httpx.Response(200, json=bodies[case])
+
+    original_check = public.check
+    monkeypatch.setattr(public, "check", lambda **kwargs: original_check(
+        **kwargs, transport_factory=lambda: httpx.MockTransport(handler)))
+    assert public.main(["--run-live"]) == exit_code
+    report = json.loads(capsys.readouterr().out)
+    assert len(requests) == report["requests"] == 2
+    assert report["complete"] is (exit_code == 0)
+    assert report["status"] == ("ok" if exit_code == 0 else "incomplete")
+    assert report["sources"][0]["status"] == "ok"
+    row = report["sources"][1]
+    assert (row["reason"], row["count"], row["complete"]) == (reason, count, source_complete)
+    assert row["status"] == ("ok" if exit_code == 0 else "incomplete")
+    assert row["production_status"][0]["reason"] == reason
+    if count:
+        assert row["pipeline"]["dataset_documents"] == count
+        assert row["pipeline"]["evidence"] == count
+        assert row["pipeline"]["provenance_retained"]
+    assert "private provider error body" not in json.dumps(report)
+
+
 @pytest.mark.parametrize("response", [httpx.Response(403, text="secret payload"), httpx.Response(200, content=b"x" * (public.MAX_RESPONSE_BYTES + 1))])
 def test_public_errors_no_retries_no_false_pass_or_raw_payload(response):
     report = public.check(run_live=True, transport_factory=lambda: httpx.MockTransport(lambda request: response))
