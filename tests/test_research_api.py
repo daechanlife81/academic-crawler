@@ -165,3 +165,26 @@ def test_topic_run_retains_exact_doc_assignments_after_edit(api):
     web.store().update_version(ds, 1, [{"no": 1, "content": "다른 내용", "tokens": ["교체"]}])
     after = api.get(base + "/evidence", params={"topic": topic}).json()
     assert after["stale"] and after["rows"] == before["rows"]
+
+
+def test_suggestion_backend_failure_is_explained_without_raw_diagnostics(api, monkeypatch):
+    from academic_crawler.local import research_analysis as analysis
+    from academic_crawler.local.llm_backend import BackendError
+
+    ds = dataset()
+
+    def fail(*args, **kwargs):
+        raise BackendError("generation_failed", attempts=1, errors=[
+            {"backend": "copilot", "code": "authentication", "stderr": "private diagnostic"},
+            {"backend": "codex", "code": "tools_not_disabled"}])
+
+    monkeypatch.setattr(analysis, "suggest", fail)
+    run = api.post(f"/api/datasets/{ds}/research/prepare", json={"kind": "suggest", "version": 1}).json()
+    base = f"/api/datasets/{ds}/research/{run['id']}"
+    job = api.post(base + "/run", json={"approved": True, "input_hash": run["input_hash"],
+                                        "request_budget": 2, "max_usd": 0}).json()
+    assert wait(api, job["job_id"])["state"] == "done"
+    result = api.get(base).json()
+    assert result["status"] == "partial" and "도구를 완전히 차단" in result["result"]["error"]
+    assert result["result"]["errors"][0] == {"backend": "copilot", "code": "authentication"}
+    assert "private diagnostic" not in str(result)

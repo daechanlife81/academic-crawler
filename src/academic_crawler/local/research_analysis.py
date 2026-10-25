@@ -4,14 +4,13 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 from pathlib import Path
 
 from ..fileio import locked, write_text_atomic
 from . import llm_backend
 from .refine import _kiwi
-from .senti import PRICE
+from .senti import PRICE, jev_ready
 
 log = logging.getLogger(__name__)
 VERSION = "research-aspect-v1"
@@ -96,7 +95,7 @@ def prepare(docs, taxonomy, *, mask_terms=(), kind="aspect"):
             for field in FIELDS:
                 text = doc.get(field) or ""
                 if not isinstance(text, str):
-                    raise ValueError("분석 필드는 문자열이어야 합니다.")
+                    raise ValueError("분석 필드는 문자열이어야 합니다.")  # noqa: TRY004 - API maps ValueError to HTTP 400.
                 if not text.strip():
                     continue
                 end = min(len(text), remaining)
@@ -244,7 +243,7 @@ def _prediction(label, probabilities, model, backend, *, fallback=False):
 
 def _jev(prepared, sentence):
     from typesafe_sdk import Choice, RetryPolicy, TypeSafeClient
-    if not os.environ.get("TYPESAFE_API_KEY"):
+    if not jev_ready():
         raise llm_backend.BackendError("jev_unavailable")
     questions = {k: Choice(**q) for k, q in _questions(prepared).items()}
     # SDK retries are disabled so every paid attempt stays inside the approved request budget.
@@ -307,6 +306,8 @@ def execute(prepared, *, cache_dir, request_budget, max_usd, progress=None):
             response = None
             try:
                 attempt("jev")
+                if not jev_ready():
+                    raise llm_backend.BackendError("jev_unavailable")
                 response = _jev(prepared, sentence)
                 used = getattr(getattr(response, "usage", None), "input_tokens", None)
                 if type(used) is not int or used < 0:
@@ -319,7 +320,7 @@ def execute(prepared, *, cache_dir, request_budget, max_usd, progress=None):
                         for i in range(len(prepared["taxonomy"]))]
                 if usage["usd"] > max_usd + 1e-12:
                     errors.append({"sentence_id": sid, "code": "actual_cost_exceeded"})
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - SDK/transport/response failures share the approved fallback boundary.
                 code = error.code if isinstance(error, llm_backend.BackendError) else "jev_failed"
                 log.warning("Research backend jev: %s", code)
                 errors.append({"sentence_id": sid, "code": code})

@@ -165,7 +165,18 @@ def aspect_summary(run):
 
 def evidence(run, *, word="", topic=None, aspect="", source="", page=1, size=50):
     excluded = set(run["snapshot"].get("params", {}).get("exclude_nos", []))
-    docs = [d for d in run["snapshot"]["documents"] if d["no"] not in excluded]
+    assignments = {r["no"]: r["topic"] for r in run.get("result", {}).get("topic_assignments", [])}
+    docs = []
+    for d in run["snapshot"]["documents"]:
+        if d["no"] in excluded or ("tokens" in d and not d["tokens"]):
+            continue
+        if word and word not in d.get("tokens", []) and ("tokens" in d or word not in f"{d.get('title', '')} {d.get('content', '')}"):
+            continue
+        if topic is not None and assignments.get(d["no"]) != topic:
+            continue
+        if source and d.get("source") != source:
+            continue
+        docs.append(d)
     by_no = {d["no"]: d for d in docs}
     rows = []
     if aspect:
@@ -174,19 +185,12 @@ def evidence(run, *, word="", topic=None, aspect="", source="", page=1, size=50)
             if p["aspect"] != aspect or p["label"] == "notmentioned":
                 continue
             s = sentences[p["sentence_id"]]
+            if s["doc_no"] not in by_no:
+                continue
             rows.append({"document": by_no[s["doc_no"]], "sentence": s, "prediction": p})
     else:
-        assignments = {r["no"]: r["topic"] for r in run.get("result", {}).get("topic_assignments", [])}
         for d in docs:
-            if "tokens" in d and not d["tokens"]:
-                continue
-            if word and word not in d.get("tokens", []) and ("tokens" in d or word not in f"{d.get('title', '')} {d.get('content', '')}"):
-                continue
-            if topic is not None and assignments.get(d["no"]) != topic:
-                continue
             rows.append({"document": d, "topic": assignments.get(d["no"])})
-    if source:
-        rows = [r for r in rows if r["document"].get("source") == source]
     return {"total": len(rows), "rows": rows[(page - 1) * size:page * size], "run_id": run["id"], "stale": run["stale"]}
 
 

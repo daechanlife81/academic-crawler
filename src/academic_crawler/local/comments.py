@@ -1,7 +1,7 @@
 """저장된 YouTube 동영상의 댓글을 공식 API로 수집한다. URL 본문은 요청하지 않는다."""
 
 import re
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
@@ -46,7 +46,7 @@ def _day(value) -> date | None:
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
-        return (value.astimezone(timezone.utc) if value.tzinfo else value).date()
+        return (value.astimezone(UTC) if value.tzinfo else value).date()
     if isinstance(value, date):
         return value
     return date.fromisoformat(value)
@@ -88,10 +88,10 @@ class _Stop(Exception):
 
 
 def _published(value: str) -> date:
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         raise ValueError("publishedAt 에 시간대가 없습니다.")
-    return parsed.astimezone(timezone.utc).date()
+    return parsed.astimezone(UTC).date()
 
 
 def _permalink(video_id: str, comment_id: str) -> str:
@@ -151,7 +151,7 @@ def collect(docs: list[dict], video_ids=None, max_videos=10, per_video=100, incl
                     progress(f"YouTube {video['id']}: {status['state']} ({status['reason']})")
                 continue
 
-            def append(item, parent_id, parent_url):
+            def append(item, parent_id, parent_url, *, video=video, status=status):
                 if not isinstance(item, dict):
                     raise _Stop("invalid_response")
                 snippet, identity = item.get("snippet", {}), item.get("id", "")

@@ -893,7 +893,7 @@ def _topic_job(progress, ds_id: str, v: int, req: TopicReq):
         if req.mode == "lda":
             saved["topic_assignments"] = [{"no": d["no"], "topic": int(t)} for d, t in zip(docs, result["topic_docs"]["토픽 구분"])]
         rs.finish(ds_id, run["id"], saved)
-    except Exception:
+    except Exception:  # noqa: BLE001 -- Save a failed research snapshot before propagating the job error.
         rs.finish(ds_id, run["id"], {"error": "토픽 분석을 완료하지 못했습니다."}, status="partial")
         raise
     return {**result, "research_run": run["id"]}

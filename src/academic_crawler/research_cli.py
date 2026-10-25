@@ -43,7 +43,8 @@ def run(ds: str, run_id: str, approve_hash: str | None = typer.Option(None, help
     for s in saved["prepared"].get("sentences", []):
         typer.echo(f"[{s['id']}] {s['masked_text']}")
     est = saved["prepared"]["estimate"]
-    _json({"taxonomy": saved["prepared"].get("taxonomy", []), "estimate": est, "input_hash": saved["input_hash"]})
+    _json({"taxonomy": saved["prepared"].get("external_taxonomy", saved["prepared"].get("taxonomy", [])),
+           "estimate": est, "input_hash": saved["input_hash"]})
     if approve_hash and approve_hash != saved["input_hash"]:
         raise typer.BadParameter("검토한 input_hash가 현재 준비 내용과 다릅니다.")
     if not approve_hash and not typer.confirm("위 문장·속성 기준의 외부 전송과 예상 사용량을 승인합니까?"):

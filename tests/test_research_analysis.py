@@ -9,9 +9,16 @@ import pytest
 
 from academic_crawler.local import llm_backend as backend
 from academic_crawler.local import research_analysis as analysis
+from academic_crawler.local import senti
 
 TAXONOMY = [{"name": "가격", "description": "상품의 가격과 비용 부담"},
             {"name": "배송", "description": "배송 속도와 포장 상태"}]
+
+
+@pytest.fixture(autouse=True)
+def mock_jev_readiness(monkeypatch):
+    # Never read local credential files; tests of the loader replace it explicitly below.
+    monkeypatch.setattr(analysis, "jev_ready", lambda: True)
 
 
 class Splitter:
@@ -197,7 +204,7 @@ def test_probabilities_reject_invalid_values(bad):
         analysis._probabilities("neutral", probs)
 
 
-def test_sdk_one_request_batches_choices_no_retries(splitter, monkeypatch):
+def test_sdk_one_request_batches_choices_no_retries(splitter, monkeypatch, tmp_path):
     import typesafe_sdk
     p = prepared(splitter)
     calls = []
@@ -216,10 +223,20 @@ def test_sdk_one_request_batches_choices_no_retries(splitter, monkeypatch):
             calls.append(kwargs)
             return reply()
 
-    monkeypatch.setenv("TYPESAFE_API_KEY", "dummy-test-only")
+    readiness_calls = []
+
+    def load_test_key():
+        readiness_calls.append("load")
+        monkeypatch.setenv("TYPESAFE_API_KEY", "dummy-test-only")
+
+    monkeypatch.setattr(senti, "_load_key", load_test_key)
+    monkeypatch.setattr(analysis, "jev_ready", senti.jev_ready)
     monkeypatch.setattr(typesafe_sdk, "TypeSafeClient", Client)
-    result = analysis._jev(p, p["sentences"][0])
-    assert result.model == "jev-test-pinned" and len(calls) == 1
+    monkeypatch.setattr(backend, "generate_json", lambda *a, **k: pytest.fail("Jev must remain primary"))
+    result = analysis.execute(p, cache_dir=tmp_path, request_budget=1, max_usd=1)
+    assert result["complete"] and result["backends"] == ["jev"] and len(calls) == 1
+    assert result["predictions"][0]["model"] == "jev-test-pinned"
+    assert len(readiness_calls) == 2  # execute availability check and the direct SDK boundary.
     assert len(calls[0]["questions"]) == 2
     assert all(q.type == "choice" and set(q.criteria) == set(analysis.LABELS)
                for q in calls[0]["questions"].values())
@@ -245,6 +262,16 @@ def test_jev_failure_fallback_budget_and_mask_only(splitter, monkeypatch, tmp_pa
     assert result["complete"] and calls and result["usage"]["requests"] == 2
     assert result["usage"]["usd"] == 0
     assert all(r["needs_review"] for r in result["predictions"])
+
+
+def test_unavailable_jev_loader_routes_to_fallback_without_sdk(splitter, monkeypatch, tmp_path):
+    p = prepared(splitter)
+    monkeypatch.setattr(analysis, "jev_ready", lambda: False)
+    monkeypatch.setattr(analysis, "_jev", lambda *a: pytest.fail("unavailable SDK must not run"))
+    monkeypatch.setattr(analysis, "_fallback", lambda *a: (_ for _ in ()).throw(backend.BackendError("generation_failed")))
+    result = analysis.execute(p, cache_dir=tmp_path, request_budget=2, max_usd=1)
+    assert not result["complete"] and result["usage"]["usd"] == 0
+    assert result["errors"][0]["code"] == "jev_unavailable"
 
 
 def test_generation_failure_preserves_partial_and_safe_errors(splitter, monkeypatch, tmp_path):
@@ -306,7 +333,7 @@ def test_cli_fallback_schema_and_offline_no_tools_check(monkeypatch, first, capl
             return first
         if "debug" in argv:
             assert kwargs["input"] == ""
-            return subprocess.CompletedProcess(argv, 0, '[]', "")
+            return subprocess.CompletedProcess(argv, 0, '[{"type":"additional_tools","tools":[]}]', "")
         assert "--ignore-user-config" in argv and "--ignore-rules" in argv
         assert argv[argv.index("--sandbox") + 1] == "read-only"
         assert "shell_tool" in argv and 'mcp_servers={}' in argv and 'web_search="disabled"' in argv
@@ -336,6 +363,37 @@ def test_codex_with_any_tools_is_never_invoked(monkeypatch):
     assert error.value.attempts == 1
     assert error.value.errors[-1]["code"] == "tools_not_disabled"
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("inventory", [
+    '[]',
+    '[{"type":"message"}]',
+    '[{"type":"unknown_tools","tools":[]}]',
+    '[{"type":"additional_tools"}]',
+    '[{"type":"additional_tools","tools":null}]',
+    '[{"type":"additional_tools","tools":{}}]',
+    '[{"type":"additional_tools","tools":""}]',
+    '[{"type":"additional_tools","tools":false}]',
+    '{"type":"additional_tools","tools":[]}',
+    '[null]',
+    '[{}]',
+    '[{"type":"additional_tools","tools":[]},{"type":"unknown_tools","tools":[{}]}]',
+    '[{"type":"additional_tools","tools":[]},{"type":"additional_tools","tools":[{}]}]',
+    '{',
+])
+def test_codex_missing_unknown_or_malformed_inventory_is_rejected(monkeypatch, tmp_path, inventory):
+    def run(argv, **kwargs):
+        assert "debug" in argv and kwargs["input"] == ""
+        return subprocess.CompletedProcess(argv, 0, inventory, "")
+
+    monkeypatch.setattr(backend.subprocess, "run", run)
+    assert not backend._codex_tool_free("/bin/codex", tmp_path, {})
+
+
+def test_codex_requires_explicit_empty_known_inventory(monkeypatch, tmp_path):
+    inventory = '[{"type":"message"},{"type":"additional_tools","tools":[]}]'
+    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, inventory, ""))
+    assert backend._codex_tool_free("/bin/codex", tmp_path, {})
 
 
 def test_cli_zero_budget_and_timeout_are_safe(monkeypatch):

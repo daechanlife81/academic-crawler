@@ -96,3 +96,41 @@ def test_document_summary_mixed_not_sentence_weighted(tmp_path):
         {"sentence_id": "s2", "aspect": "맛", "label": "neutral"}]})
     summary = aspect_summary(rs.get(ds, run["id"]))[0]
     assert summary["documents"] == 2 and summary["mixed"] == 1 and summary["neutral"] == 1
+
+
+@pytest.mark.parametrize("filters", [
+    {"word": "없는단어", "source": "upload:review"},
+    {"word": "맛", "topic": 99, "source": "upload:review"},
+    {"word": "맛", "topic": 0, "source": "없는출처"},
+    {"word": "없는단어", "topic": 99, "source": "없는출처"},
+])
+def test_aspect_evidence_composes_all_filters(tmp_path, filters):
+    _, rs, ds, run = example(tmp_path)
+    rs.finish(ds, run["id"], {"predictions": [
+        {"sentence_id": "s1", "aspect": "맛", "label": "positive"},
+        {"sentence_id": "s2", "aspect": "맛", "label": "negative"}],
+        "topic_assignments": [{"no": 1, "topic": 0}, {"no": 2, "topic": 1}]})
+    result = evidence(rs.get(ds, run["id"]), aspect="맛", **filters)
+    assert result["total"] == 0 and result["rows"] == []
+
+
+def test_aspect_filters_use_tokens_and_apply_before_pagination(tmp_path):
+    _, rs, ds, run = example(tmp_path)
+    rs.finish(ds, run["id"], {"predictions": [
+        {"sentence_id": "s1", "aspect": "맛", "label": "positive"},
+        {"sentence_id": "s2", "aspect": "맛", "label": "negative"}],
+        "topic_assignments": [{"no": 1, "topic": 0}, {"no": 2, "topic": 1}]})
+    saved = rs.get(ds, run["id"])
+    result = evidence(saved, aspect="맛", word="맛", topic=1, source="upload:review", size=1)
+    assert result["total"] == 1 and result["rows"][0]["document"]["no"] == 2
+    assert evidence(saved, aspect="맛", word="맛", topic=1, source="upload:review", page=2, size=1)["rows"] == []
+    # The source contains 가격, but this refined snapshot only retained the token 맛.
+    assert evidence(saved, aspect="맛", word="가격")["total"] == 0
+
+
+def test_aspect_topic_filter_without_assignments_returns_empty(tmp_path):
+    _, rs, ds, run = example(tmp_path)
+    rs.finish(ds, run["id"], {"predictions": [
+        {"sentence_id": "s1", "aspect": "맛", "label": "positive"}]})
+    result = evidence(rs.get(ds, run["id"]), aspect="맛", word="맛", topic=0, source="upload:review")
+    assert result["total"] == 0 and result["rows"] == []

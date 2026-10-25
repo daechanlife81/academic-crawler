@@ -145,7 +145,17 @@ def _research_job(progress, ds, run_id, req):
         # Do not persist third-party exception strings (they can contain source text or credentials).
         import logging
         logging.getLogger(__name__).warning("Research execution failed: %s", type(e).__name__)
-        rs.finish(ds, run_id, {"error": "분석을 완료하지 못했습니다. 상태와 설정을 확인하고 새 실행으로 재시도하세요.",
+        from ..local.llm_backend import BackendError
+        errors = []
+        if isinstance(e, BackendError):
+            allowed = {"unavailable", "tools_not_disabled", "authentication", "quota", "timeout", "exit_status", "invalid_output"}
+            errors = [{"backend": row["backend"], "code": row["code"]} for row in e.errors
+                      if isinstance(row, dict) and row.get("backend") in ("copilot", "codex")
+                      and isinstance(row.get("code"), str) and row["code"] in allowed]
+        message = "분석을 완료하지 못했습니다. 상태와 설정을 확인하고 새 실행으로 재시도하세요."
+        if any(row["code"] == "tools_not_disabled" for row in errors):
+            message += " Codex가 도구를 완전히 차단할 수 없어 해당 폴백은 실행하지 않았습니다."
+        rs.finish(ds, run_id, {"error": message, "errors": errors,
                                "error_type": type(e).__name__, "complete": False, "predictions": []}, status="partial")
     return {"research_run": run_id, "dataset": ds, "status": rs.get(ds, run_id)["status"]}
 

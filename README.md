@@ -411,3 +411,5 @@ uv run acrawl research export DATASET_ID RUN_ID research.zip
 MCP에는 `acrawl_comment_estimate`, `acrawl_collect_comments`, `acrawl_research`, `acrawl_evidence`, `acrawl_research_export`를 추가했다. 기존 도구와 기본 인자는 유지한다. 유료 속성분석 실행은 MCP에 노출하지 않는다. HTTP MCP에서는 연구 패키지를 URL로 받으며 서버가 실행 중이어야 한다.
 
 OpenAlex·인용 관계, 자동 모니터링, 의미 검색·음성/영상 분석은 후속 단계이며 이번 기능에는 포함되지 않는다.
+
+생성 백엔드는 Copilot → Codex 순서다. 외부 전송용 subprocess에는 저장소·도구 사용 권한을 주지 않으며, 인증 파일을 복사하지 않는다. Copilot은 환경변수 또는 OS 인증 저장소의 인증을 이용한다. Codex CLI가 빈 도구 목록을 증명하지 못하면 폴백을 실행하지 않고 `tools_not_disabled`로 표시한다. 이 경우 속성 기준은 직접 입력할 수 있다.

@@ -93,13 +93,17 @@ def _codex_tool_free(executable, root, env):
     # Fail closed on newer CLI tool additions; read-only alone still permits reads and browsing.
     check = subprocess.run([executable, "debug", "prompt-input", *_codex_options()],
                            cwd=root, env=env, input="", capture_output=True, text=True, timeout=30,
-                           shell=False)
+                           shell=False, check=False)
     if check.returncode:
         return False
     try:
         rows = json.loads(check.stdout)
-        return isinstance(rows, list) and not any(r.get("tools") for r in rows
-                                                 if isinstance(r, dict) and r.get("type") == "additional_tools")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("type"), str) for r in rows):
+            return False
+        inventory = [r for r in rows if r["type"] == "additional_tools"]
+        if any("tools" in r for r in rows if r["type"] != "additional_tools"):
+            return False
+        return bool(inventory) and all(isinstance(r.get("tools"), list) and not r["tools"] for r in inventory)
     except (ValueError, TypeError):
         return False
 
@@ -156,7 +160,7 @@ def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, vali
             code = None
             try:
                 completed = subprocess.run(argv, cwd=root, env=env, input=instruction, capture_output=True,
-                                           text=True, timeout=120, shell=False)
+                                           text=True, timeout=120, shell=False, check=False)
                 code = _failure(completed)
                 if not code:
                     raw = output_path.read_text(encoding="utf-8") if backend == "codex" else completed.stdout
