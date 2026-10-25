@@ -104,13 +104,20 @@ def parse(work: dict) -> dict:
 
 
 def collect(keywords: list[str], start_year: int, end_year: int, limit: int = 1000, *,
-            use_api_key: bool = False, progress=None) -> dict:
+            use_api_key: bool = False, progress=None, start: date | None = None, end: date | None = None) -> dict:
     if not isinstance(keywords, list) or not all(isinstance(k, str) and k.strip() for k in keywords):
         raise ValueError("비어 있지 않은 검색어 목록이 필요합니다.")
     keywords = list(dict.fromkeys(k.strip() for k in keywords))
     usage = estimate(len(keywords), limit, use_api_key=use_api_key)
     if type(start_year) is not int or type(end_year) is not int or not 1900 <= start_year <= end_year <= 2100:
         raise ValueError("연도는 1900~2100 범위에서 시작 연도부터 순서대로 입력하세요.")
+    if (start is None) != (end is None) or (start is not None and (
+            type(start) is not date or type(end) is not date or start > end
+            or start.year < start_year or end.year > end_year)):
+        raise ValueError("시작일과 종료일은 지정한 연도 안에서 순서대로 함께 입력하세요.")
+    filters = f"publication_year:{start_year}-{end_year}"
+    if start is not None:
+        filters += f",from_publication_date:{start.isoformat()},to_publication_date:{end.isoformat()}"
     headers = {}
     if use_api_key:
         key = os.environ.get("OPENALEX_API_KEY", "").strip()
@@ -132,7 +139,7 @@ def collect(keywords: list[str], start_year: int, end_year: int, limit: int = 10
                     progress(f"OpenAlex {keyword}: {page}쪽")
                 try:
                     response = http.get(URL, headers=headers, params={"search": keyword,
-                                        "filter": f"publication_year:{start_year}-{end_year}",
+                                        "filter": filters,
                                         "per_page": usage["page_size"], "page": page})
                 except httpx.TimeoutException:
                     status["reason"], stopped = "timeout", True
