@@ -1,4 +1,6 @@
 import builtins
+import hashlib
+import io
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +16,8 @@ from academic_crawler.local import models
 @pytest.fixture
 def cache(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "_cache_root", lambda: tmp_path)
+    monkeypatch.setattr(models, "_ocr_root", lambda: tmp_path / "ocr")
+    monkeypatch.setattr(models, "_tesseract_version", lambda: None)
     return tmp_path
 
 
@@ -33,8 +37,8 @@ def artifacts(cache, key="e5", *, links=False):
 
 
 def test_registry_has_only_pinned_data_artifacts_and_required_runtimes():
-    assert set(models.MODEL_SPECS) == {"e5", "whisper"}
-    e5, whisper = models.MODEL_SPECS.values()
+    assert set(models.MODEL_SPECS) == {"e5", "whisper", "ocr"}
+    e5, whisper = (models.MODEL_SPECS[key] for key in ("e5", "whisper"))
     assert (e5["repo"], e5["revision"]) == (
         "intfloat/multilingual-e5-small", "614241f622f53c4eeff9890bdc4f31cfecc418b3")
     assert e5["files"] == ("config.json", "model.safetensors", "sentencepiece.bpe.model",
@@ -62,7 +66,7 @@ def test_status_is_json_safe_offline_and_never_imports_optional_runtimes(cache, 
     monkeypatch.setattr(builtins, "__import__", guarded)
     monkeypatch.setattr(models.metadata, "version", absent)
     records = models.status()
-    assert [record["key"] for record in records] == ["e5", "whisper"]
+    assert [record["key"] for record in records] == ["e5", "whisper", "ocr"]
     assert set(records[0]) == {"key", "title", "repo", "revision", "download_bytes", "model_ready",
                                "runtime_ready", "ready", "runtime_versions", "install_hint", "notice"}
     assert all(not record["ready"] and not record["runtime_ready"] for record in records)
@@ -215,3 +219,97 @@ def test_hf_cache_environment_precedence(tmp_path, monkeypatch):
     assert models._cache_root() == tmp_path / "legacy"
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     assert models._cache_root() == tmp_path / "hub"
+
+
+def test_ocr_registry_has_fixed_revision_exact_sizes_and_hashes():
+    spec = models.MODEL_SPECS["ocr"]
+    assert spec["repo"] == "tesseract-ocr/tessdata_fast"
+    assert spec["revision"] == "87416418657359cb625c412a48b6e1d6d41c29bd"
+    assert spec["files"] == ("kor.traineddata", "eng.traineddata")
+    assert models.OCR_FILES == {
+        "kor.traineddata": (1677415, "6b85e11d9bbf07863b97b3523b1b112844c43e713df8b66418a081fd1060b3b2"),
+        "eng.traineddata": (4113088, "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"),
+    }
+    assert spec["download_bytes"] == sum(size for size, _ in models.OCR_FILES.values())
+
+
+@pytest.fixture
+def ocr_cache(cache, monkeypatch):
+    payloads = {"kor.traineddata": b"fake Korean data", "eng.traineddata": b"fake English data"}
+    monkeypatch.setattr(models, "OCR_FILES", {name: (len(data), hashlib.sha256(data).hexdigest())
+                                             for name, data in payloads.items()})
+    target = models._ocr_root() / models.MODEL_SPECS["ocr"]["revision"]
+    return target, payloads
+
+
+def test_ocr_status_and_path_check_hashes_and_never_download(ocr_cache, monkeypatch):
+    target, payloads = ocr_cache
+    assert not models.status("ocr")["model_ready"]
+    with pytest.raises(ValueError, match="먼저 준비"):
+        models.path("ocr")
+    target.mkdir(parents=True)
+    for name, data in payloads.items():
+        (target / name).write_bytes(data)
+    assert models.path("ocr") == target
+    assert models.status("ocr")["model_ready"] and not models.status("ocr")["runtime_ready"]
+    monkeypatch.setattr(models, "_tesseract_version", lambda: "5.5.2")
+    assert models.status("ocr")["ready"]
+    (target / "kor.traineddata").write_bytes(b"x" * len(payloads["kor.traineddata"]))
+    assert not models.status("ocr")["model_ready"]
+    (target / "kor.traineddata").unlink()
+    (target / "kor.traineddata").symlink_to(target / "eng.traineddata")
+    assert not models.status("ocr")["model_ready"]
+
+
+def test_ocr_setup_only_fixed_public_urls_hashes_bytes_and_atomic_cleanup(ocr_cache, monkeypatch):
+    target, payloads = ocr_cache
+    requests = []
+
+    class Connection:
+        def __init__(self, host, timeout):
+            assert (host, timeout) == ("raw.githubusercontent.com", 10)
+
+        def request(self, method, url, headers):
+            requests.append((method, url, headers))
+            self.name = url.rsplit("/", 1)[-1]
+
+        def getresponse(self):
+            response = io.BytesIO(payloads[self.name])
+            response.status = 200
+            return response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(models.http.client, "HTTPSConnection", Connection)
+    assert models.setup("ocr")["model_ready"]
+    assert len(requests) == 2
+    revision = models.MODEL_SPECS["ocr"]["revision"]
+    assert requests == [("GET", f"/tesseract-ocr/tessdata_fast/{revision}/{name}", {"Accept-Encoding": "identity"})
+                        for name in payloads]
+    assert sorted(p.name for p in target.iterdir()) == sorted(payloads)
+    models.setup("ocr")
+    assert len(requests) == 2
+    (target / "kor.traineddata").unlink()
+    payloads["kor.traineddata"] = b"oversized untrusted payload"
+    with pytest.raises(ValueError, match="준비에 실패") as error:
+        models.setup("ocr")
+    assert not (target / "kor.traineddata").exists()
+    assert not list(target.glob(".ocr-*")) and str(target) not in str(error.value)
+
+
+@pytest.mark.parametrize("result,output,expected", [(0, b"tesseract 5.5.2\n secret path", "5.5.2"),
+                                                  (1, b"tesseract 5.5.2", None),
+                                                  (0, b"untrusted /secret", None)])
+def test_tesseract_version_is_bounded_and_sanitized(monkeypatch, result, output, expected):
+    monkeypatch.setattr(models.shutil, "which", lambda name: "/fake/tesseract")
+
+    def run(args, **kwargs):
+        assert args == ["/fake/tesseract", "--version"] and kwargs["timeout"] == 5
+        kwargs["stdout"].write(output)
+        return SimpleNamespace(returncode=result)
+
+    monkeypatch.setattr(models.subprocess, "run", run)
+    assert models._tesseract_version() == expected
+    monkeypatch.setattr(models.shutil, "which", lambda name: None)
+    assert models._tesseract_version() is None
