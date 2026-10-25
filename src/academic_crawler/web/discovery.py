@@ -12,10 +12,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..fileio import write_text_atomic
-from ..local import semantic, transcripts
+from ..local import embeddings, models, semantic, transcripts
 from ..local.metadata import with_provenance
 from .research_store import digest
 
@@ -35,10 +35,9 @@ class Selection(BaseModel):
     version: int | None = Field(None, ge=1, strict=True)
 
 
-class SearchRequest(BaseModel):
+class SearchInputs(BaseModel):
     selections: list[Selection] = Field(min_length=1, max_length=5)
     query: str
-    mode: Literal["lsa", "tfidf"] = "lsa"
     limit: int = Field(20, ge=1, le=100, strict=True)
 
     @field_validator("selections")
@@ -55,6 +54,14 @@ class SearchRequest(BaseModel):
         if not 1 <= len(value) <= 500:
             raise ValueError("query: 공백을 제외하고 1~500자여야 합니다.")
         return value
+
+
+class SearchRequest(SearchInputs):
+    mode: Literal["lsa", "tfidf"] = "lsa"
+
+
+class EmbeddingSearchRequest(SearchInputs):
+    model_config = ConfigDict(extra="forbid")
 
 
 def capture(selections):
@@ -96,7 +103,7 @@ def _validate_summary(summary, search_id):
     if not isinstance(summary, dict) or set(summary) != _SUMMARY_FIELDS:
         raise ValueError("잘못된 검색 요약입니다.")
     if (summary["id"] != search_id or not isinstance(summary["created"], str)
-            or not isinstance(summary["query"], str) or summary["method"] not in ("lsa", "tfidf")
+            or not isinstance(summary["query"], str) or summary["method"] not in ("lsa", "tfidf", "embedding")
             or type(summary["result_count"]) is not int or summary["result_count"] < 0
             or not isinstance(summary["selections"], list) or not 1 <= len(summary["selections"]) <= 5):
         raise ValueError("잘못된 검색 요약입니다.")
@@ -152,15 +159,12 @@ def _history_summary(path):
     return summary
 
 
-@router.post("/search")
-def search(req: SearchRequest):
-    snapshot = capture(req.selections)
-    result = semantic.search(snapshot["documents"], req.query, mode=req.mode, limit=req.limit)
-    result["parameters"]["limit"] = req.limit
+def save_search(snapshot, result, requested_mode, limit):
+    result["parameters"]["limit"] = limit
     search_id = uuid.uuid4().hex[:12]
     saved = {"id": search_id, "created": datetime.now(UTC).isoformat(timespec="microseconds"),
              **snapshot, "corpus_hash": digest(snapshot),
-             "input_hash": digest({**snapshot, "query": result["query"], "mode": req.mode,
+             "input_hash": digest({**snapshot, "query": result["query"], "mode": requested_mode,
                                    "parameters": result["parameters"]}), **result}
     path = web().OUT / "searches" / f"{search_id}.json"
     write_text_atomic(path, json.dumps(saved, ensure_ascii=False, indent=1, allow_nan=False))
@@ -169,6 +173,31 @@ def search(req: SearchRequest):
     except (OSError, ValueError, KeyError, TypeError):
         logger.warning("검색 요약을 저장하지 못했습니다: %s", search_id)
     return _present(saved, stale=False)
+
+
+@router.post("/search")
+def search(req: SearchRequest):
+    snapshot = capture(req.selections)
+    result = semantic.search(snapshot["documents"], req.query, mode=req.mode, limit=req.limit)
+    return save_search(snapshot, result, req.mode, req.limit)
+
+
+def _embedding_job(progress, snapshot, query, limit):
+    progress("고정한 자료의 E5 구간 유사도를 계산합니다.")
+    result = embeddings.search(snapshot["documents"], query, limit=limit,
+                               cache_dir=web().OUT / "cache" / "embeddings")
+    return save_search(snapshot, result, "embedding", limit)
+
+
+@router.post("/embedding-search")
+def embedding_search(req: EmbeddingSearchRequest):
+    snapshot = capture(req.selections)
+    texts = [text for doc in snapshot["documents"] if (text := semantic._text(doc))]
+    if len(texts) > semantic.MAX_DOCUMENTS or sum(map(len, texts)) > semantic.MAX_CHARACTERS:
+        raise ValueError("검색 대상은 5,000문서·5,000,000자 이하여야 합니다.")
+    if texts and not models.status("e5")["ready"]:
+        raise ValueError("E5가 준비되지 않았습니다. 모델 관리에서 파일을 준비하고 research-ai 설치 상태를 확인하세요.")
+    return web().submit("E5 문서 탐색", _embedding_job, snapshot, req.query, req.limit, kind="embedding")
 
 
 @router.get("/searches")

@@ -2,12 +2,14 @@
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
 
 app = typer.Typer(no_args_is_help=True, help="로컬 문서 유사도 검색·저장 이력·SRT/WebVTT 가져오기")
+MAX_WAIT_SECONDS = 30 * 60
 
 
 def _api(method, path, **kwargs):
@@ -36,11 +38,25 @@ def _search_id(search_id):
         raise typer.BadParameter("검색 ID는 12자리 소문자 16진수여야 합니다.")
 
 
+def _wait_job(job_id):
+    deadline = time.monotonic() + MAX_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        job = _api("GET", f"/api/jobs/{job_id}").json()
+        if job["state"] == "done":
+            return job["result"]
+        if job["state"] == "error":
+            typer.echo(f"작업 {job_id} 실패: {job['message']}", err=True)
+            raise typer.Exit(1)
+        time.sleep(0.3)
+    typer.echo(f"작업 {job_id} 대기 시간이 초과되었습니다. 작업은 취소되지 않았습니다. 작업 상태를 확인하세요.", err=True)
+    raise typer.Exit(1)
+
+
 @app.command("search")
 def search(
     datasets: Annotated[list[str], typer.Argument(help="검색할 데이터셋 ID 1~5개")],
     query: Annotated[str, typer.Option("--query")],
-    mode: Literal["lsa", "tfidf"] = "lsa",
+    mode: Literal["lsa", "tfidf", "embedding"] = "lsa",
     version: Annotated[int | None, typer.Option(min=1, help="데이터셋 하나를 고른 경우의 정제 버전")] = None,
     limit: Annotated[int, typer.Option(min=1, max=100)] = 20,
     output: Annotated[Path | None, typer.Option("-o", help="전체 검색 스냅샷 .json")] = None,
@@ -48,12 +64,29 @@ def search(
     _json_output(output)
     if version is not None and len(datasets) != 1:
         raise typer.BadParameter("--version은 데이터셋 하나를 고른 경우에만 지정할 수 있습니다.")
-    result = _api("POST", "/api/discovery/search", json={
+    body = {
         "selections": [{"dataset": ds, "version": version} for ds in datasets],
-        "query": query, "mode": mode, "limit": limit}).json()
+        "query": query, "limit": limit}
+    if mode == "embedding":
+        started = _api("POST", "/api/discovery/embedding-search", json=body).json()
+        result = _wait_job(started["job_id"])
+    else:
+        result = _api("POST", "/api/discovery/search", json={**body, "mode": mode}).json()
     if output is not None:
         _save(result["id"], output)
     _json(result)
+
+
+@app.command("models")
+def model_status(key: Annotated[Literal["e5", "whisper"] | None, typer.Argument()] = None):
+    """로컬 모델·실행 환경 상태를 조회한다. 다운로드하지 않는다."""
+    _json(_api("GET", "/api/models", params={"key": key} if key else {}).json())
+
+
+@app.command("setup-model")
+def setup_model(key: Literal["e5", "whisper"]):
+    """알려진 무료 모델을 한 번 다운로드한다. 이후 추론은 로컬에서 실행한다."""
+    _json(_wait_job(_api("POST", f"/api/models/{key}/setup").json()["job_id"]))
 
 
 @app.command("history")

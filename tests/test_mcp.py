@@ -28,7 +28,8 @@ V1_TOOLS = {"acrawl_status", "acrawl_estimate", "acrawl_collect", "acrawl_collec
 RESEARCH_TOOLS = {"acrawl_comment_estimate", "acrawl_collect_comments", "acrawl_research", "acrawl_evidence", "acrawl_research_export"}
 ACADEMIC_TOOLS = {"acrawl_academic_estimate", "acrawl_academic_analysis"}
 MONITOR_TOOLS = {"acrawl_monitors", "acrawl_monitor_estimate", "acrawl_monitor_create"}
-DISCOVERY_TOOLS = {"acrawl_search", "acrawl_searches", "acrawl_import_subtitles"}
+DISCOVERY_TOOLS = {"acrawl_search", "acrawl_searches", "acrawl_import_subtitles", "acrawl_models",
+                   "acrawl_setup_model", "acrawl_embedding_search"}
 COLLECT = {"keywords": ["사과"], "sources": ["naver:news"], "start": "2026-01-01", "end": "2026-03-31"}
 
 
@@ -88,9 +89,37 @@ async def test_tool_list_is_the_v1_table_with_annotations(acrawl):
     assert {n for n, a in tools.items() if a.read_only_hint} == {
         "acrawl_status", "acrawl_estimate", "acrawl_jobs", "acrawl_datasets", "acrawl_docs", "acrawl_tables", "acrawl_network",
         "acrawl_textom_list", "acrawl_textom_results", "acrawl_comment_estimate", "acrawl_research", "acrawl_evidence", "acrawl_research_export",
-        "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate", "acrawl_searches"}
+        "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate", "acrawl_searches",
+        "acrawl_models"}
     assert tools["acrawl_collect"].open_world_hint and tools["acrawl_collect_academic"].open_world_hint
     assert not tools["acrawl_refine"].open_world_hint and not any(a.destructive_hint for a in tools.values())
+    assert tools["acrawl_setup_model"].open_world_hint and not tools["acrawl_setup_model"].read_only_hint
+    assert not tools["acrawl_embedding_search"].open_world_hint and not tools["acrawl_embedding_search"].read_only_hint
+
+
+@pytest.mark.anyio
+async def test_model_and_embedding_tools_forward_closed_inputs_without_changing_legacy_schema(acrawl, monkeypatch):
+    calls = []
+
+    def api(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        return httpx.Response(200, json=[{"key": "e5"}] if method == "GET" else {"job_id": "a" * 12})
+
+    monkeypatch.setattr(mcp_server, "_api", api)
+    assert await call(acrawl, "acrawl_models") == [{"key": "e5"}]
+    assert await call(acrawl, "acrawl_setup_model", key="e5") == {"job_id": "a" * 12}
+    selections = [{"dataset": "b" * 12, "version": None}]
+    assert await call(acrawl, "acrawl_embedding_search", selections=selections, query="apple", limit=75) == {"job_id": "a" * 12}
+    assert calls == [("GET", "/api/models", {}), ("POST", "/api/models/e5/setup", {}),
+                     ("POST", "/api/discovery/embedding-search", {"json": {
+                         "selections": selections, "query": "apple", "limit": 75}})]
+    tools = {tool.name: tool for tool in (await acrawl.list_tools()).tools}
+    legacy = tools["acrawl_search"].input_schema["properties"]
+    assert legacy["mode"]["enum"] == ["lsa", "tfidf"] and legacy["mode"]["default"] == "lsa"
+    assert tools["acrawl_setup_model"].input_schema["properties"]["key"]["enum"] == ["e5", "whisper"]
+    assert "mode" not in tools["acrawl_embedding_search"].input_schema["properties"]
+    assert await tool_error(acrawl, "acrawl_setup_model", key="arbitrary/repository")
+    assert len(calls) == 3
 
 
 @pytest.mark.anyio

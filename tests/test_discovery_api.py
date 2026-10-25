@@ -264,6 +264,7 @@ const fresh = {id: 'bbbbbbbbbbbb', created: '2026-10-25T02:00:00+00:00', query: 
   method: 'tfidf', results: [], selections: [{dataset: 'aaaaaaaaaaaa', version: null, metadata: {name: 'test'}}],
   coverage: {included: 1, excluded: 0, characters: 5}, parameters: {}, notice: []};
 const api = (url) => {
+  if (url === '/api/models') return Promise.resolve([]);
   if (url === '/api/datasets') return datasets;
   if (url === '/api/discovery/searches') return history;
   if (url === '/api/discovery/search') { searchCalls++; return Promise.resolve(fresh); }
@@ -293,6 +294,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
   let datasetsLater;
   const waitingDatasets = new Promise((resolve) => { datasetsLater = resolve; });
   const historyFirstAPI = (url) => {
+    if (url === '/api/models') return Promise.resolve([]);
     if (url === '/api/datasets') return waitingDatasets;
     if (url === '/api/discovery/searches') return Promise.resolve([fresh]);
     if (url === '/api/discovery/searches/' + fresh.id) return Promise.resolve(fresh);

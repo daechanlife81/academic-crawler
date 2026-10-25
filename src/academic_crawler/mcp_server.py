@@ -207,6 +207,30 @@ def acrawl_search(selections: list[dict], query: str, mode: Literal["lsa", "tfid
 
 
 @_tool(READ)
+def acrawl_models() -> list[dict]:
+    """고정 E5·Whisper 모델의 파일·실행 환경 준비 상태와 대략적인 다운로드 크기를 읽는다. 외부 호출 없음.
+    파일이 없으면 acrawl_setup_model로 알려진 무료 모델을 한 번 다운로드하며 추론은 로컬에서 실행한다."""
+    return _api("GET", "/api/models").json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_setup_model(key: Literal["e5", "whisper"]) -> dict:
+    """명시적 요청으로 알려진 무료 모델의 고정 파일을 한 번 다운로드한다. 임의 저장소·경로는 받지 않는다.
+    acrawl_models의 대략적인 크기·설치 안내를 먼저 알린다. job_id를 acrawl_jobs로 조회한다. 이후 추론은 로컬이다."""
+    return _api("POST", f"/api/models/{key}/setup").json()
+
+
+@_tool(WRITE)
+def acrawl_embedding_search(selections: list[dict], query: str, limit: int = 20) -> dict:
+    """준비된 다국어 E5로 로컬 구간을 검색하고 제출 당시 원문·설정·최선 구간을 고정 보존한다. 다운로드 없음.
+    selections: [{dataset: 12자리 ID, version: 정제 버전 또는 null}], 자료 1~5개. query 1~500자, limit 1~100.
+    최대 5,000문서·5,000,000자·20,000구간. 상대 코사인 점수는 신뢰도가 아니다. 모델은 acrawl_models로 확인한다.
+    job_id를 acrawl_jobs로 조회하면 완료 result에 저장된 검색이 있다. 전체 고정 근거는 검색 export API에 있다."""
+    return _api("POST", "/api/discovery/embedding-search", json={
+        "selections": selections, "query": query, "limit": limit}).json()
+
+
+@_tool(READ)
 def acrawl_searches(search_id: str | None = None) -> dict | list[dict]:
     """저장된 검색 이력 최신 50개 또는 검색 하나의 고정 결과를 읽는다. 원본 변경·삭제 시 stale=true.
     원본을 바꿔도 저장 당시의 순위·원문은 그대로다. 외부 호출이나 재검색은 하지 않는다."""
