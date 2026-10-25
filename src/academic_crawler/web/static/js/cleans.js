@@ -19,9 +19,34 @@ export function groupsOf(m) {
 const PAGE_SIZE = 10;
 let timer = null;
 export const leave = () => clearTimeout(timer);
+const deleting = new Set();
+
+async function deleteVersions(g, versions, whole, onBusy) {
+  if (!g || deleting.has(g.key)) return {};
+  const key = g.key, ds = g.ds.id, name = g.name, root = g.root;
+  // 확인창을 연 뒤 목록이 새로고침되어도 확인한 대상만 지운다. 최초 버전은 마지막에 지운다.
+  const ids = versions.map((x) => x.v).sort((a, b) => (a === root) - (b === root) || b - a);
+  const scope = whole ? `모든 정제 버전 ${ids.length}개` : `선택한 정제 버전 ${ids.length}개`;
+  let changed = false, complete = false;
+  deleting.add(key); onBusy();
+  try {
+    if (!(await ui.confirm(`“${name}”의 ${scope}와 해당 분석 결과를 삭제하시겠습니까? 수집 원문은 유지됩니다. 삭제한 정제 버전과 분석 결과는 복구할 수 없습니다.`, whole ? "정제 데이터 전체 삭제" : "선택 버전 삭제"))) return {};
+    for (const v of ids) {
+      await api(`/api/datasets/${ds}/versions/${v}`, { method: "DELETE" });
+      changed = true;
+    }
+    complete = true;
+    toast(whole ? "정제 데이터를 전체 삭제했습니다. 수집 원문은 유지됩니다." : `정제 버전 ${ids.length}개를 삭제했습니다.`);
+  } catch (err) {
+    ui.alert(`삭제하지 못했습니다. ${err.message}${changed ? " 이미 삭제된 버전을 제외하고 목록을 갱신합니다." : ""}`);
+  } finally {
+    deleting.delete(key); onBusy();
+  }
+  return { changed, complete };
+}
 
 // 정제 데이터 목록 (정제리스트·데이터 분석 오른쪽 패널 공용): 키워드검색 · 총 N건 · 데이터명/정제일/버전/삭제 · 페이지
-export function cleanSide(aside, { button, onSelect, onDeleted }) {
+export function cleanSide(aside, { button, onSelect, onDeleted, onDeleteState = () => {} }) {
   aside.innerHTML = `<div class="pd20 aside_sec">
       <div class="search_input w100p"><input type="text" data-q placeholder="키워드검색" aria-label="키워드검색"><a data-go-q title="검색"><i class="fas fa-search fa-lg"></i></a></div>
       <h3 class="side_total">총 <b><em data-total>-</em> 건</b></h3>
@@ -38,7 +63,7 @@ export function cleanSide(aside, { button, onSelect, onDeleted }) {
       <td>-</td><td><span class="badge-ing sm">정제중</span></td><td></td></tr>`), ...groups().map((g) =>
       `<tr data-key="${g.key}" class="${g.key === st.key ? "checked" : ""}"><td class="l"><a class="link_layer" title="${esc(g.name)}">${esc(g.name)}</a></td>
         <td>${esc(g.created.slice(2, 10))}</td><td>${g.versions.length}</td>
-        <td><button class="btn_del_row" data-del="${g.key}" title="삭제"><i class="fas fa-trash-alt"></i> 삭제</button></td></tr>`)];
+        <td><button class="btn_del_row" data-del="${g.key}" title="정제 데이터 전체 삭제" ${deleting.has(g.key) ? "disabled" : ""}><i class="fas fa-trash-alt"></i> 삭제</button></td></tr>`)];
     const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
     st.page = Math.min(st.page, pages);
     $("[data-total]", aside).textContent = rows.length;
@@ -49,10 +74,14 @@ export function cleanSide(aside, { button, onSelect, onDeleted }) {
   $("[data-body]", aside).addEventListener("click", async (e) => {
     const del = e.target.closest("[data-del]");
     if (del) {
-      if (!(await ui.confirm("선택하신 데이터를 삭제하시겠습니까?"))) return;
       const g = groups().find((x) => x.key === del.dataset.del);
-      for (const ver of g.versions.slice().reverse()) await api(`/api/datasets/${g.ds.id}/versions/${ver.v}`, { method: "DELETE" });
-      return onDeleted?.(g);
+      const result = await deleteVersions(g, g?.versions || [], true, () => { draw(); onDeleteState(); });
+      if (result.complete) return onDeleted?.(g);
+      if (result.changed) {
+        await load();
+        onSelect(st.all.flatMap(groupsOf).find((x) => x.key === st.key) || groups()[0] || null);
+      }
+      return;
     }
     const tr = e.target.closest("tr[data-key]");
     if (tr) { st.key = tr.dataset.key; draw(); onSelect(groups().find((g) => g.key === tr.dataset.key)); }
@@ -60,8 +89,9 @@ export function cleanSide(aside, { button, onSelect, onDeleted }) {
   const search = () => { st.q = $("[data-q]", aside).value.trim(); st.page = 1; draw(); };
   $("[data-go-q]", aside).onclick = search;
   $("[data-q]", aside).addEventListener("keydown", (e) => e.key === "Enter" && search());
+  const load = async () => { [st.all, st.jobs] = await Promise.all([api("/api/datasets"), api("/api/jobs?kind=refine")]); draw(); };
   return {
-    async load() { [st.all, st.jobs] = await Promise.all([api("/api/datasets"), api("/api/jobs?kind=refine")]); draw(); },
+    load,
     groups, running,
     find: (ds, v) => st.all.filter((m) => m.id === ds).flatMap(groupsOf).find((g) => g.versions.some((x) => x.v === v)),
     mark(key) { st.key = key; draw(); },
@@ -107,8 +137,10 @@ export async function render(main, params) {
             <div class="right_btns"><button class="btn purple" id="btn_upload"><i class="fas fa-upload"></i> 정제 업로드
               <span class="tooltip right"><i class="fas fa-question-circle"></i><span>※ 키워드 정제 목록에서 데이터를<br>다운로드 받아 직접 정제 후<br>엑셀 파일로 업로드 해주세요.<br>
                 ※ 정제데이터에 매겨진 번호(A열)를<br>임의로 변경할 경우 정확한 분석이 어렵습니다.<br>꼭 일치하도록 데이터를 업로드 해주세요.</span></span></button>
-              <button class="btn_delete" id="btn_remove_vers"><i class="fas fa-trash-alt"></i> 삭제</button></div></div>
-          <table class="tbl02 vers_table"><thead><tr><th class="w2p"><input type="checkbox" id="select_all_vers" aria-label="전체 선택"></th><th>바로편집</th><th>버전</th>
+              <button class="btn_delete" id="btn_remove_vers" disabled><i class="fas fa-trash-alt"></i> 선택 버전 삭제</button></div></div>
+          <div class="refine_delete_guide" id="version_delete_guide"><p>최초 정제 버전(버전 1)은 개별 삭제할 수 없습니다. 최초 버전까지 지우려면 ‘정제 데이터 전체 삭제’를 이용하세요.<br>정제 버전과 해당 분석 결과가 삭제되며, 수집 원문은 유지됩니다.</p>
+            <button class="btn_delete" id="btn_remove_group" disabled><i class="fas fa-trash-alt"></i> 정제 데이터 전체 삭제</button></div>
+          <table class="tbl02 vers_table"><thead><tr><th class="w2p"><input type="checkbox" id="select_all_vers" aria-label="삭제 가능한 버전 전체 선택" aria-describedby="version_delete_guide"></th><th>바로편집</th><th>버전</th>
             <th>다운로드 <span class="tooltip"><i class="fas fa-question-circle"></i><span>전처리에서 ‘중복 제거’를 선택하면, 중복된 데이터는 한 개만 남기고 비웁니다.<br>
               이로 인해 원문/정제데이터 [다운로드] 시 일부 셀이 비어 있을 수 있으나,<br>이는 오류가 아닌 정상적인 중복 제거 결과입니다.</span></span></th>
             <th>정제일시</th><th>변경단어</th><th>사용자사전</th><th>메모</th></tr></thead>
@@ -126,16 +158,33 @@ export async function render(main, params) {
   const side = cleanSide($("#side", main), {
     button: "데이터 분석하기",
     onSelect: (g) => select(g),
-    onDeleted: (g) => { if (cur?.key === g.key) cur = null; refresh(); },
+    onDeleted: (g) => {
+      const current = cur?.key === g.key;
+      if (current) cur = null;
+      return refresh(current);
+    },
+    onDeleteState: () => syncSelection(),
   });
   const { groups, running, find } = side;
   const no = (g, v) => g.versions.findIndex((x) => x.v === v) + 1;  // 그룹 안 버전 번호
+  const syncSelection = () => {
+    const count = cur?.versions.filter((x) => x.v !== cur.root).length || 0, busy = deleting.has(cur?.key);
+    const all = $("#select_all_vers", main), remove = $("#btn_remove_vers", main);
+    $("#selectedVers", main).textContent = `${picked.size}개`;
+    all.disabled = busy || !count;
+    all.checked = count > 0 && picked.size === count;
+    all.indeterminate = picked.size > 0 && picked.size < count;
+    remove.disabled = busy || !picked.size;
+    remove.title = !count ? "최초 버전까지 지우려면 정제 데이터 전체 삭제를 이용하세요." : !picked.size ? "삭제할 버전을 체크해주세요." : "선택한 정제 버전과 해당 분석 결과 삭제";
+    $("#btn_remove_group", main).disabled = !cur || busy;
+    $$("input[name=item_chk_ver]", main).forEach((b) => { b.disabled = busy || +b.value === cur?.root; });
+  };
 
   const drawVersions = () => {
     const body = $("#vers_list", main);
-    if (!cur) { body.innerHTML = `<tr><td colspan="8">정제목록이 존재하지 않습니다.</td></tr>`; $("#totalCount", main).textContent = "-"; return; }
+    if (!cur) { body.innerHTML = `<tr><td colspan="8">정제목록이 존재하지 않습니다.</td></tr>`; $("#totalCount", main).textContent = "-"; syncSelection(); return; }
     body.innerHTML = cur.versions.slice().reverse().map((x) => `<tr data-v="${x.v}" class="${x.v === curV ? "on" : ""}">
-      <td><input type="checkbox" name="item_chk_ver" value="${x.v}" ${x.v === cur.root ? "disabled" : ""} ${picked.has(x.v) ? "checked" : ""} aria-label="버전 ${no(cur, x.v)} 선택"></td>
+      <td title="${x.v === cur.root ? "최초 정제 버전은 개별 삭제할 수 없습니다. 정제 데이터 전체 삭제를 이용하세요." : "삭제할 버전 선택"}"><input type="checkbox" name="item_chk_ver" value="${x.v}" ${x.v === cur.root ? "disabled" : ""} ${picked.has(x.v) ? "checked" : ""} aria-label="${x.v === cur.root ? "버전 1: 최초 정제 버전은 개별 삭제할 수 없습니다." : `버전 ${no(cur, x.v)} 선택`}" aria-describedby="version_delete_guide"></td>
       <td><button class="btn pblue sm" data-edit="${x.v}">편집</button></td><td>${no(cur, x.v)}</td>
       <td><button class="btn grey sm" data-dl="${x.v}">다운로드</button></td>
       <td>${esc((x.updated || x.created).replace("T", " "))}</td>
@@ -144,8 +193,7 @@ export async function render(main, params) {
       <td><span class="inp_modify_set memo"><input type="text" value="${esc(x.memo || "")}" placeholder="-" disabled aria-label="메모">
         <button data-memo="${x.v}" title="메모 수정"><i class="fas fa-edit"></i></button><button data-memook="${x.v}" title="확인" hidden><i class="fas fa-check"></i></button></span></td></tr>`).join("");
     $("#totalCount", main).textContent = cur.versions.length;
-    $("#selectedVers", main).textContent = `${picked.size}개`;
-    $("#select_all_vers", main).checked = false;
+    syncSelection();
   };
 
   const drawInfo = () => {
@@ -170,9 +218,14 @@ export async function render(main, params) {
     if (g) history.replaceState(null, "", `#/cleans?ds=${g.ds.id}&v=${curV}`);
   };
   const editing = () => !$("#item_data_name", main).disabled || $$("#vers_list input[type=text]", main).some((i) => !i.disabled);
-  const refresh = async () => {
+  const refresh = async (force = false) => {
     await side.load();
-    if (!editing()) select((cur && find(cur.ds.id, curV)) || groups()[0] || null, curV);  // 데이터명·메모를 고치는 동안은 입력을 덮지 않는다
+    if (force === true) {
+      $("#item_data_name", main).disabled = true;
+      $("#btn_name_edit", main).hidden = false;
+      $("#btn_name_ok", main).hidden = true;
+    }
+    if (force === true || !editing()) select((cur && find(cur.ds.id, curV)) || groups()[0] || null, curV);  // 삭제 후에는 목록을 갱신하고, 평소에는 편집 중인 입력을 보존한다
     clearTimeout(timer);
     timer = setTimeout(refresh, running().length ? 5000 : 30000);  // TEXTOM 은 30초마다 새로고침
   };
@@ -235,7 +288,7 @@ export async function render(main, params) {
     }
     if (t?.name === "item_chk_ver") {
       if (t.checked) picked.add(+t.value); else picked.delete(+t.value);
-      $("#selectedVers", main).textContent = `${picked.size}개`;
+      syncSelection();
       return;
     }
     const tr = e.target.closest("tr[data-v]");
@@ -243,14 +296,21 @@ export async function render(main, params) {
   });
   $("#select_all_vers", main).onchange = (e) => {
     $$("input[name=item_chk_ver]:not(:disabled)", main).forEach((b) => { b.checked = e.target.checked; if (b.checked) picked.add(+b.value); else picked.delete(+b.value); });
-    $("#selectedVers", main).textContent = `${picked.size}개`;
+    syncSelection();
   };
-  $("#btn_remove_vers", main).onclick = async () => {
-    if (!cur || cur.versions.length < 2 || !picked.size) return ui.alert("삭제할 데이터를 선택해주세요.");
-    if (!(await ui.confirm("선택하신 데이터를 삭제하시겠습니까?"))) return;
-    for (const v of picked) await api(`/api/datasets/${cur.ds.id}/versions/${v}`, { method: "DELETE" });
-    refresh();
+  const remove = async (whole) => {
+    if (!cur) return;
+    const g = cur, versions = g.versions.filter((x) => whole || (x.v !== g.root && picked.has(x.v)));
+    if (!versions.length) return;
+    const result = await deleteVersions(g, versions, whole, () => { syncSelection(); side.mark(cur?.key ?? null); });
+    if (result.changed) {
+      const current = cur?.key === g.key;
+      if (whole && result.complete && current) cur = null;
+      await refresh(current);
+    }
   };
+  $("#btn_remove_vers", main).onclick = () => remove(false);
+  $("#btn_remove_group", main).onclick = () => remove(true);
 
   // 정제 업로드 (선택한 버전으로 새 버전)
   $("#btn_upload", main).onclick = (e) => {

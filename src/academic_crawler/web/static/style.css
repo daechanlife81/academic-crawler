@@ -656,6 +656,10 @@ select.w15p { width: 96px; }
 .box_sub em { font-style: normal; }
 .right_btns { display: flex; align-items: center; gap: 6px; }
 .right_btns .tooltip { color: #fff; margin-left: 4px; }
+.refine_delete_guide { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; padding: 12px 14px; background: #f6f3fb; color: #666; font-size: 13px; line-height: 1.7; }
+.refine_delete_guide p { margin: 0; }
+.refine_delete_guide .btn_delete { color: var(--err); }
+.clean_page .btn_delete:disabled, .side_list .btn_del_row:disabled { opacity: 0.45; cursor: default; }
 .vers_table th, .vers_table td { padding: 8px 6px; white-space: nowrap; }
 .vers_table th.w2p { width: 36px; }
 .vers_table .inp_modify_set.memo input[type="text"] { min-width: 120px; height: 30px; text-align: center; background: #f9f9f9; border: 1px solid var(--line); }
