@@ -60,6 +60,20 @@ def test_existing_kci_store_baseline_matches_recollection_and_keeps_raw_id(store
     assert different_source["stats"]["new"] == 1
 
 
+def test_id_only_kci_store_baseline_matches_recollection(stores):
+    store, monitors = stores
+    original = {"id": "ART123", "source": "kci:article", "title": "식별자만 있는 논문", "content": "초록"}
+    baseline = store.create("KCI 기준", "academic", [original])
+    saved = store.docs(baseline["id"])
+    assert "id" not in saved[0] and not saved[0].get("doi") and not saved[0]["url"]
+    meta = monitors.create({**SPEC, "kind": "academic", "provider": "kci"},
+                           baseline={"dataset": baseline["id"], "documents": saved}, now=NOW)
+    result = monitors.run(meta["id"], lambda *a, **kw: collected([original]), manual=True, now=NOW)
+    assert result["stats"] == {"observed": 1, "new": 0, "updated": 0, "unchanged": 1}
+    assert result["dataset"] is None and not result["alert"]
+    assert result["documents"][0]["id"] == "ART123"
+
+
 def test_new_repeat_updated_dedup_and_absence_is_never_deletion(stores):
     store, monitors = stores
     meta = monitors.create({**SPEC, "alert_threshold": 2}, now=NOW)

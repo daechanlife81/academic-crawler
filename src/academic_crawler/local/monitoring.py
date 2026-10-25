@@ -206,8 +206,8 @@ def identity(doc):
     doi = normalize_doi(doc.get("doi"))
     url = _url(doc.get("url"))
     for field in ("platform_id", "id"):
-        # 기존 Store는 KCI의 raw id를 저장하지 않으므로 저장된 DOI/URL과 동일하게 해석한다.
-        if field == "id" and source == "kci:article" and (doi or url):
+        # 기존 Store는 KCI의 raw id를 저장하지 않으므로 DOI/URL/내용으로 동일하게 해석한다.
+        if field == "id" and source == "kci:article":
             continue
         if isinstance(doc.get(field), (str, int)) and not isinstance(doc[field], bool) and str(doc[field]).strip():
             return json.dumps([source, field, str(doc[field]).strip()], ensure_ascii=False, separators=(",", ":"))
