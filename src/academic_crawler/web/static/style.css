@@ -1058,7 +1058,7 @@ select.w15p { width: 96px; }
 .discovery_page legend { padding: 0 6px; }
 .discovery_page .discovery_datasets { max-height: 320px; overflow: auto; margin: 12px 0; }
 .discovery_page .discovery_dataset { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.research .discovery_choice { flex: 1; flex-direction: row; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.research label.discovery_choice { flex: 1; flex-direction: row; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .discovery_page .discovery_dataset select { width: 230px; flex-shrink: 0; }
 .research a:not(.btn) { color: #66518d; text-decoration: underline; }
 .research pre { max-height: 320px; overflow: auto; padding: 12px; background: #f6f5f8; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
