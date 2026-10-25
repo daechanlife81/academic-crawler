@@ -4,7 +4,24 @@ import math
 from copy import deepcopy
 
 FIELDS = ("kind", "platform_id", "parent_id", "parent_url", "parent_title", "published_at", "rating", "rating_scale",
-          "engagement", "provenance", "journal", "doi", "authors", "institutions")
+          "engagement", "provenance", "journal", "doi", "authors", "institutions", "openalex_id", "authorships",
+          "referenced_works", "cited_by_count", "language", "work_type", "authors_count", "is_retracted", "is_oa")
+
+
+def _authorships(value) -> bool:
+    if not isinstance(value, list):
+        return False
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != {"author", "institutions"}:
+            return False
+        author, institutions = entry["author"], entry["institutions"]
+        if not isinstance(author, dict) or set(author) != {"id", "display_name"} \
+                or not all(isinstance(v, str) for v in author.values()):
+            return False
+        if not isinstance(institutions, list) or not all(isinstance(i, dict) and set(i) == {"id", "display_name", "country_code"}
+                and all(isinstance(v, str) for v in i.values()) for i in institutions):
+            return False
+    return True
 
 
 def extra_fields(doc: dict) -> dict:
@@ -24,6 +41,18 @@ def extra_fields(doc: dict) -> dict:
         elif field in ("authors", "institutions"):
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise ValueError(f"{field}: 문자열 목록이 필요합니다.")
+        elif field == "referenced_works":
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ValueError("referenced_works: 문자열 목록이 필요합니다.")
+        elif field in ("cited_by_count", "authors_count"):
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{field}: 음수가 아닌 정수가 필요합니다.")
+        elif field in ("is_retracted", "is_oa"):
+            if type(value) is not bool:
+                raise ValueError(f"{field}: 참/거짓이 필요합니다.")
+        elif field == "authorships":
+            if not _authorships(value):
+                raise ValueError("authorships: author/institutions 목록이 필요합니다.")
         elif field == "engagement":
             if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, (int, float))
                     and not isinstance(v, bool) and math.isfinite(v) and v >= 0 for k, v in value.items()):
