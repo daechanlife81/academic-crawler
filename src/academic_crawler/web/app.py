@@ -34,6 +34,7 @@ from ..textom.session import SessionError, from_cdp
 from .research import router as research_router
 from .scholarly import router as scholarly_router
 from .monitor import MonitorScheduler, router as monitor_router
+from .discovery import router as discovery_router
 from .store import Store
 
 load_dotenv()
@@ -1284,5 +1285,6 @@ def _mcp_no_slash():
 app.include_router(research_router)
 app.include_router(scholarly_router)
 app.include_router(monitor_router)
+app.include_router(discovery_router)
 app.mount("/mcp", _mcp)
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

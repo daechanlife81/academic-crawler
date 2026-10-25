@@ -8,6 +8,7 @@ TEXTOM 계정에 쓰는 일(수집·전처리·매트릭스 등록)과 Jev 감�
 import functools
 import json
 import os
+import re
 from email.message import Message
 from pathlib import Path
 from typing import Literal
@@ -193,6 +194,49 @@ def acrawl_import_file(ctx: Context, path: str, name: str | None = None) -> dict
         raise ToolError(f"파일을 찾을 수 없습니다: {file}")
     up = _api("POST", "/api/upload", files={"file": (file.name, file.read_bytes())}).json()
     return _api("POST", "/api/upload/import", json={"upload_id": up["upload_id"], "name": name or file.stem}).json()
+
+
+@_tool(WRITE)
+def acrawl_search(selections: list[dict], query: str, mode: Literal["lsa", "tfidf"] = "lsa", limit: int = 20) -> dict:
+    """로컬 데이터셋 1~5개의 상대 유사도를 검색하고 원문·설정·결과를 불변 JSON으로 보존한다. 외부 호출 없음.
+    selections: [{dataset: 12자리 ID, version: 정제 버전 또는 null}]. 중복 데이터셋 불가. query 1~500자, limit 1~100.
+    LSA는 선택 자료 내부의 연관성이고 사전학습 언어모델이 아니다. 점수는 신뢰도가 아니다.
+    응답은 평면 검색 결과·검색 ID·coverage·notice·results[].document. 전체 원문은 검색 export API에 있다."""
+    return _api("POST", "/api/discovery/search", json={
+        "selections": selections, "query": query, "mode": mode, "limit": limit}).json()
+
+
+@_tool(READ)
+def acrawl_searches(search_id: str | None = None) -> dict | list[dict]:
+    """저장된 검색 이력 최신 50개 또는 검색 하나의 고정 결과를 읽는다. 원본 변경·삭제 시 stale=true.
+    원본을 바꿔도 저장 당시의 순위·원문은 그대로다. 외부 호출이나 재검색은 하지 않는다."""
+    if search_id is not None and not re.fullmatch(r"[0-9a-f]{12}", search_id):
+        raise ToolError("검색 ID는 12자리 소문자 16진수여야 합니다.")
+    path = f"/api/discovery/searches/{search_id}" if search_id else "/api/discovery/searches"
+    return _api("GET", path).json()
+
+
+@_tool(WRITE)
+def acrawl_import_subtitles(ctx: Context, path: str, name: str | None = None, media_url: str | None = None,
+                            preview_only: bool = False) -> dict:
+    """내 컴퓨터의 UTF-8 .srt/.vtt(최대 2MiB·5,000cue)를 시간 정보가 있는 별도 데이터셋으로 가져온다.
+    preview_only=true면 첫 20cue 미리보기만 반환한다. media_url은 HTTP(S) 참고 주소이며 가져오지 않는다.
+    HTTP MCP에서는 서버의 로컬 파일을 읽을 수 없어 차단한다. 웹 문서·자막 탐색에서 올린다."""
+    if base := _http_base(ctx):
+        raise ToolError("HTTP 로 연결한 MCP 에서는 경로가 서버 컴퓨터의 파일을 가리켜 가져올 수 없습니다. "
+                        f"웹 문서·자막 탐색에서 자막을 올리세요: {base}/#/discovery")
+    file = Path(path).expanduser()
+    if file.suffix.lower() not in (".srt", ".vtt"):
+        raise ToolError("SRT 또는 WebVTT(.srt/.vtt) 파일만 지원합니다.")
+    if not file.is_file():
+        raise ToolError(f"파일을 찾을 수 없습니다: {file}")
+    with file.open("rb") as source:
+        data = source.read(2 * 1024 * 1024 + 1)
+    preview = _api("POST", "/api/discovery/subtitles/preview", files={"file": (file.name, data)}).json()
+    if preview_only:
+        return preview
+    return _api("POST", "/api/discovery/subtitles/import", json={
+        "upload_id": preview["upload_id"], "name": name or "", "media_url": media_url or ""}).json()
 
 
 @_tool(READ)

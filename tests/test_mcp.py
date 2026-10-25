@@ -28,6 +28,7 @@ V1_TOOLS = {"acrawl_status", "acrawl_estimate", "acrawl_collect", "acrawl_collec
 RESEARCH_TOOLS = {"acrawl_comment_estimate", "acrawl_collect_comments", "acrawl_research", "acrawl_evidence", "acrawl_research_export"}
 ACADEMIC_TOOLS = {"acrawl_academic_estimate", "acrawl_academic_analysis"}
 MONITOR_TOOLS = {"acrawl_monitors", "acrawl_monitor_estimate", "acrawl_monitor_create"}
+DISCOVERY_TOOLS = {"acrawl_search", "acrawl_searches", "acrawl_import_subtitles"}
 COLLECT = {"keywords": ["사과"], "sources": ["naver:news"], "start": "2026-01-01", "end": "2026-03-31"}
 
 
@@ -83,11 +84,11 @@ def child_env(**extra) -> dict:
 @pytest.mark.anyio
 async def test_tool_list_is_the_v1_table_with_annotations(acrawl):
     tools = {t.name: t.annotations for t in (await acrawl.list_tools()).tools}
-    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS
+    assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS
     assert {n for n, a in tools.items() if a.read_only_hint} == {
         "acrawl_status", "acrawl_estimate", "acrawl_jobs", "acrawl_datasets", "acrawl_docs", "acrawl_tables", "acrawl_network",
         "acrawl_textom_list", "acrawl_textom_results", "acrawl_comment_estimate", "acrawl_research", "acrawl_evidence", "acrawl_research_export",
-        "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate"}
+        "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate", "acrawl_searches"}
     assert tools["acrawl_collect"].open_world_hint and tools["acrawl_collect_academic"].open_world_hint
     assert not tools["acrawl_refine"].open_world_hint and not any(a.destructive_hint for a in tools.values())
 
@@ -237,10 +238,15 @@ async def test_web_server_serves_the_tools_over_http(tmp_path, monkeypatch):
         up = httpx.post(f"{base}/api/upload", files={"file": (src.name, src.read_bytes())}).json()
         ds = httpx.post(f"{base}/api/upload/import", json={"upload_id": up["upload_id"], "name": "사과"}).json()["id"]
         async with Client(f"{base}/mcp/") as client:
-            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS
+            assert {t.name for t in (await client.list_tools()).tools} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS
             assert (await call(client, "acrawl_status"))["web_ui"] == base
             refused = await tool_error(client, "acrawl_import_file", path=str(src))
             assert "보유데이터" in refused and f"{base}/#/collect" in refused
+            refused_subtitles = await tool_error(client, "acrawl_import_subtitles", path=str(src))
+            assert "서버 컴퓨터" in refused_subtitles and f"{base}/#/discovery" in refused_subtitles
+            discovered = await call(client, "acrawl_search", selections=[{"dataset": ds}], query="사과", mode="tfidf")
+            assert discovered["results"] and "documents" not in discovered
+            assert (await call(client, "acrawl_searches", search_id=discovered["id"]))["id"] == discovered["id"]
 
             url = (await call(client, "acrawl_export", ds_id=ds, version=1, kinds="freq"))["url"]
             assert url.startswith(f"{base}/") and not (tmp_path / "out").exists()  # 서버 컴퓨터에 파일을 쓰지 않는다
@@ -302,6 +308,37 @@ def test_acrawl_mcp_answers_over_stdio_without_importing_the_web_app(tmp_path):
         proc.stdin.close()
         proc.wait(10)
         watchdog.cancel()
-    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS
+    assert init["serverInfo"]["name"] == "acrawl" and {t["name"] for t in tools["tools"]} == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS
     imported = err.read_text()
     assert "mcp.server" in imported and "academic_crawler.web" not in imported
+
+
+@pytest.mark.anyio
+async def test_discovery_subtitle_tools_share_web_storage_and_frozen_results(acrawl, tmp_path):
+    path = tmp_path / "자막.srt"
+    path.write_text("1\n00:00:00,000 --> 00:00:01,000\n&lt;친구&gt; 사과\n\n2\n00:00:01,000 --> 00:00:02,000\n사과", encoding="utf-8")
+    preview = await call(acrawl, "acrawl_import_subtitles", path=str(path), preview_only=True)
+    assert preview["documents"][0]["start_ms"] == 0
+    assert (await call(acrawl, "acrawl_datasets"))["datasets"] == []
+    meta = await call(acrawl, "acrawl_import_subtitles", path=str(path), name="인터뷰", media_url="https://example.invalid/video")
+    assert meta["info"]["filename"] == "자막.srt" and meta["channels"] == {"media:subtitle": 2}
+    result = await call(acrawl, "acrawl_search", selections=[{"dataset": meta["id"]}], query="친구", mode="tfidf")
+    assert result["results"][0]["document"]["content"] == "<친구> 사과"
+    assert result["results"][0]["document"]["parent_url"] == "https://example.invalid/video"
+    assert (await call(acrawl, "acrawl_searches"))[0]["id"] == result["id"]
+    web.store().delete(meta["id"])
+    detail = await call(acrawl, "acrawl_searches", search_id=result["id"])
+    assert detail["stale"] and detail["results"] == result["results"]
+    assert "파일을 찾을 수 없습니다" in await tool_error(acrawl, "acrawl_import_subtitles", path=str(tmp_path / "missing.srt"))
+    assert "SRT" in await tool_error(acrawl, "acrawl_import_subtitles", path=str(tmp_path / "bad.txt"))
+    assert "selections" in await tool_error(acrawl, "acrawl_search", selections=[], query="사과")
+    assert "검색 ID" in await tool_error(acrawl, "acrawl_searches", search_id="../../datasets")
+
+
+@pytest.mark.anyio
+async def test_mcp_subtitles_bound_local_path_read(acrawl, tmp_path):
+    path = tmp_path / "large.srt"
+    with path.open("wb") as file:
+        file.truncate(20 * 1024 * 1024)
+    assert "2MiB" in await tool_error(acrawl, "acrawl_import_subtitles", path=str(path))
+    assert not (web.OUT / "uploads").exists()
