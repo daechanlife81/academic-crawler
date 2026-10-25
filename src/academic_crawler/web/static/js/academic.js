@@ -23,7 +23,7 @@ export async function render(main, params) {
       OpenAlex에는 한국 논문도 포함됩니다. 아래 표는 수집 출처의 차이를 보여줍니다.</p>
       <details ${selected.size ? "" : "open"}><summary>비교할 데이터셋 선택</summary><div class="academic_datasets">
         ${datasets.map((d) => `<label><input type="checkbox" data-ds="${esc(d.id)}" ${selected.has(d.id) ? "checked" : ""}> ${esc(d.name)} · ${fmt(d.count)}건 (${esc(Object.keys(d.channels || {}).map(sourceLabel).join(", "))})</label>`).join("") || "저장된 데이터셋이 없습니다."}
-      </div></details><button class="btn m_violet" data-analyze>관계·비교 보기</button> <a class="btn light_grey" href="#/collect">학술자료 수집</a>
+      </div></details><button class="btn violet" data-analyze>관계·비교 보기</button> <a class="btn light_grey" href="#/collect">학술자료 수집</a>
       <span data-status role="status"></span></section><div data-results></div></div>`;
   let data = null, analyzedIds = [], graphKind = "citations", worksPage = 1;
   const results = $("[data-results]", main), status = $("[data-status]", main);

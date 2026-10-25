@@ -73,12 +73,25 @@ def test_openalex_partial_results_are_saved_with_scope_and_status(api, monkeypat
     assert web.store().docs(meta["id"])[0]["cited_by_count"] == 0
     assert seen[0][0] == (BODY["keywords"], 2020, 2026, 101)
     assert seen[0][1]["use_api_key"] is False
+    listed = api.get("/api/jobs", params={"kind": "academic"}).json()[0]
+    assert listed["state"] == "done" and listed["result"]["dataset"] == meta["id"]
+    assert listed["result"] == {k: result[k] for k in ("dataset", "complete", "requests", "keywords")}
+    # 수집리스트는 저장된 데이터셋이 있으면 별도의 완료 작업 행을 만들지 않는다.
+    assert not (listed["state"] != "done" or not listed["result"].get("dataset"))
 
 
-def test_zero_results_keep_status_without_empty_dataset(api, monkeypatch):
-    monkeypatch.setattr(openalex, "collect", lambda *a, **kw: partial([]))
+@pytest.mark.parametrize("complete,reason", [(True, "complete"), (False, "http_429")])
+def test_zero_results_keep_status_without_empty_dataset(api, monkeypatch, complete, reason):
+    output = partial([])
+    output["complete"] = complete
+    output["keywords"][0].update(total=0 if complete else 500, returned=0, complete=complete, reason=reason)
+    monkeypatch.setattr(openalex, "collect", lambda *a, **kw: output)
     result = wait(api, api.post("/api/collect/academic", json=BODY).json()["jobs"][0])
-    assert not result["complete"] and "dataset" not in result and not web.store().list()
+    assert result["complete"] is complete and "dataset" not in result and not web.store().list()
+    listed = api.get("/api/jobs").json()[0]
+    assert listed["state"] == "done" and "dataset" not in listed["result"]
+    assert listed["result"]["complete"] is complete and listed["result"]["keywords"][0]["reason"] == reason
+    assert listed["result"]["keywords"][0]["returned"] == 0
 
 
 def test_kci_default_call_and_validation_remain_compatible(api, monkeypatch):
@@ -91,8 +104,28 @@ def test_kci_default_call_and_validation_remain_compatible(api, monkeypatch):
     result = wait(api, api.post("/api/collect/academic", json=legacy).json()["jobs"][0])
     assert calls == [(BODY["keywords"], 2020, 2026)]
     assert web.store().get(result["dataset"])["info"]["sources"] == ["kci:article"]
+    listed = api.get("/api/jobs").json()[0]
+    assert listed["state"] == "done" and listed["result"] == {"dataset": result["dataset"]}
     for bad in ({"provider": "other"}, {"limit": 1001}, {"start_year": 2027}, {"keywords": ["x", "x"]}):
         assert api.post("/api/collect/academic", json={**BODY, **bad}).status_code in (400, 422)
+
+
+def test_jobs_list_exposes_only_small_academic_status_and_preserves_other_jobs(api):
+    common = {"title": "fixture", "state": "done", "message": "완료", "ds": "", "created": "2026-10-25T00:00:00",
+              "file": "/private/results.xlsx"}
+    web.JOBS["academic"] = {**common, "id": "academic", "kind": "academic", "result": {
+        "dataset": "123456abcdef", "complete": False, "requests": 2, "docs": [{"content": "large"}],
+        "table": {"rows": ["large"]}, "file": "/private/analysis.json", "scope": "not needed in job list",
+        "keywords": [{"keyword": str(i), "total": 1000, "returned": 1, "requests": 2, "complete": False,
+                      "reason": "http_429", "file": "/private/detail.json", "table": ["large"]} for i in range(8)]}}
+    web.JOBS["analysis"] = {**common, "id": "analysis", "kind": "analysis", "result": {"table": ["large"]}}
+    rows = {row["id"]: row for row in api.get("/api/jobs").json()}
+    assert "file" not in rows["academic"] and "file" not in rows["analysis"] and "result" not in rows["analysis"]
+    summary = rows["academic"]["result"]
+    assert set(summary) == {"dataset", "complete", "requests", "keywords"} and len(summary["keywords"]) == 5
+    assert all(set(k) == {"keyword", "total", "returned", "requests", "complete", "reason"} for k in summary["keywords"])
+    assert "/private/" not in json.dumps(rows)
+    assert [r["id"] for r in api.get("/api/jobs", params={"kind": "analysis"}).json()] == ["analysis"]
 
 
 def academic_datasets():

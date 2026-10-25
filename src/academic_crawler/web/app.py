@@ -176,7 +176,19 @@ def submit(title: str, fn, *args, kind: str = "", ds: str = "") -> dict:
 @app.get("/api/jobs")
 def jobs_list(kind: str = ""):
     # created 는 초 단위라 같은 초에 만든 작업은 나중에 만든 것이 앞에 오도록 최신 순으로 훑은 뒤 안정 정렬한다
-    rows = [{k: v for k, v in j.items() if k not in ("file", "result")} for j in reversed(JOBS.values()) if not kind or j["kind"] == kind]
+    rows = []
+    for job in reversed(JOBS.values()):
+        if kind and job["kind"] != kind:
+            continue
+        row = {k: v for k, v in job.items() if k not in ("file", "result")}
+        if job["kind"] == "academic" and isinstance(job.get("result"), dict):
+            result = job["result"]
+            row["result"] = {k: result[k] for k in ("dataset", "complete", "requests") if k in result}
+            if isinstance(result.get("keywords"), list):
+                row["result"]["keywords"] = [
+                    {k: item[k] for k in ("keyword", "total", "returned", "requests", "complete", "reason") if k in item}
+                    for item in result["keywords"][:5] if isinstance(item, dict)]
+        rows.append(row)
     return sorted(rows, key=lambda j: j["created"], reverse=True)[:50]
 
 
