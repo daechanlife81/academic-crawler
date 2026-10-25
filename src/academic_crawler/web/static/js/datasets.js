@@ -62,7 +62,7 @@ export function channelKind(m) {
   }
   return Object.entries(groups).map(([p, ks]) => `${sourceLabel(p)}${ks.some(Boolean) ? `(${ks.filter(Boolean).join(",")})` : ""}`).join(" ");
 }
-const researchActions = (m) => `<div class="pd20"><a class="btn light_grey" href="#/research?ds=${esc(m.id)}">연구·근거</a> <a class="btn light_grey" href="#/monitors?ds=${esc(m.id)}">이 조건으로 모니터링</a>${Object.keys(m.channels || {}).some((s) => /^(kci|openalex):/.test(s)) || m.origin === "academic" ? ` <a class="btn light_grey" href="#/academic?ds=${esc(m.id)}">학술 관계·비교</a>` : ""}${Object.keys(m.channels || {}).some((s) => s === "youtube" || s === "youtube:video") ? ` <a class="btn light_grey" href="#/youtube-comments?ds=${esc(m.id)}">YouTube 댓글 수집</a>` : ""}</div>`;
+const researchActions = (m) => `<div class="pd20"><a class="btn light_grey" href="#/research?ds=${esc(m.id)}">연구·근거</a> <a class="btn light_grey" href="#/discovery?ds=${esc(m.id)}">문서·자막 탐색</a> <a class="btn light_grey" href="#/monitors?ds=${esc(m.id)}">이 조건으로 모니터링</a>${Object.keys(m.channels || {}).some((s) => /^(kci|openalex):/.test(s)) || m.origin === "academic" ? ` <a class="btn light_grey" href="#/academic?ds=${esc(m.id)}">학술 관계·비교</a>` : ""}${Object.keys(m.channels || {}).some((s) => s === "youtube" || s === "youtube:video") ? ` <a class="btn light_grey" href="#/youtube-comments?ds=${esc(m.id)}">YouTube 댓글 수집</a>` : ""}</div>`;
 const termOf = (m) => (m.info?.start ? `${m.info.start}~${m.info.end}` : m.period ? `${m.period[0]}~${m.period[1]}` : "-");
 
 export async function render(main, params) {

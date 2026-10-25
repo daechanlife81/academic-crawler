@@ -14,7 +14,7 @@ acrawl 은 TEXTOM(빅데이터 텍스트 분석 플랫폼)을 개인 용도로 �
 - Codex 는 한 번 등록한다: `codex mcp add acrawl -- uv --directory <저장소 경로> run acrawl mcp`
 - 웹 화면은 `uv run acrawl web` 으로 켠다 (기본 포트 3001). `acrawl_status` 의 `web_ui` 가 이 주소다. MCP 서버는 웹 서버 없이 돈다.
 - 다른 컴퓨터에서는 켜 둔 `acrawl web` 의 `/mcp/` 로 등록한다: `claude mcp add --transport http acrawl http://<서버 IP>:3001/mcp/`, `codex mcp add acrawl --url http://<서버 IP>:3001/mcp/`.
-  이렇게 연결하면 `acrawl_import_file` 은 쓸 수 없어 사용자가 웹 화면 보유데이터 탭에서 올리고, `acrawl_export` 는 파일 대신 내려받는 `url` 을 돌려준다. 작업은 웹 서버에서 돌아 웹 화면에 '수집중' 행으로 보인다.
+  이렇게 연결하면 `acrawl_import_file`·`acrawl_import_subtitles`의 로컬 경로는 쓸 수 없어 사용자가 웹 화면 보유데이터 탭·문서·자막 탐색에서 올리고, `acrawl_export` 는 파일 대신 내려받는 `url` 을 돌려준다. 작업은 웹 서버에서 돌아 웹 화면에 '수집중' 행으로 보인다.
 
 ## MCP 로 작업하는 순서
 
@@ -65,5 +65,25 @@ TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 
 - 리뷰·커뮤니티 파일의 평점·원본 ID·부모 ID를 유지하려면 웹의 열 매핑 가져오기 또는 `acrawl research import 파일 mapping.json --preset review`를 쓴다. 기존 업로드 방식은 유지된다.
 - `acrawl_research(ds_id, run_id?)`는 저장된 연구 실행과 수정 이력을 읽는다. `acrawl_evidence`는 실행 당시 원문을 단어·토픽·속성별로 조회하고 재분석하지 않는다. `acrawl_research_export`는 JSON/XLSX/ZIP 다운로드 URL을 돌려준다.
 - 유료 속성별 감성 실행은 MCP에 없다. 웹의 속성별 감성 화면 또는 `acrawl research prepare` → 마스킹 검토 → `acrawl research run`을 쓴다. 실행 전에 전송 문장·속성 기준과 예상 사용량을 확인한다. `suggest`도 먼저 전송 표본을 준비하며, 실제 자동 제안은 승인한 실행에서만 한다.
-- 댓글·리뷰의 첫 정제에서는 중복제거가 꺼져 있다. 동일 문구를 쓴 서로 다른 응답을 임의로 지우지 않기 위함이다.
+- 댓글·리뷰·자막의 첫 정제에서는 중복제거가 꺼져 있다. 동일 문구를 쓴 서로 다른 응답·자막 구간을 임의로 지우지 않기 위함이다.
 - 연구 실행은 데이터셋의 `research/<run_id>/`에 저장된다. 정제 버전 변경·삭제 뒤에도 스냅샷은 남고 `stale`로 표시된다. 데이터셋 삭제 시에는 함께 삭제된다. 서버 재시작 후 완료/부분 결과 조회는 되지만 중단된 외부 호출은 자동 재개하지 않는다.
+
+## 로컬 문서·자막 탐색
+
+- 웹 **문서·자막 탐색**, CLI `acrawl discovery`, MCP는 같은 로컬 API·저장소를 쓴다. 데이터셋 1~5개를 각각 원문(`version:null`) 또는 저장된 정제 버전으로 선택한다. 외부 API·유료 호출·모델 다운로드는 없다. 데이터셋 링크로 미리 선택해도 자동 검색하지 않는다.
+- `acrawl_search(selections=[{"dataset":"DATASET_ID","version":null}], query="디지털 웰빙", mode="lsa", limit=20)`는 탐색 결과를 저장하는 쓰기 도구다. `mode="tfidf"`는 표현 유사도 기준선이다. LSA는 선택한 자료에서만 연관성을 배우며 사전 학습 동의어·다국어 모델이 아니다. 코사인 점수는 상대적 유사도이며 신뢰도·사실 판정이 아니다. 작은 자료는 TF-IDF로 전환한다. 어휘에 없는 검색어·양의 유사도 없음은 빈 결과이고 오류가 아니다.
+- 고정 한도: 검색어는 앞뒤 공백 제외 1~500자, 결과 1~100건(기본 20건), 포함 문서 최대 5,000개·검색 문자열 최대 5,000,000자다. 초과하면 표본을 뽑지 않고 거절한다. 원문은 제목·본문·영문 초록, 정제 버전은 저장된 토큰을 사용하고 빈 토큰 행은 제외한다. 검색어는 같은 문자 벡터화로 비교하고 형태소 분석을 다시 하지 않는다. TF-IDF는 문자 `char_wb` 2~4그램·최대 어휘 20,000개·`sublinear_tf=True`, LSA 성분은 `min(64,max(2,문서수//5),문서수-1,어휘수-1)`·`random_state=0`이다. 선택 어휘 밖의 표현은 검색되지 않을 수 있다.
+- `acrawl_searches()`는 최근 50건 기록, `acrawl_searches(search_id="SEARCH_ID")`는 저장 당시 근거를 읽는다. 원문·선택 버전 메타데이터·검색어·설정·라이브러리 버전·해시·순위 결과는 웹 데이터 경로 `searches/<id>.json`에 고정 저장한다. 원본 수정·삭제·서버 재시작 뒤에도 남고 현재 자료가 달라지거나 없어지면 `stale`이다. 기록 조회·`/api/discovery/searches/<id>/export`의 JSON 다운로드는 재계산하지 않는다. HTTP 조회는 전체 자료 스냅샷을 생략하나 순위 결과의 원문은 제공하며, JSON 다운로드는 전체 스냅샷을 포함한다. 새 검색마다 제한된 범위의 인덱스를 다시 계산하고 원문을 복사한다. 실행 가능한 모델 인덱스나 자동 삭제는 없고 CPU·디스크 사용량이 늘어난다.
+- `acrawl_import_subtitles(path="/absolute/path/captions.vtt", name="강의 자막", media_url="https://example.org/lecture", preview_only=true)`로 UTF-8 SRT/WebVTT(BOM 허용)를 전체 검증하고 첫 20개 구간을 확인한다. `preview_only=false`는 별도 로컬 데이터셋을 만든다. 파일 최대 2MiB·5,000개 구간이다. WebVTT 헤더·선택적 ID/설정과 NOTE/STYLE/REGION을 지원하되 표시용 블록은 검색하지 않는다. 잘못된 시간·본문 누락·종료가 시작 이하인 구간·인코딩 오류는 조용히 버리지 않고 거절한다. 완전한 자막 재생 엔진은 아니다. 경로 가져오기는 stdio 전용이고 HTTP MCP에서는 웹 자막 패널에 올린다.
+- 자막의 `source=media:subtitle`, `kind=transcript`, `cue_id`, `start_ms`/`end_ms`, 파일 SHA256·순번 기반 ID, 이름/참조 URL과 원문 출처를 보존한다. 파일명·해시는 데이터셋 정보에 남고 서버 파일 경로는 제공하지 않는다. 반복 문구·겹침·순서·0초 시작을 유지하고 날짜·화자는 추정하지 않는다. 기존 정제·연구·내보내기를 쓸 수 있으며 첫 정제는 중복제거가 꺼져 있다. HTTP(S) 미디어 URL은 참조일 뿐 내려받거나 재생·삽입하지 않는다.
+- 자동 음성 인식(ASR)·영상/음원 다운로드·사전 학습 다국어 임베딩·시각 분석·답변 생성은 후속 작업이다.
+
+```bash
+uv run acrawl discovery search DATASET_A DATASET_B --query "디지털 웰빙" --mode lsa
+uv run acrawl discovery search DATASET_ID --version 1 --query "시간 관리" --mode tfidf -o search.json
+uv run acrawl discovery history
+uv run acrawl discovery show SEARCH_ID
+uv run acrawl discovery export SEARCH_ID search.json
+uv run acrawl discovery subtitles captions.vtt --preview-only
+uv run acrawl discovery subtitles captions.srt --name "강의 자막" --media-url "https://example.org/lecture"
+```

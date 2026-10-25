@@ -410,9 +410,33 @@ uv run acrawl research export DATASET_ID RUN_ID research.zip
 
 MCP에는 `acrawl_comment_estimate`, `acrawl_collect_comments`, `acrawl_research`, `acrawl_evidence`, `acrawl_research_export`를 추가했다. 기존 도구와 기본 인자는 유지한다. 유료 속성분석 실행은 MCP에 노출하지 않는다. HTTP MCP에서는 연구 패키지를 URL로 받으며 서버가 실행 중이어야 한다.
 
-의미 검색·음성/영상 분석은 후속 단계다. OpenAlex·학술 관계와 자동 모니터링은 아래 기능으로 추가했다.
+로컬 LSA·TF-IDF 탐색과 자막 파일 가져오기는 아래 **문서·자막 탐색**에서 제공한다. 사전 학습 임베딩·자동 음성 인식·영상 분석은 후속 단계다. OpenAlex·학술 관계와 자동 모니터링도 아래 기능으로 추가했다.
 
 생성 백엔드는 Copilot → Codex 순서다. 외부 전송용 subprocess에는 저장소·도구 사용 권한을 주지 않으며, 인증 파일을 복사하지 않는다. Copilot은 환경변수 또는 OS 인증 저장소의 인증을 이용한다. Codex CLI가 빈 도구 목록을 증명하지 못하면 폴백을 실행하지 않고 `tools_not_disabled`로 표시한다. 이 경우 속성 기준은 직접 입력할 수 있다.
+
+## 문서·자막 탐색: 로컬 유사도와 시간 구간
+
+수집 메뉴의 **문서·자막 탐색**에서 저장한 데이터셋 1~5개와 각각의 수집 원문 또는 정제 버전을 고른다. 수집리스트의 같은 이름 버튼은 데이터셋만 미리 선택하며, **선택 자료 탐색**을 누를 때 계산한다. 외부 검색·API·유료 호출·모델 다운로드는 없다.
+
+- **방식과 해석**: LSA는 선택 자료의 문자 표현에서 연관성을 배우고, TF-IDF는 표현 유사도를 비교한다. 사전 학습한 언어 모델이 아니므로 일반적인 동의어·다국어 검색을 보장하지 않는다. 코사인 점수는 선택 자료 안의 상대적 유사도이며 신뢰도·사실 판정이 아니다. 자료나 검색어가 다르면 점수를 직접 비교하지 않는다. 작은 자료에서 LSA 성분을 2개 이상 만들 수 없으면 TF-IDF로 전환하고 이유를 표시한다. 어휘에 없는 검색어 또는 양의 유사도가 없는 경우 빈 결과를 반환한다.
+- **입력과 고정 한도**: 검색어는 앞뒤 공백을 뺀 1~500자, 결과는 1~100건(기본 20건)이다. 검색에 포함되는 문서 최대 5,000개·검색 문자열 최대 5,000,000자이며, 초과하면 일부만 뽑지 않고 오류를 돌려준다. 원문은 제목·본문·영문 초록을 사용한다. 정제 버전은 저장한 토큰 문자열로 검색하고 빈 토큰 행은 제외한다. 검색어도 같은 문자 벡터화로 비교하며 형태소 분석을 다시 하지 않는다. 문자 TF-IDF 설정은 `char_wb`, 2~4그램, `max_features=20000`, `sublinear_tf=True`다. 선택 어휘 밖의 표현은 찾지 못할 수 있다. LSA 성분 수는 `min(64, max(2, 문서수//5), 문서수-1, 어휘수-1)`, 난수 시드는 0이다.
+- **근거와 보존**: 결과마다 당시 제목·원문·원래 URL·현재 소유 데이터셋/문서 번호/정제 버전·상속 원문 참조를 보여준다. 완료한 탐색은 선택 자료와 메타데이터, 계산 설정·라이브러리 버전, 검색어, 입력/자료 해시와 결과를 웹 데이터 경로의 `searches/<id>.json`에 고정 저장한다. 최근 50건 목록·기록 조회·JSON 다운로드는 재검색하지 않는다. 원본 수정·삭제와 서버 재시작 뒤에도 저장된 근거는 남으며, 현재 자료가 달라졌거나 없어지면 `stale`로 표시한다. HTTP 조회에서는 전체 자료 스냅샷을 생략하고 순위 결과의 원문은 제공하며, JSON 내보내기에는 전체 스냅샷이 포함된다. 실행 가능한 pickle/joblib 인덱스는 저장하지 않는다. 새 검색마다 제한된 범위의 인덱스를 다시 계산하고 원문을 복사하므로 CPU·디스크 사용량이 늘어난다. 기록은 자동 삭제하지 않는다.
+- **자막 가져오기**: UTF-8 SRT·WebVTT(`.srt`·`.vtt`, BOM 허용), 최대 2MiB·5,000개 구간을 전체 검증한 뒤 첫 20개 구간의 시간·원문을 미리 본다. 이름과 선택적인 HTTP(S) 미디어 참조 URL을 입력해 별도 로컬 데이터셋으로 만든다. WebVTT의 헤더·선택적 구간 ID/설정·NOTE/STYLE/REGION 블록을 지원하며 표시용 블록은 검색에서 제외한다. 완전한 자막 재생 엔진은 아니다. 잘못된 시간·본문 누락·종료가 시작 이하인 구간·지원하지 않는 인코딩은 조용히 버리지 않고 거절한다. 반복 문구·겹치는 시간·파일 순서·0초 시작을 유지한다.
+- **시간 메타데이터**: 자막 문서는 `kind=transcript`, `source=media:subtitle`, 원래 `cue_id`, `start_ms`/`end_ms`를 가진다. 파일 SHA256과 순번으로 안정적인 ID를 만들고, 파일명·해시는 데이터셋 정보에 남긴다. 지정한 이름/URL은 `parent_title`/`parent_url`과 참조 URL로 보관한다. 날짜·화자는 추정하지 않는다. 정제·내보내기에도 시간과 원문 참조를 유지하고 첫 정제는 중복제거를 꺼 둔다. 가져온 뒤 기존 수집리스트·정제·연구 도구를 쓴다. URL을 재생·삽입하거나 미디어를 내려받지 않는다.
+
+```bash
+uv run acrawl discovery search DATASET_A DATASET_B --query "디지털 웰빙" --mode lsa
+uv run acrawl discovery search DATASET_ID --version 1 --query "시간 관리" --mode tfidf -o search.json
+uv run acrawl discovery history
+uv run acrawl discovery show SEARCH_ID
+uv run acrawl discovery export SEARCH_ID search.json
+uv run acrawl discovery subtitles captions.vtt --preview-only
+uv run acrawl discovery subtitles captions.srt --name "강의 자막" --media-url "https://example.org/lecture"
+```
+
+MCP는 `acrawl_search(selections=[{"dataset":"DATASET_ID","version":null}], query="디지털 웰빙", mode="lsa", limit=20)`로 로컬 탐색을 실행·저장한다. 기록 저장 작업이므로 쓰기 도구다. `acrawl_searches()`는 최근 기록, `acrawl_searches(search_id="SEARCH_ID")`는 저장된 결과를 읽는 도구다. `acrawl_import_subtitles(path="/absolute/path/captions.vtt", name="강의 자막", media_url="https://example.org/lecture", preview_only=true)`로 미리보고, `preview_only=false`로 별도 데이터셋을 만든다. 로컬 경로 가져오기는 stdio MCP에서만 지원한다. HTTP MCP에서는 웹 자막 패널에 파일을 올린다. 기존 MCP 도구의 인자·기본값은 유지한다.
+
+사전 학습 다국어 임베딩, 자동 음성 인식(ASR), 영상·음원 다운로드, 시각 분석과 답변 생성은 아직 제공하지 않는다.
 
 ## 학술 확장: OpenAlex·DOI·인용·공저자
 

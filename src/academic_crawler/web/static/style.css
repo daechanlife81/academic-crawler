@@ -1054,6 +1054,12 @@ select.w15p { width: 96px; }
 .research .research_badge { padding: 2px 8px; border-radius: 4px; background: #f0edf6; font-size: 12px; }
 .research .research_link { border: 0; background: none; padding: 2px; color: #66518d; text-decoration: underline; cursor: pointer; }
 .research .research_grow { flex: 1; min-width: 200px; }
+.discovery_page fieldset { padding: 12px; border: 1px solid var(--line); }
+.discovery_page legend { padding: 0 6px; }
+.discovery_page .discovery_datasets { max-height: 320px; overflow: auto; margin: 12px 0; }
+.discovery_page .discovery_dataset { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.research .discovery_choice { flex: 1; flex-direction: row; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.discovery_page .discovery_dataset select { width: 230px; flex-shrink: 0; }
 .research a:not(.btn) { color: #66518d; text-decoration: underline; }
 .research pre { max-height: 320px; overflow: auto; padding: 12px; background: #f6f5f8; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .research details { margin: 12px 0; }
@@ -1064,4 +1070,5 @@ select.w15p { width: 96px; }
   .research { padding: 12px; }
   .research .research_card { padding: 16px; }
   .research .research_pair, .research .research_tax_row { grid-template-columns: 1fr; }
+  .discovery_page .discovery_dataset { flex-wrap: wrap; }
 }
