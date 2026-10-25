@@ -273,8 +273,9 @@ html, body { height: 100%; }
 em { font-style: normal; }
 #header { grid-area: head; position: relative; z-index: 20; display: flex; align-items: center; height: 60px; background: #fff; border-bottom: 1px solid var(--line); }
 #logo { flex: none; width: var(--gnb); height: 60px; display: flex; align-items: center; justify-content: center; background: var(--navy); border-top-right-radius: 120px; transition: width 0.1s; }
-#logo a { color: #fff; text-decoration: none; font: 800 22px/1 var(--font); letter-spacing: 0.08em; }
+#logo a { color: #fff; text-decoration: none; font: 800 22px/1 var(--font); letter-spacing: 0.08em; text-transform: uppercase; }
 #logo a b { color: #57cddf; font-weight: 800; }
+#logo a .full { margin-right: 28px; }  /* 오른쪽 위 둥근 모서리 때문에 가운데보다 조금 왼쪽에 둔다 */
 #logo a .mini { display: none; }
 #btn_gnb { flex: none; width: 60px; height: 60px; border: 0; background: none; color: #ccc; cursor: pointer; }
 #btn_gnb:hover { color: var(--navy); }
@@ -789,7 +790,7 @@ select.w15p { width: 96px; }
 /* ── 분석 콘솔 (새 창, TEXTOM /analyze_ · analysis.css 값) ── */
 .console_page { min-height: 100vh; background: #fff; }
 .console_head { display: flex; align-items: center; height: 60px; background: var(--navy); color: #fff; border-bottom: 1px solid #ddd; }
-.console_head .c_logo { display: flex; align-items: center; justify-content: center; width: 233px; height: 100%; color: #fff; font: 800 22px/1 var(--font); letter-spacing: 0.08em; text-decoration: none; }
+.console_head .c_logo { display: flex; align-items: center; justify-content: center; width: 233px; height: 100%; color: #fff; font: 800 22px/1 var(--font); letter-spacing: 0.08em; text-decoration: none; text-transform: uppercase; }
 .console_head .c_logo b { color: #57cddf; }
 .console_head .c_home { display: grid; place-items: center; height: 100%; padding: 0 20px; color: #fff; font-size: 16px; border-left: 1px solid #645774; border-right: 1px solid #645774; }
 .console_head .c_title { margin-left: 24px; font: 800 20px var(--font-h); }
