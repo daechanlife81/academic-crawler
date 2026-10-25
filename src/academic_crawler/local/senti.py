@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..fileio import locked, write_text_atomic
+
 LABELS = ("긍정", "중립", "부정")
 POLARITY = {"긍정": "대상에 대해 좋다·만족·추천·기대 등 호의적인 태도",
             "중립": "사실 전달·정보·설명 위주로 뚜렷한 호오가 없음",
@@ -152,8 +154,10 @@ def jev_words(token_docs: list[dict], top: int = 300, progress=None) -> dict[str
             e = r.answers["emotion"]
             cache[w] = {"emotion": e.choice, "probability": round(float(e.confidence), 4),
                         "intensity": round(float(r.answers["intensity"].score) + 1, 4)}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        with locked(path.with_suffix(".lock")):  # 같이 도는 다른 감성어휘 작업이 보탠 단어를 덮어쓰지 않게 다시 읽어 합친다
+            if path.is_file():
+                cache = {**json.loads(path.read_text(encoding="utf-8")), **cache}
+            write_text_atomic(path, json.dumps(cache, ensure_ascii=False))
     hits = [(w, n, cache[w]["emotion"]) for w, n in freq if cache[w]["emotion"] in EMO_POLARITY]
     total = sum(n for _, n, _ in hits)
     pct = lambda n: round(n / total * 100, 2) if total else 0.0  # noqa: E731

@@ -11,11 +11,18 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..fileio import locked, write_text_atomic
+
 NAME = re.compile(r"^[\w가-힣 .()\-]{1,40}$")
 
 
 def root() -> Path:
     return Path(os.environ.get("ACRAWL_DICT_DIR", "data/dict"))
+
+
+def _lock():
+    # 사전 폴더 전체에 잠금 하나: move 가 그룹 두 개를 함께 바꾸고, CLI 와 웹이 같은 파일을 쓴다
+    return locked(root() / ".lock")
 
 
 def _path(name: str) -> Path:
@@ -40,71 +47,79 @@ def load(name: str) -> list[dict]:
         raise KeyError(f"사전 그룹을 찾을 수 없습니다: {name}")
     rows = []
     for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
         before, after, use, created = (line.split("\t") + ["", "Y", ""])[:4]
+        if not before.strip():  # 빈 변경할단어(예전에 셀 안 줄바꿈으로 생긴 행)는 모든 띄어쓰기를 바꾸는 규칙이 된다
+            continue
         rows.append({"before": before, "after": after, "use": use != "N", "created": created})
     return rows
 
 
 def save(name: str, rows: list[dict]) -> None:
-    path = _path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(f"{r['before']}\t{r['after']}\t{'Y' if r['use'] else 'N'}\t{r['created']}\n" for r in rows),
-                    encoding="utf-8")
+    write_text_atomic(_path(name), "".join(f"{r['before']}\t{r['after']}\t{'Y' if r['use'] else 'N'}\t{r['created']}\n"
+                                           for r in rows))
 
 
 def create(name: str) -> None:
-    if _path(name).exists():
-        raise ValueError(f"이미 있는 그룹입니다: {name}")
-    save(name, [])
+    with _lock():
+        if _path(name).exists():
+            raise ValueError(f"이미 있는 그룹입니다: {name}")
+        save(name, [])
 
 
 def delete(name: str) -> None:
-    load(name)
-    _path(name).unlink()
+    with _lock():
+        load(name)
+        _path(name).unlink()
 
 
 def add(name: str, pairs: list[tuple[str, str]]) -> int:
     """단어를 추가한다. 같은 변경할단어가 있으면 새 수정단어로 바꾼다(최근 등록 우선). 그룹이 없으면 만든다."""
-    rows = load(name) if _path(name).is_file() else []
     now = datetime.now().isoformat(timespec="seconds")
     new = {}
     for before, after in pairs:
-        before, after = before.strip(), (after or "").strip()
+        # 셀 안 줄바꿈·탭도 띄어쓰기 하나로 (TSV 의 칸·줄 구분자가 단어 안에 들어가지 않게)
+        before, after = " ".join(before.split()), " ".join((after or "").split())
         if before and before != after:
             new[before] = {"before": before, "after": after, "use": True, "created": now}
-    save(name, [r for r in rows if r["before"] not in new] + list(new.values()))
+    with _lock():
+        rows = load(name) if _path(name).is_file() else []
+        save(name, [r for r in rows if r["before"] not in new] + list(new.values()))
     return len(new)
 
 
 def remove(name: str, befores: list[str]) -> None:
     drop = set(befores)
-    save(name, [r for r in load(name) if r["before"] not in drop])
+    with _lock():
+        save(name, [r for r in load(name) if r["before"] not in drop])
 
 
 def move(name: str, befores: list[str], to: str) -> int:
-    """고른 단어를 다른 그룹으로 옮긴다 (옮겨 간 그룹에서는 최근 등록으로 덮는다)."""
+    """고른 단어를 다른 그룹으로 옮긴다 (옮겨 간 그룹에서는 최근 등록으로 덮는다). 같은 그룹이면 그대로 둔다."""
     pick = set(befores)
-    rows = load(name)
-    target = load(to)
-    moving = [r for r in rows if r["before"] in pick]
-    save(to, [r for r in target if r["before"] not in pick] + moving)
-    save(name, [r for r in rows if r["before"] not in pick])
-    return len(moving)
+    with _lock():
+        rows = load(name)
+        if to == name:
+            return 0
+        target = load(to)
+        moving = [r for r in rows if r["before"] in pick]
+        save(to, [r for r in target if r["before"] not in pick] + moving)
+        save(name, [r for r in rows if r["before"] not in pick])
+        return len(moving)
 
 
 def rename(name: str, new: str) -> None:
-    rows = load(name)
-    if _path(new).exists():
-        raise ValueError(f"이미 있는 그룹입니다: {new}")
-    save(new, rows)
-    _path(name).unlink()
+    with _lock():
+        rows = load(name)
+        if _path(new).exists():
+            raise ValueError(f"이미 있는 그룹입니다: {new}")
+        save(new, rows)
+        _path(name).unlink()
 
 
 def set_use(name: str, befores: list[str], use: bool) -> None:
     pick = set(befores)
-    save(name, [{**r, "use": use} if r["before"] in pick else r for r in load(name)])
+    with _lock():
+        save(name, [{**r, "use": use} if r["before"] in pick else r for r in load(name)])
 
 
 def import_table(name: str, path: Path) -> int:
