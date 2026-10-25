@@ -30,10 +30,10 @@ Interfaces:
 - semantic.search(documents:list[dict], query:str, *, mode:str='lsa', limit:int=20)->dict. Inputs already have dataset, dataset_name, version plus standard document fields; raw uses title/content/abstract_en, refined uses joined tokens (skip empty). Output {query,mode,method,parameters,coverage:{included,excluded,characters},notice:list[str],results:[{rank,score,document:full_input_row}]}. Include sklearn version and effective components in parameters. Follow spec's exact bounds/vectorizer/components/zero rules; stable ordering. Raise ValueError on invalid inputs/oversize; all-text-empty returns zero results with notice. Keep corpus originals unchanged.
 - transcripts.parse(data:bytes, filename:str, *, name:str='', media_url:str='')->dict. Validate SRT/VTT extension, UTF-8,2MiB/5000 bounds, supported syntax and HTTP(S) reference. Return {documents:list[dict],info:{kind:'transcript',filename,file_sha256,format,cue_count,media_url,media_title},notice:list[str]}. Name falls back to filename stem. Do not open paths or network. Input cue errors include safe cue/line numbers only, not arbitrary text. Keep file order/repeats/overlaps/zero and stable IDs; strip markup/entities safely. Add kind transcript and cue_id/start_ms/end_ms to metadata allowlist; validate paired times and end>start.
 
-- [ ] Add tests for every core requirement, including numerical finite results and no mutations, deterministic ranking, unknown query, selected-version token exclusions, duplicate numbers in different datasets, limits, safe metadata roundtrip and subtitle malformed/overlapping/repeated/header/settings/blocks/BOM/Unicode/URL cases.
-- [ ] Implement cores with installed libraries/stdlib and existing cleaning helpers.
-- [ ] Run `uv run pytest -q tests/test_semantic.py tests/test_transcripts.py tests/test_store.py tests/test_local.py`; new-file Ruff. Record output in task1 report.
-- [ ] Controller commit/review gate before dependency task2.
+- [x] Add tests for every core requirement, including numerical finite results and no mutations, deterministic ranking, unknown query, selected-version token exclusions, duplicate numbers in different datasets, limits, safe metadata roundtrip and subtitle malformed/overlapping/repeated/header/settings/blocks/BOM/Unicode/URL cases.
+- [x] Implement cores with installed libraries/stdlib and existing cleaning helpers.
+- [x] Run `uv run pytest -q tests/test_semantic.py tests/test_transcripts.py tests/test_store.py tests/test_local.py`; new-file Ruff. Record output in task1 report.
+- [x] Controller commit/review gate before dependency task2.
 
 ## Task 2: Durable search API, subtitle API, CLI/MCP
 
@@ -46,18 +46,18 @@ Interfaces:
 - acrawl discovery search DATASET... --query TEXT --mode lsa|tfidf --version N(optional, only one dataset) [-o result.json]; history/show/export; subtitles FILE [--name][--media-url][--preview-only]. Same existing mcp_server._api bootstrap. Validate extension before output, use JSON only. Import preview printed; import creates separate dataset, no external approval prompt.
 - MCP acrawl_search(selections:list[dict],query,mode='lsa',limit=20) returns API saved search (write annotations). acrawl_searches(search_id?=None) read-only history/detail. acrawl_import_subtitles(path,name?,media_url?,preview_only=False) stdio local-path upload; HTTP path mode blocked just like existing import_file. Do not change existing schemas/defaults.
 
-- [ ] API tests with temporary stores/mocked models/network: snapshot/current stale/missing sources/exports/restart, invalid IDs/versions/query/duplicate selections/bounds, no hidden sampling, path safety and subtitle preview->import metadata retention.
-- [ ] CLI/MCP tests for shared storage/bootstrap, annotations and HTTP import guard; update tool count expectations. Run targeted core/API/MCP tests and Ruff new files. Record exact results.
-- [ ] Controller commit and task-scoped review.
+- [x] API tests with temporary stores/mocked models/network: snapshot/current stale/missing sources/exports/restart, invalid IDs/versions/query/duplicate selections/bounds, no hidden sampling, path safety and subtitle preview->import metadata retention.
+- [x] CLI/MCP tests for shared storage/bootstrap, annotations and HTTP import guard; update tool count expectations. Run targeted core/API/MCP tests and Ruff new files. Record exact results.
+- [x] Controller commit and task-scoped review.
 
 ## Task 3: Web UI and documentation
 
 Ownership: new web/static/js/discovery.js; app.js route, index.html nav, datasets.js actions, refine.js transcript-only default, minimal style.css additions; README and .agents/skills/acrawl/SKILL.md. You are not alone; do not revert others' edits. No subagents/commits/live calls.
 
-- [ ] Route #/discovery?ds=... at **문서·자막 탐색**, nav in collection. Dataset action opens prefilled dataset. Choose1..5 datasets and raw/version, query, LSA/TF-IDF, limit; show explicit local-only/corpus-dependent notice. Submit API, disable while pending, render effective method/coverage/scores/escaped original evidence/current owner refs/provenance/transcript ranges and safe HTTP(S) reference links. Explain scores not confidence; unknown vocab/empty results not error. History selection and JSON download use frozen saved results; stale notice on old evidence. Guard late responses and leaving page using request sequence/token.
-- [ ] Subtitle panel upload .srt/.vtt, preview first20 cue times and text; name/media URL then create separate dataset, link ordinary dataset/refine page. Show no audio recognition/media downloading. Preserve zero times, do not embed arbitrary URLs or autoplay. Repeated cue refinement defaults dedup off for transcript kind only; retain prior review/comment behavior.
-- [ ] README/skill explain modes, fixed bounds, vocabulary/corpus limitations, timestamp metadata, frozen searches and growth, CLI/MCP examples, and remaining ASR/pretrained/media work. Change previous future-phase wording accurately.
-- [ ] Changed JS syntax checks; backend regressions for any exposed defaults if needed. Controller synthetic browser QA then full regression and final whole-phase review.
+- [x] Route #/discovery?ds=... at **문서·자막 탐색**, nav in collection. Dataset action opens prefilled dataset. Choose1..5 datasets and raw/version, query, LSA/TF-IDF, limit; show explicit local-only/corpus-dependent notice. Submit API, disable while pending, render effective method/coverage/scores/escaped original evidence/current owner refs/provenance/transcript ranges and safe HTTP(S) reference links. Explain scores not confidence; unknown vocab/empty results not error. History selection and JSON download use frozen saved results; stale notice on old evidence. Guard late responses and leaving page using request sequence/token.
+- [x] Subtitle panel upload .srt/.vtt, preview first20 cue times and text; name/media URL then create separate dataset, link ordinary dataset/refine page. Show no audio recognition/media downloading. Preserve zero times, do not embed arbitrary URLs or autoplay. Repeated cue refinement defaults dedup off for transcript kind only; retain prior review/comment behavior.
+- [x] README/skill explain modes, fixed bounds, vocabulary/corpus limitations, timestamp metadata, frozen searches and growth, CLI/MCP examples, and remaining ASR/pretrained/media work. Change previous future-phase wording accurately.
+- [x] Changed JS syntax checks; backend regressions for any exposed defaults if needed. Controller synthetic browser QA then full regression and final whole-phase review.
 
 ## Ledger
 - Preflight8b96f25, clean feature branch feat/research-evidence; prior384 tests pass.
