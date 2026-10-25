@@ -1,10 +1,15 @@
 import json
+import os
 import shutil
 import subprocess
+import sys
+import threading
 from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
@@ -203,6 +208,7 @@ def response(value, content=b""):
 
 def test_cli_embedding_waits_for_full_result_then_exports_and_model_commands(tmp_path, monkeypatch):
     calls, sleeps = [], []
+    server = "http://127.0.0.1:3999"
     result = {"id": "b" * 12, "results": [{"document": {"content": "원문"}}] * 75}
     full = json.dumps({**result, "documents": ["entire frozen evidence"]}).encode()
     polls = iter([{"state": "running", "message": "대기"}, {"state": "done", "result": result}])
@@ -224,18 +230,22 @@ def test_cli_embedding_waits_for_full_result_then_exports_and_model_commands(tmp
         raise AssertionError(path)
 
     monkeypatch.setattr(discovery_cli, "_api", api)
+    monkeypatch.setattr(discovery_cli, "_job_api", api)
     monkeypatch.setattr(discovery_cli.time, "sleep", sleeps.append)
     runner, output = CliRunner(), tmp_path / "full.json"
-    invoked = runner.invoke(discovery_cli.app, ["search", "a" * 12, "--query", "사과", "--mode", "embedding", "-o", str(output)])
+    invoked = runner.invoke(discovery_cli.app, ["search", "a" * 12, "--query", "사과", "--mode", "embedding",
+                                               "--server", server, "-o", str(output)])
     assert invoked.exit_code == 0, invoked.exception
     assert json.loads(invoked.stdout) == result and output.read_bytes() == full and sleeps == [0.3]
-    assert calls[0] == ("POST", "/api/discovery/embedding-search", {"json": {
+    assert calls[0] == ("POST", "/api/discovery/embedding-search", {"server": server, "json": {
         "selections": [{"dataset": "a" * 12, "version": None}], "query": "사과", "limit": 20}})
     for args, expected in ((["models"], [model_state("e5")]), (["models", "e5"], model_state("e5")),
-                           (["setup-model", "e5"], model_state("e5"))):
+                           (["setup-model", "e5", "--server", server], model_state("e5"))):
         checked = runner.invoke(discovery_cli.app, args)
         assert checked.exit_code == 0, checked.exception
         assert json.loads(checked.stdout) == expected
+    assert all(kwargs["server"] == server for _, path, kwargs in calls if path != "/api/models")
+    assert all("server" not in kwargs for _, path, kwargs in calls if path == "/api/models")
     before = len(calls)
     for args in (["models", "unknown"], ["setup-model", "unknown"],
                  ["search", "a" * 12, "--query", "사과", "--mode", "unknown"]):
@@ -249,19 +259,161 @@ def test_cli_job_failure_and_timeout_do_not_write_incomplete_export(tmp_path, mo
 
     def api(method, path, **kwargs):
         calls.append(path)
-        return response({"job_id": "ongoing-job"} if method == "POST" else {
+        return response({"job_id": "c" * 12} if method == "POST" else {
             "state": "error", "message": "모델 준비 필요"})
 
-    monkeypatch.setattr(discovery_cli, "_api", api)
+    monkeypatch.setattr(discovery_cli, "_job_api", api)
     if timeout:
         monkeypatch.setattr(discovery_cli, "MAX_WAIT_SECONDS", 0)
     output = tmp_path / "existing.json"
     output.write_bytes(b"keep existing export")
     result = CliRunner().invoke(discovery_cli.app, ["search", "a" * 12, "--query", "사과",
                                                    "--mode", "embedding", "-o", str(output)])
-    assert result.exit_code == 1 and "ongoing-job" in result.output
-    assert ("취소되지 않았습니다" if timeout else "모델 준비 필요") in result.output
+    assert result.exit_code == 1 and "c" * 12 in result.output
+    assert ("서버에서 계속 실행됩니다" if timeout else "모델 준비 필요") in result.output
+    if timeout:
+        assert f"acrawl discovery job {'c' * 12} --server {discovery_cli.DEFAULT_SERVER}" in result.output
     assert output.read_bytes() == b"keep existing export" and not any(path.endswith("/export") for path in calls)
+
+
+def test_cli_remote_job_is_immediate_and_legacy_search_ignores_server(monkeypatch):
+    calls = []
+
+    def local(method, path, **kwargs):
+        calls.append(("local", method, path, kwargs))
+        return response({"id": "a" * 12, "results": []})
+
+    def remote(method, path, **kwargs):
+        calls.append(("remote", method, path, kwargs))
+        return response({"id": "b" * 12, "state": "running"})
+
+    monkeypatch.setattr(discovery_cli, "_api", local)
+    monkeypatch.setattr(discovery_cli, "_job_api", remote)
+    runner = CliRunner()
+    result = runner.invoke(discovery_cli.app, ["search", "a" * 12, "--query", "사과", "--server", "unused invalid value"])
+    assert result.exit_code == 0, result.exception
+    assert calls == [("local", "POST", "/api/discovery/search", {"json": {
+        "selections": [{"dataset": "a" * 12, "version": None}], "query": "사과", "limit": 20, "mode": "lsa"}})]
+    server = "https://example.invalid:8443"
+    checked = runner.invoke(discovery_cli.app, ["job", "b" * 12, "--server", server])
+    assert checked.exit_code == 0 and json.loads(checked.stdout)["state"] == "running"
+    assert calls[-1] == ("remote", "GET", f"/api/jobs/{'b' * 12}", {"server": server})
+    assert len(calls) == 2
+    assert runner.invoke(discovery_cli.app, ["job", "../bad"]).exit_code == 2
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("server", ["file:///tmp", "ftp://localhost", "localhost:3001", "http://",
+                                    "http://localhost:bad", "http://localhost:0", "http://localhost/api",
+                                    "http://user:secret@localhost", "http://localhost?q=secret",
+                                    "http://localhost/#fragment", "http://local host"])
+def test_cli_rejects_invalid_job_server_before_network(monkeypatch, server):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("invalid server must not reach HTTP")
+
+    monkeypatch.setattr(httpx, "request", forbidden)
+    result = CliRunner().invoke(discovery_cli.app, ["job", "a" * 12, "--server", server])
+    assert result.exit_code == 2 and "HTTP(S)" in result.output
+
+
+def test_cli_remote_helper_handles_https_api_errors_and_unavailable_server(monkeypatch):
+    calls = []
+
+    def request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return httpx.Response(400, json={"detail": "E5 모델 준비 필요"})
+
+    monkeypatch.setattr(httpx, "request", request)
+    runner = CliRunner()
+    result = runner.invoke(discovery_cli.app, ["setup-model", "e5", "--server", "https://example.invalid:8443/"])
+    assert result.exit_code == 1 and "E5 모델 준비 필요" in result.output
+    assert calls == [("POST", "https://example.invalid:8443/api/models/e5/setup", {"timeout": 10})]
+
+    def unavailable(*args, **kwargs):
+        raise httpx.ConnectError("synthetic failure")
+
+    monkeypatch.setattr(httpx, "request", unavailable)
+    failed = runner.invoke(discovery_cli.app, ["search", "a" * 12, "--query", "사과", "--mode", "embedding"])
+    assert failed.exit_code == 1 and "acrawl web" in failed.output and "--server" in failed.output
+    assert "synthetic failure" not in failed.output
+
+
+def test_cli_timeout_exits_while_persistent_owner_keeps_job_queryable(tmp_path):
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+    job_id = "d" * 12
+
+    def worker():
+        started.set()
+        release.wait(30)
+        done.set()
+
+    class Owner(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == "/api/discovery/embedding-search"
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            owner_worker.start()
+            self.reply({"job_id": job_id})
+
+        def do_GET(self):
+            assert self.path == f"/api/jobs/{job_id}"
+            self.reply({"id": job_id, "state": "done" if done.is_set() else "running",
+                        **({"result": {"id": "e" * 12, "results": []}} if done.is_set() else {})})
+
+        def reply(self, value):
+            data = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    owner_worker = threading.Thread(target=worker)
+    owner = ThreadingHTTPServer(("127.0.0.1", 0), Owner)
+    owner_thread = threading.Thread(target=owner.serve_forever)
+    owner_thread.start()
+    server = f"http://127.0.0.1:{owner.server_port}"
+    marker = tmp_path / "cli-returned"
+    script = """import sys
+from pathlib import Path
+from academic_crawler import discovery_cli
+from typer.testing import CliRunner
+discovery_cli.MAX_WAIT_SECONDS = 0
+result = CliRunner().invoke(discovery_cli.app, ['search', 'aaaaaaaaaaaa', '--query', 'synthetic', '--mode', 'embedding', '--server', sys.argv[1]])
+print(result.output, flush=True)
+assert result.exit_code == 1, repr(result.exception)
+assert 'academic_crawler.web.app' not in sys.modules, 'async CLI must not bootstrap an in-process executor'
+Path(sys.argv[2]).write_text('returned')
+"""
+    env = {**os.environ, "PYTHON_DOTENV_DISABLED": "1"}
+    process = subprocess.Popen([sys.executable, "-c", script, server, str(marker)], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert started.wait(10), "synthetic server did not receive the submission"
+        process.wait(timeout=10)
+        stdout, stderr = process.communicate(timeout=2)
+        assert process.returncode == 0, (stdout, stderr)
+        assert marker.read_text() == "returned" and job_id in stdout and "discovery job" in stdout
+        assert not done.is_set(), "CLI must exit while server work is still waiting"
+        running = httpx.get(f"{server}/api/jobs/{job_id}").json()
+        assert running["state"] == "running"
+        checked = CliRunner().invoke(discovery_cli.app, ["job", job_id, "--server", server])
+        assert checked.exit_code == 0 and json.loads(checked.stdout)["state"] == "running"
+        release.set()
+        assert done.wait(5)
+        assert httpx.get(f"{server}/api/jobs/{job_id}").json()["state"] == "done"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=5)
+        release.set()
+        owner.shutdown()
+        owner.server_close()
+        owner_thread.join(timeout=5)
+        if owner_worker.ident is not None:
+            owner_worker.join(timeout=5)
 
 
 def test_frontend_embedding_and_setup_polling_stop_on_departure_and_keep_escaped_evidence():
