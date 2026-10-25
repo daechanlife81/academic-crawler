@@ -1,0 +1,69 @@
+# Local Discovery Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Add local corpus similarity search with frozen evidence and timed subtitle import while preserving existing workflows.
+**Architecture:** Pure local cores, additive FastAPI router with JSON snapshots, existing Store, shared API CLI/MCP and plain JS page.
+**Tech Stack:** Python/uv/FastAPI, installed scikit-learn, stdlib, existing JS/CSS.
+**Spec:** docs/superpowers/specs/2026-10-25-local-discovery-design.md
+
+## Global Constraints
+- Never inspect .env, reveal keys, call live collectors/models, touch real user datasets or enable monitoring during development.
+- No new dependencies, model downloads, paid calls, automatic speech recognition, media fetching or generated answers.
+- Preserve existing APIs/defaults; optional transcript fields must survive Store/refinement and reject bool/nonfinite timing values.
+- Search is selected-corpus LSA/TF-IDF similarity, not pretrained semantic understanding; finite scores are not confidence.
+- Only synthetic stores and mocked/blocked external responses for verification. Shared feature branch; no merge/push/deploy.
+
+## Review Focus
+- Empty/excluded/tiny corpus, unseen query vocabulary, and SVD numerical degeneracy: no invented matches or NaN.
+- Version changes/deletion after search: saved evidence/export stays intact, stale is true.
+- Cross-dataset duplicate document numbers and inherited provenance: retain owner references, no accidental merge.
+- Subtitle repeated/overlapping cues and zero timestamps: preserve all as distinct rows; malformed cue must fail.
+- Fresh CLI outside cwd and HTTP MCP path isolation: use existing shared bootstrap, never let HTTP read arbitrary local paths.
+
+## Task 1: Local search and transcript cores
+
+Ownership: new local/semantic.py, local/transcripts.py; optional fields in local/metadata.py; tests/test_semantic.py, tests/test_transcripts.py. You are not alone in the codebase; do not revert others' edits. No subagents/commits/live calls.
+
+Interfaces:
+- Exact core limits: included documents<=5000; searchable characters<=5000000; stripped query1..500 chars; limit integer1..100 default20. TF-IDF char_wb, ngram_range=(2,4), max_features=20000, sublinear_tf=True. LSA n_components=min(64,max(2,n_documents//5),n_documents-1,n_features-1), random_state=0; fall back to TF-IDF if fewer than2 components. Cosine positive above numerical-zero only, stable input-order ties, finite numbers. Transcript bytes<=2*1024*1024; cues<=5000; UTF-8/BOM, SRT and WebVTT only. See spec for supported blocks/cue syntax and notices.
+- semantic.search(documents:list[dict], query:str, *, mode:str='lsa', limit:int=20)->dict. Inputs already have dataset, dataset_name, version plus standard document fields; raw uses title/content/abstract_en, refined uses joined tokens (skip empty). Output {query,mode,method,parameters,coverage:{included,excluded,characters},notice:list[str],results:[{rank,score,document:full_input_row}]}. Include sklearn version and effective components in parameters. Follow spec's exact bounds/vectorizer/components/zero rules; stable ordering. Raise ValueError on invalid inputs/oversize; all-text-empty returns zero results with notice. Keep corpus originals unchanged.
+- transcripts.parse(data:bytes, filename:str, *, name:str='', media_url:str='')->dict. Validate SRT/VTT extension, UTF-8,2MiB/5000 bounds, supported syntax and HTTP(S) reference. Return {documents:list[dict],info:{kind:'transcript',filename,file_sha256,format,cue_count,media_url,media_title},notice:list[str]}. Name falls back to filename stem. Do not open paths or network. Input cue errors include safe cue/line numbers only, not arbitrary text. Keep file order/repeats/overlaps/zero and stable IDs; strip markup/entities safely. Add kind transcript and cue_id/start_ms/end_ms to metadata allowlist; validate paired times and end>start.
+
+- [ ] Add tests for every core requirement, including numerical finite results and no mutations, deterministic ranking, unknown query, selected-version token exclusions, duplicate numbers in different datasets, limits, safe metadata roundtrip and subtitle malformed/overlapping/repeated/header/settings/blocks/BOM/Unicode/URL cases.
+- [ ] Implement cores with installed libraries/stdlib and existing cleaning helpers.
+- [ ] Run `uv run pytest -q tests/test_semantic.py tests/test_transcripts.py tests/test_store.py tests/test_local.py`; new-file Ruff. Record output in task1 report.
+- [ ] Controller commit/review gate before dependency task2.
+
+## Task 2: Durable search API, subtitle API, CLI/MCP
+
+Ownership: new web/discovery.py, discovery_cli.py; app.py router only; cli.py group; additive mcp_server.py tools; tests/test_discovery_api.py and test_mcp.py additions. Do not edit frontend, README or core files. You are not alone; no revert/subagents/commits/live calls.
+
+Interfaces:
+- POST /api/discovery/search body {selections:[{dataset:12hex,version:int>=1|null}]1..5 distinct dataset, query:str, mode:'lsa'|'tfidf',limit1..100 default20}. Capture Store raw with provenance or version rows under dataset locks; pass enriched rows to semantic.search. Save immutable result with id12hex, createdUTC, selections metadata, documents, input_hash=digest(captured metadata+documents+query+params), result core. Atomic JSON files OUT/searches/<id>.json. No model serialization. Reject too large before save.
+- GET /api/discovery/searches lists newest50 summaries; GET /api/discovery/searches/{id} returns saved result plus computed stale (hash selected metadata+rows; source missing true); GET /{id}/export returns the frozen JSON file, no recompute/current edits.
+- POST /api/discovery/subtitles/preview multipart file only: bounded read2MiB+1, validate parse, save upload under OUT/uploads/<12hex>.<srt|vtt>; response {upload_id,info,notice,documents:first20}. No dataset created. POST /api/discovery/subtitles/import {upload_id:12hex,name<=200,media_url<=2000} parses saved file again, Store.create(...,'local',...), returns meta. Match only safe allowed suffix. No endpoint accepts local paths or retrieves media URLs.
+- acrawl discovery search DATASET... --query TEXT --mode lsa|tfidf --version N(optional, only one dataset) [-o result.json]; history/show/export; subtitles FILE [--name][--media-url][--preview-only]. Same existing mcp_server._api bootstrap. Validate extension before output, use JSON only. Import preview printed; import creates separate dataset, no external approval prompt.
+- MCP acrawl_search(selections:list[dict],query,mode='lsa',limit=20) returns API saved search (write annotations). acrawl_searches(search_id?=None) read-only history/detail. acrawl_import_subtitles(path,name?,media_url?,preview_only=False) stdio local-path upload; HTTP path mode blocked just like existing import_file. Do not change existing schemas/defaults.
+
+- [ ] API tests with temporary stores/mocked models/network: snapshot/current stale/missing sources/exports/restart, invalid IDs/versions/query/duplicate selections/bounds, no hidden sampling, path safety and subtitle preview->import metadata retention.
+- [ ] CLI/MCP tests for shared storage/bootstrap, annotations and HTTP import guard; update tool count expectations. Run targeted core/API/MCP tests and Ruff new files. Record exact results.
+- [ ] Controller commit and task-scoped review.
+
+## Task 3: Web UI and documentation
+
+Ownership: new web/static/js/discovery.js; app.js route, index.html nav, datasets.js actions, refine.js transcript-only default, minimal style.css additions; README and .agents/skills/acrawl/SKILL.md. You are not alone; do not revert others' edits. No subagents/commits/live calls.
+
+- [ ] Route #/discovery?ds=... at **문서·자막 탐색**, nav in collection. Dataset action opens prefilled dataset. Choose1..5 datasets and raw/version, query, LSA/TF-IDF, limit; show explicit local-only/corpus-dependent notice. Submit API, disable while pending, render effective method/coverage/scores/escaped original evidence/current owner refs/provenance/transcript ranges and safe HTTP(S) reference links. Explain scores not confidence; unknown vocab/empty results not error. History selection and JSON download use frozen saved results; stale notice on old evidence. Guard late responses and leaving page using request sequence/token.
+- [ ] Subtitle panel upload .srt/.vtt, preview first20 cue times and text; name/media URL then create separate dataset, link ordinary dataset/refine page. Show no audio recognition/media downloading. Preserve zero times, do not embed arbitrary URLs or autoplay. Repeated cue refinement defaults dedup off for transcript kind only; retain prior review/comment behavior.
+- [ ] README/skill explain modes, fixed bounds, vocabulary/corpus limitations, timestamp metadata, frozen searches and growth, CLI/MCP examples, and remaining ASR/pretrained/media work. Change previous future-phase wording accurately.
+- [ ] Changed JS syntax checks; backend regressions for any exposed defaults if needed. Controller synthetic browser QA then full regression and final whole-phase review.
+
+## Ledger
+- Preflight8b96f25, clean feature branch feat/research-evidence; prior384 tests pass.
+- Ruling: split the remaining broad phase4 into local discovery/transcript ingestion now, ASR/pretrained embeddings/media fetching later — existing dependencies support a useful local workflow without new services — synonym/multilingual recall and automatic audio transcription remain limited.
+- Ruling: recompute each bounded query and freeze JSON evidence, with no persistent executable index — avoids stale embeddings and unsafe serialization — repeated large searches cost CPU and snapshots grow disk usage.
+- [ ] Task1 core implemented/reviewed.
+- [ ] Task2 backend integrated/reviewed.
+- [ ] Task3 UI/docs complete/reviewed.
+- [ ] Browser/full regression/final review complete.
