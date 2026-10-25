@@ -1,5 +1,6 @@
 """Media service contracts with fake native cores and isolated owned stores."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette import formparsers
 from typer.testing import CliRunner
 
 from academic_crawler import discovery_cli, media_cli
@@ -113,6 +115,105 @@ def test_upload_hash_name_bounded_stream_cleanup_and_no_empty_store(client, queu
         assert len(list((web.OUT / "media").iterdir())) == 1
     assert not queued
     assert client.post("/api/media/upload", files={"file": ("x", b"1")}, data={"name": "x" * 201}).status_code == 422
+
+
+def multipart(parts):
+    return b"".join(b"--test\r\nContent-Disposition: form-data; name=\"" + name.encode()
+                    + b'"' + (b'; filename="input.wav"' if file else b"") + b"\r\n\r\n"
+                    + content + b"\r\n" for name, file, content in parts) + b"--test--\r\n"
+
+
+def streamed_upload(body, *, length=None, chunk_size=24):
+    chunks = [body[i:i + chunk_size] for i in range(0, len(body), chunk_size)]
+    messages, consumed = [], []
+    headers = [(b"content-type", b"multipart/form-data; boundary=test")]
+    if length is not None:
+        headers.append((b"content-length", str(length).encode()))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+             "scheme": "http", "path": "/api/media/upload", "raw_path": b"/api/media/upload",
+             "query_string": b"", "headers": headers, "server": ("test", 80), "client": ("test", 1)}
+    async def receive():
+        index = len(consumed)
+        if index == len(chunks):
+            return {"type": "http.disconnect"}
+        consumed.append(index)
+        return {"type": "http.request", "body": chunks[index], "more_body": index + 1 < len(chunks)}
+    async def send(message):
+        messages.append(message)
+    asyncio.run(web.app(scope, receive, send))
+    status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+    content = b"".join(m.get("body", b"") for m in messages)
+    return status, content, len(consumed), len(chunks)
+
+
+@pytest.fixture
+def spools(monkeypatch):
+    files = []
+    original = formparsers.SpooledTemporaryFile
+    def spool(*args, **kwargs):
+        kwargs["max_size"] = 1  # Exercise actual rolled disk spools with tiny bodies.
+        file = original(*args, **kwargs)
+        files.append(file)
+        return file
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", spool)
+    return files
+
+
+@pytest.mark.parametrize("length", [None, 1, 9999])
+def test_receive_cap_before_spooling_stops_stream_and_closes_partial_files(client, queued, monkeypatch, spools, length):
+    monkeypatch.setattr(media.media, "MAX_BYTES", 128)
+    monkeypatch.setattr(media, "UPLOAD_OVERHEAD", 128)
+    monkeypatch.setattr(media.media, "probe", lambda *_: pytest.fail("rejected upload must not probe"))
+    body = multipart([("file", True, b"x" * 600)])
+    status, content, consumed, total = streamed_upload(body, length=length)
+    assert status == 413 and consumed < total
+    if length == 9999:
+        assert consumed == 0 and not spools
+    else:
+        assert spools and all(file.closed and file._rolled for file in spools)
+    assert "Traceback" not in content.decode()
+    assert not queued and not media.store().list() and not web.store().list()
+    assert not list((web.OUT / "media").glob("*/source.bin"))
+
+
+@pytest.mark.parametrize("parts", [
+    [("file", True, b"x"), ("extra", True, b"x"), ("tail", False, b"x" * 600)],
+    [("file", True, b"x"), ("name", False, b"n"), ("extra", False, b"x" * 600)],
+    [("file", True, b"x"), ("name", False, b"x" * 1000)],
+])
+def test_upload_bounds_extra_multipart_parts_and_fields_closes_spools(client, queued, monkeypatch, spools, parts):
+    monkeypatch.setattr(media.media, "MAX_BYTES", 128)
+    monkeypatch.setattr(media, "UPLOAD_OVERHEAD", 2048)
+    status, _, consumed, total = streamed_upload(multipart(parts))
+    assert status == 400 and consumed < total
+    assert spools and all(file.closed for file in spools)
+    assert not queued and not media.store().list() and not web.store().list()
+
+
+def test_upload_exact_file_and_body_boundaries_and_validation_close_spools(client, queued, monkeypatch, spools):
+    monkeypatch.setattr(media.media, "MAX_BYTES", 128)
+    body = multipart([("file", True, b"x" * 128), ("name", False, b"valid")])
+    monkeypatch.setattr(media, "UPLOAD_OVERHEAD", len(body) - 128)
+    status, content, consumed, total = streamed_upload(body)
+    assert status == 200 and consumed == total
+    assert all(file.closed for file in spools)
+    mid = json.loads(content)["media_id"]
+    assert (media.store().directory(mid) / "source.bin").read_bytes() == b"x" * 128
+    finish(queued)
+    assert media.store().get(mid)["state"] == "ready"
+    status, _, _, _ = streamed_upload(multipart([("file", True, b"x" * 129)]))
+    assert status == 400 and all(file.closed for file in spools)
+    status, _, _, _ = streamed_upload(multipart([("wrong", True, b"x")]))
+    assert status == 422 and all(file.closed for file in spools)
+    assert len(media.store().list()) == 1 and not queued
+
+
+def test_incomplete_multipart_closes_unfinished_file_without_publication(client, queued, spools):
+    body = multipart([("file", True, b"secret-incomplete")]).removesuffix(b"\r\n--test--\r\n")
+    status, content, _, _ = streamed_upload(body)
+    assert status == 422 and b"secret-incomplete" not in content
+    assert spools and all(file.closed for file in spools)
+    assert not queued and not media.store().list()
 
 
 def test_upload_probe_rejection_is_durable_private_and_source_not_served(client, queued, monkeypatch, capsys):
@@ -232,6 +333,86 @@ def test_runs_plaintext_metadata_empty_frames_frozen_restart_and_dataset_deletio
     source = restarted.get(f"/api/media/{mid}/source")
     assert source.content == b"media-source" and source.headers["x-content-type-options"] == "nosniff"
     assert "attachment" in source.headers["content-disposition"]
+
+
+@pytest.mark.parametrize("failure", ["evidence", "result", "done"])
+@pytest.mark.parametrize("operation", ["transcribe", "frames"])
+def test_finalization_failure_retains_immutable_evidence_and_dataset_without_retry(
+    client, queued, monkeypatch, capsys, caplog, failure, operation,
+):
+    from academic_crawler.web import media_store
+
+    mid = upload(client, queued)
+    calls, published, frozen, failures = [], [], {}, []
+    core = fake_core(operation)
+    def recognize(*args, **kwargs):
+        calls.append(operation)
+        return core(*args, **kwargs)
+    monkeypatch.setattr(media.media, operation, recognize)
+    started = client.post(f"/api/media/{mid}/{operation}", json={}).json()
+    rid = started["run_id"]
+    directory = media.store().run_dir(mid, rid)
+    original_create = type(web.store()).create
+    def create(self, *args, **kwargs):
+        evidence = read(directory / "evidence.json")
+        assert evidence["documents"][0]["content"] == TEXT and evidence["dataset"] is None
+        dataset = original_create(self, *args, **kwargs)
+        published.append(dataset["id"])
+        return dataset
+    monkeypatch.setattr(type(web.store()), "create", create)
+    original_write = media_store.write
+    def fail_once(path, value):
+        target = path.name == f"{failure}.json" or (failure == "done" and path.name == "state.json" and value.get("state") == "done")
+        if target and not failures:
+            failures.append(path.name)
+            raise OSError("SECRET-FINALIZATION-/private/path")
+        original_write(path, value)
+        if path.name in ("evidence.json", "result.json"):
+            frozen[path.name] = path.read_bytes()
+    monkeypatch.setattr(media, "write", fail_once)
+    monkeypatch.setattr(media_store, "write", fail_once)
+    finish(queued)
+    base = f"/api/media/{mid}/runs/{rid}"
+    job = client.get(f"/api/jobs/{started['job_id']}").json()
+    detail = client.get(base).json()
+    assert failures and calls == [operation] and not queued
+    assert job["state"] == detail["state"] == "error"
+    assert detail["message"] == media.FINALIZE_ERROR
+    assert len(published) == (0 if failure == "evidence" else 1)
+    assert len(web.store().list()) == len(published)
+    if failure == "evidence":
+        assert detail["result"] is None and client.get(base + "/export").status_code == 404
+    else:
+        assert detail["dataset"] == published[0]
+        assert detail["dataset_link"] == f"/#/collects?ds={published[0]}"
+        result = detail["result"]
+        assert result["documents"][0]["content"] == TEXT
+        assert result["info"]["model"] == {"repo": "frozen", "revision": "immutable"}
+        assert result["dataset"] == (None if failure == "result" else published[0])
+        if failure == "result":
+            assert result["artifact_kind"] == "recognition_evidence_before_dataset_publication"
+            assert "증거 전용" in result["publication_notice"]
+        else:
+            assert "artifact_kind" not in result  # Completed result schema stays unchanged.
+        path = MediaStore(web.OUT / "media").result_path(mid, rid)
+        expected = "evidence.json" if failure == "result" else "result.json"
+        assert path.name == expected and path.read_bytes() == frozen[expected]
+        assert client.get(base + "/export").content == frozen[expected]
+        if operation == "frames":
+            assert result["frames"][0]["words"][0]["text"] == TEXT
+            assert client.get(base + "/frames/1").content == PNG
+        monkeypatch.setattr(media.media, operation, lambda *a, **kw: pytest.fail("read must not infer"))
+        web.JOBS.pop(started["job_id"])
+        monkeypatch.setattr(media, "store", lambda: MediaStore(web.OUT / "media"))
+        restarted = TestClient(web.app)
+        assert restarted.get(base).json() == detail
+        assert restarted.get(base + "/export").content == frozen[expected]
+        if operation == "frames":
+            assert restarted.get(base + "/frames/1").content == PNG
+        assert MediaStore(web.OUT / "media").run(mid, rid)["dataset"] == published[0]
+        assert web.store().docs(published[0])[0]["content"] == TEXT
+        assert all((directory / name).read_bytes() == data for name, data in frozen.items())
+    assert "SECRET-FINALIZATION" not in json.dumps(detail) + json.dumps(job) + caplog.text + capsys.readouterr().err
 
 
 @pytest.mark.parametrize("field,value", [("max_frames", True), ("max_frames", 0), ("max_frames", 31), ("max_frames", 1.0), ("max_frames", "1")])
@@ -452,6 +633,43 @@ vm.createContext(context); vm.runInContext(source + ";globalThis.renderPage = re
 '''
     completed = subprocess.run([node, "-e", script, str(module)], capture_output=True, text=True, timeout=10, check=False)
     assert completed.returncode == 0, completed.stderr
+
+
+def test_ui_retained_error_evidence_shows_state_dataset_and_export():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node unavailable")
+    module = Path(__file__).resolve().parents[1] / "src/academic_crawler/web/static/js/media.js"
+    script = r'''
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const source=fs.readFileSync(process.argv[1],'utf8').replace(/^import .*$/m,'').replace(/export /g,'');
+const elements=new Map(),$=(s)=>{
+ if(!elements.has(s))elements.set(s,{value:'',innerHTML:'',textContent:'',disabled:false});
+ return elements.get(s);
+};
+const mid='a'.repeat(12),rid='b'.repeat(12),ds='c'.repeat(12),base='/api/media/'+mid+'/runs/'+rid;
+const api=async(url,opts)=>{
+ assert.equal(opts,undefined,'retained output only reads');
+ if(url==='/api/models'||url==='/api/media')return [];
+ if(url==='/api/media/runtime')return {tools:{},install_hint:''};
+ if(url==='/api/media/'+mid)return {id:mid,name:'media',state:'ready',probe:{},runs:[]};
+ if(url===base)return {id:rid,media_id:mid,state:'error',message:'finalization failed',dataset:ds,
+  result:{dataset:null,document_count:1,notice:[],documents:[],info:{kind:'visual_text'},
+   frames:[{index:1,time_ms:0,text:'retained OCR',confidence:90,words:[],sha256:'f'.repeat(64)}]}};
+ throw Error(url);
+};
+const {render}=new Function('$','api','esc','fmt',source+'\nreturn {render};')($,api,String,String);
+(async()=>{
+ await render({isConnected:true},{media:mid});
+ $('[data-history]').onclick({target:{dataset:{run:rid}}});await new Promise(r=>setImmediate(r));
+ const html=$('[data-result]').innerHTML;
+ assert.match(html,/error · finalization failed/);assert.match(html,/저장 단계 오류/);
+ assert.ok(html.includes('#/collects?ds='+ds));assert.ok(html.includes(base+'/export'));
+ assert.ok(html.includes(base+'/frames/1'));assert.match(html,/retained OCR/);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    result = subprocess.run([node, "-e", script, str(module)], capture_output=True, text=True, timeout=10, check=False)
+    assert result.returncode == 0, result.stderr
 
 
 def test_validation_errors_do_not_echo_signed_urls(client, queued):

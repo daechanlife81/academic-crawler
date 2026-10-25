@@ -297,6 +297,72 @@ const flush = ()=>new Promise(r=>setImmediate(r));
     assert result.returncode == 0, result.stderr
 
 
+def test_ui_late_preparation_preserves_explicit_selection_and_refreshes_history_both_orders():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required")
+    path = Path(__file__).parents[1] / "src/academic_crawler/web/static/js/answers.js"
+    script = r'''
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const source=fs.readFileSync(process.argv[1],'utf8').replace(/^import .*;\n/gm,'')
+ .replace('export const leave','const leave').replace('export async function render','async function render');
+const flush=()=>new Promise(r=>setImmediate(r));
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+async function scenario(detailFirst,historyFirst,depart=false){
+ const elements=new Map(),$=(s)=>{
+  if(!elements.has(s)) elements.set(s,{value:'',checked:false,textContent:'',innerHTML:'',disabled:false,
+   querySelectorAll:()=>[]});
+  return elements.get(s);
+ };
+ const p={question:'question',masked_question:'masked',sources:[],evidence:[],generation:{},
+  estimate:{requests:2,usd:0,note:'subscription'},input_hash:'a'.repeat(64)};
+ const made={id:'a'.repeat(12),search_id:'c'.repeat(12),state:'prepared',prepared:p};
+ const chosen={...made,id:'b'.repeat(12)};
+ const prep=deferred(),detail=deferred(),older=deferred(),newer=deferred(),calls=[];
+ let histories=0;
+ const api=(url,opts)=>{
+  calls.push([url,opts]);
+  if(url==='/api/discovery/searches') return Promise.resolve([]);
+  if(url==='/api/answers') return ++histories===1 ? Promise.resolve([]) : histories===2 ? older.promise : newer.promise;
+  if(url==='/api/answers/prepare') return prep.promise;
+  if(url==='/api/answers/'+chosen.id) return detail.promise;
+  throw Error('Unexpected provider/action request: '+url);
+ };
+ const {render,leave}=new Function('$','api','esc',source+'\nreturn {render,leave};')($,api,String);
+ await render({isConnected:true},{});
+ const oldRefresh=$('[data-refresh]').onclick();
+ const preparing=$('[data-prepare]').onsubmit({preventDefault(){}});
+ $('[data-history]').onclick({target:{closest:()=>({dataset:{answer:chosen.id}})}});
+ const select=async()=>{
+  detail.resolve(chosen);await flush();
+  assert.match($('[data-detail]').innerHTML,/bbbbbbbbbbbb/);
+  $('[data-detail]').innerHTML+=' USER APPROVAL FORM EDIT';
+  $('[data-hash]').value='typed hash';$('[data-approved]').checked=true;
+ };
+ if(detailFirst) await select();
+ if(depart) leave();
+ prep.resolve(made);await preparing;await flush();
+ if(depart){assert.equal(histories,2);older.resolve([]);await oldRefresh;return;}
+ if(!detailFirst) await select();
+ assert.equal(histories,3,'new preparation must still refresh history');
+ if(historyFirst){older.resolve([]);await oldRefresh;newer.resolve([made]);}
+ else {newer.resolve([made]);await flush();older.resolve([]);await oldRefresh;}
+ await flush();
+ assert.match($('[data-history]').innerHTML,/aaaaaaaaaaaa/,'new history must survive old response');
+ assert.match($('[data-detail]').innerHTML,/bbbbbbbbbbbb/);
+ assert.match($('[data-detail]').innerHTML,/USER APPROVAL FORM EDIT/,'preparation must not redraw selected form');
+ assert.equal($('[data-hash]').value,'typed hash');assert.equal($('[data-approved]').checked,true);
+ assert.equal(calls.filter(([,opts])=>opts).length,1,'only explicit preparation may post');
+}
+(async()=>{
+ for(const detailFirst of [true,false]) for(const historyFirst of [true,false]) await scenario(detailFirst,historyFirst);
+ await scenario(true,true,true);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+    result = subprocess.run([node, "-e", script, str(path)], capture_output=True, text=True, timeout=20, check=False)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("stage", ["generate", "verify"])
 def test_tampered_stored_estimate_resealed_still_fails_before_enqueue(client, monkeypatch, stage):
     record, _ = prepared(client)

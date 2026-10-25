@@ -113,11 +113,13 @@ export async function render(main, params) {
     } catch (e) { if (alive() && serial === detailSerial) show("[data-status]", e.message); }
   };
   const prepare = async (body) => {
+    const serial = detailSerial;
     preparing = true; $("[data-prepare-controls]", main).disabled = true;
     try {
       const r = await api("/api/answers/prepare", {json: body});
       if (!alive()) return;
-      selected = r.id; detailSerial++; record = r; draw(r); show("[data-prepare-status]", "로컬 준비 완료 · 외부 호출 없음"); loadHistory();
+      if (serial === detailSerial) { selected = r.id; detailSerial++; record = r; draw(r); }
+      show("[data-prepare-status]", "로컬 준비 완료 · 외부 호출 없음"); loadHistory();
     } catch (e) { if (alive()) show("[data-prepare-status]", e.message); }
     finally { preparing = false; if (alive()) $("[data-prepare-controls]", main).disabled = false; }
   };

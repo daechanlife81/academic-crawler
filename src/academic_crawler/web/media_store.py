@@ -211,9 +211,12 @@ class MediaStore:
         return sorted(result, key=lambda row: (row["created"], row["id"]), reverse=True)
 
     def result_path(self, media_id, run_id):
-        if self.run(media_id, run_id)["state"] != "done":
-            raise ValueError("완료된 실행 결과가 없습니다.")
+        record = self.run(media_id, run_id)
+        if record["state"] not in ("done", "error"):
+            raise ValueError("보관된 실행 결과가 없습니다.")
         path = owned(self.run_dir(media_id, run_id) / "result.json")
+        if not path.is_file() and record["state"] == "error":
+            path = owned(self.run_dir(media_id, run_id) / "evidence.json")
         if not path.is_file():
             raise KeyError("보관된 실행 결과가 없습니다.")
         return path

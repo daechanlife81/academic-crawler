@@ -54,7 +54,8 @@ export async function render(main, params) {
     const r = data.result;
     if (!r) { show("[data-result]", `${data.state} · ${data.message || "완료 결과가 아직 없습니다."}`); return; }
     const base = `/api/media/${encodeURIComponent(data.media_id)}/runs/${encodeURIComponent(data.id)}`;
-    $("[data-result]", main).innerHTML = `<section class="research_card"><h3>보관한 실행 결과</h3><p>문서 ${fmt(r.document_count)}개 · ${datasetLinks(r.dataset)}</p>
+    $("[data-result]", main).innerHTML = `<section class="research_card"><h3>보관한 실행 결과</h3><p>${esc(data.state)} · ${esc(data.message || "")}</p><p>문서 ${fmt(r.document_count)}개 · ${datasetLinks(data.dataset || r.dataset)}</p>
+      ${data.state === "error" ? '<p class="guide">저장 단계 오류가 있는 보존 근거입니다. 다운로드는 당시 저장된 파일 그대로이며, 데이터셋 연결 정보는 위 실행 상태를 확인하세요.</p>' : ""}
       <a class="btn light_grey" href="${base}/export" download>당시 원문·설정·결과 JSON 다운로드</a>
       ${(r.notice || []).map((n) => `<p class="guide">${esc(n)}</p>`).join("")}
       ${r.info.kind === "transcript" ? `<h4>첫 ${fmt(Math.min(20, r.documents.length))}개 / 전체 ${fmt(r.document_count)}개 전사 구간</h4>${r.documents.slice(0, 20).map((d) => `<article class="research_sentence"><p>${timestamp(d.start_ms)} ~ ${timestamp(d.end_ms)} · ${esc(d.cue_id)}</p><p class="research_text">${esc(d.content)}</p></article>`).join("")}` : ""}

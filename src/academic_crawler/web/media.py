@@ -13,9 +13,51 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from ..local import media, media_download, models
 from .media_store import MediaStore, identity, now, owned, read, status, write
+
+# One file, one name (at most 200 UTF-8 characters), and finite multipart headers.
+UPLOAD_OVERHEAD = 16 * 1024
+
+
+async def _bounded_upload(request, handler):
+    limit = media.MAX_BYTES + UPLOAD_OVERHEAD
+    message = "미디어 업로드 요청은 250MiB 파일과 16KiB 부가 정보 한도 이하여야 합니다."
+    length = request.headers.get("content-length")
+    if length is not None:
+        try:
+            declared = int(length)
+        except ValueError:
+            raise HTTPException(400, "업로드 요청 길이가 올바르지 않습니다.") from None
+        if declared < 0:
+            raise HTTPException(400, "업로드 요청 길이가 올바르지 않습니다.")
+        if declared > limit:
+            raise HTTPException(413, message)
+    receive, received = request._receive, 0
+
+    async def bounded_receive():
+        nonlocal received
+        event = await receive()
+        if event["type"] == "http.request":
+            received += len(event.get("body", b""))
+            if received > limit:
+                raise HTTPException(413, message)
+        return event
+
+    request._receive = bounded_receive
+    parser = MultiPartParser(request.headers, request.stream(), max_files=1, max_fields=1, max_part_size=800)
+    try:
+        try:
+            request._form = await parser.parse()
+        except MultiPartException:
+            raise HTTPException(400, "미디어 업로드는 파일 1개·이름 1개(최대 200자)의 올바른 multipart 요청이어야 합니다.") from None
+        return await handler(request)
+    finally:
+        # Include unfinished parts absent from FormData, as well as receive errors.
+        for file in parser._files_to_close_on_error:
+            file.close()
 
 
 class MediaRoute(APIRoute):
@@ -24,6 +66,8 @@ class MediaRoute(APIRoute):
 
         async def sanitized(request):
             try:
+                if self.path == "/api/media/upload":
+                    return await _bounded_upload(request, handler)
                 return await handler(request)
             except RequestValidationError as error:
                 # Pydantic's default input echo may include signed source URLs.
@@ -37,6 +81,7 @@ logger = logging.getLogger(__name__)
 NOSNIFF = {"X-Content-Type-Options": "nosniff"}
 IMPORT_ERROR = "미디어 가져오기·검증에 실패했습니다. 공개 직접 파일 주소, 지원 형식·250MiB·30분 한도와 FFmpeg 설치를 확인하세요."
 RUN_ERROR = "미디어 처리에 실패했습니다. 원본 변경 여부, 모델 준비·실행 환경과 파일 형식을 확인한 뒤 새 실행으로 요청하세요."
+FINALIZE_ERROR = "미디어 결과 저장을 완료하지 못했습니다. 실행 이력에서 보존 근거·데이터셋 유무를 확인하세요. 자동 재실행하지 않습니다."
 
 
 def web():
@@ -79,12 +124,12 @@ def _progress(callback):
     return report
 
 
-def _failure(st, media_id, message, run_id=None):
+def _failure(st, media_id, message, run_id=None, **fields):
     try:
         if run_id is None:
             st.update(media_id, state="error", message=message, finished=now())
         else:
-            st.update_run(media_id, run_id, state="error", message=message, finished=now())
+            st.update_run(media_id, run_id, state="error", message=message, finished=now(), **fields)
     except Exception:  # noqa: BLE001 -- storage failures must not leak server paths either.
         logger.warning("미디어 실패 상태를 기록하지 못했습니다: %s / %s", media_id, run_id or "-")
     raise ValueError(message) from None
@@ -239,6 +284,8 @@ def _recognize(st, media_id, run_id, src, record, progress):
 
 def _run_job(progress, media_id, run_id):
     st = store()
+    retained = {}
+    recognizing = True
     try:
         record = st.update_run(media_id, run_id, state="running")
         src = st.get(media_id)
@@ -250,6 +297,18 @@ def _run_job(progress, media_id, run_id):
             raise ValueError("source changed")
         documents = [{**doc, "media_id": media_id, "run_id": run_id} for doc in output["documents"]]
         info = {**output["info"], "media_id": media_id, "run_id": run_id}
+        recognizing = False
+        manifest = f"/api/media/{media_id}/runs/{run_id}/export"
+        result = {"media_id": media_id, "run_id": run_id, "config": config, "source": src,
+                  "documents": documents, "info": info, "notice": output.get("notice", []),
+                  "frames": output.get("frames", []), "dataset": None,
+                  "document_count": len(documents), "manifest": manifest}
+        evidence_path = owned(work / "evidence.json")
+        if evidence_path.exists():
+            raise ValueError("evidence already exists")
+        write(evidence_path, {**result, "artifact_kind": "recognition_evidence_before_dataset_publication",
+                              "publication_notice": "증거 전용 파일입니다. 완료 결과가 아니며, 데이터셋 연결·오류 여부는 실행 상태에서 확인하세요."})
+        retained = {"dataset": None, "document_count": len(documents), "manifest": manifest}
         dataset = None
         if documents:
             # Core output is plaintext; Store's HTML cleaner must receive escaped literals.
@@ -258,11 +317,8 @@ def _run_job(progress, media_id, run_id):
             # Dataset summaries are public to ordinary lists; references stay in owned evidence.
             dataset_info = {k: v for k, v in info.items() if k not in ("media_url", "source_url", "final_url")}
             dataset = web().store().create(config["name"], "local", rows, dataset_info)["id"]
-        manifest = f"/api/media/{media_id}/runs/{run_id}/export"
-        result = {"media_id": media_id, "run_id": run_id, "config": config, "source": src,
-                  "documents": documents, "info": info, "notice": output.get("notice", []),
-                  "frames": output.get("frames", []), "dataset": dataset,
-                  "document_count": len(documents), "manifest": manifest}
+        retained["dataset"] = dataset
+        result = {**result, "dataset": dataset}
         result_path = owned(work / "result.json")
         if result_path.exists():
             raise ValueError("result already exists")
@@ -271,7 +327,7 @@ def _run_job(progress, media_id, run_id):
                               document_count=len(documents), manifest=manifest)
         return _run_summary(state, result)
     except Exception:  # noqa: BLE001 -- sanitize native/model exceptions before the shared job logger.
-        _failure(st, media_id, RUN_ERROR, run_id)
+        _failure(st, media_id, RUN_ERROR if recognizing else FINALIZE_ERROR, run_id, **retained)
 
 
 def _start(media_id, operation, req):
@@ -309,12 +365,18 @@ def frames(media_id: str, req: FramesRequest):
 def run_detail(media_id: str, run_id: str):
     st = store()
     record = st.run(media_id, run_id)
-    result = read(st.result_path(media_id, run_id)) if record["state"] == "done" else None
+    try:
+        result = read(st.result_path(media_id, run_id)) if record["state"] in ("done", "error") else None
+    except KeyError:
+        if record["state"] != "error":
+            raise
+        result = None
     response = {**_run_summary(record), "result": result, "source": f"/api/media/{media_id}/source"}
     if result:
         response["frame_links"] = [{"index": frame["index"], "url": f"/api/media/{media_id}/runs/{run_id}/frames/{frame['index']}"}
                                    for frame in result["frames"]]
-        response["dataset_link"] = f"/#/collects?ds={result['dataset']}" if result["dataset"] else None
+        dataset = record.get("dataset") or result["dataset"]
+        response["dataset_link"] = f"/#/collects?ds={dataset}" if dataset else None
     return response
 
 

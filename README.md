@@ -482,7 +482,7 @@ uv run acrawl discovery job JOB_ID --server http://127.0.0.1:3001
 
 ## 미디어 전사·프레임 OCR
 
-웹 **미디어 전사·프레임 OCR**에서 음성·영상 파일을 올리거나 공개 HTTP(S) 직접 파일 주소를 내려받는다. 최대 250MiB·30분이며 MP4/MOV/MKV/WebM/WAV/FLAC/MP3/OGG/AAC 계열을 지원한다. 다운로드는 각 리디렉션의 공개 IP를 검증하고 최대 120초로 제한한다. 로그인·쿠키·사이트 전용 추출은 제공하지 않는다. 가져오기와 음성 전사·프레임 OCR은 각각 직접 실행하며 자동 처리하지 않는다.
+웹 **미디어 전사·프레임 OCR**에서 음성·영상 파일을 올리거나 공개 HTTP(S) 직접 파일 주소를 내려받는다. 최대 250MiB·30분이며 MP4/MOV/MKV/WebM/WAV/FLAC/MP3/OGG/AAC 계열을 지원한다. 업로드는 파일 1개·이름 필드 1개이며, multipart 파싱 전부터 실제 수신 본문을 250MiB+16KiB로 제한하고 파일 자체도 250MiB를 검사한다. 다운로드는 각 리디렉션의 공개 IP를 검증하고 최대 120초로 제한한다. 로그인·쿠키·사이트 전용 추출은 제공하지 않는다. 가져오기와 음성 전사·프레임 OCR은 각각 직접 실행하며 자동 처리하지 않는다.
 
 서버에 FFmpeg·ffprobe·Tesseract 5가 필요하다. macOS에서는 `brew install ffmpeg tesseract`로 설치한다. 음성 인식 실행 환경은 `uv sync --extra research-ai`로 설치하고, 웹 모델 준비 버튼 또는 `acrawl discovery setup-model whisper`/`ocr`로 알려진 파일만 준비한다. Whisper 모델은 약 1.65GB, 한국어·영어 OCR 파일은 합계 5,790,503바이트다. 준비는 네트워크에 따라 오래 걸릴 수 있으며 추론 중에는 모델을 다운로드하지 않는다.
 
@@ -500,7 +500,7 @@ uv run acrawl media run MEDIA_ID RUN_ID
 uv run acrawl media export MEDIA_ID RUN_ID media-result.json
 ```
 
-MCP는 `acrawl_media`로 목록·실행을 읽고, `acrawl_import_media`(stdio 로컬 파일만), `acrawl_download_media`, `acrawl_transcribe_media`, `acrawl_media_frames`로 작업을 만든다. 작업 ID는 `acrawl_jobs`로 확인한다. HTTP MCP는 서버 경로를 읽지 않으므로 웹에서 업로드한다. 전체 출처 URL은 해당 문서·실행 근거·내보내기에 보존하며 일반 미디어·데이터셋 목록에는 넣지 않는다. 중단된 작업은 자동 재개·재시도하지 않는다. 원본·모델·프레임·기록은 자동 삭제하지 않아 디스크 사용량이 늘어난다.
+MCP는 `acrawl_media`로 목록·실행을 읽고, `acrawl_import_media`(stdio 로컬 파일만), `acrawl_download_media`, `acrawl_transcribe_media`, `acrawl_media_frames`로 작업을 만든다. 작업 ID는 `acrawl_jobs`로 확인한다. HTTP MCP는 서버 경로를 읽지 않으므로 웹에서 업로드한다. 전체 출처 URL은 해당 문서·실행 근거·내보내기에 보존하며 일반 미디어·데이터셋 목록에는 넣지 않는다. 인식 근거는 데이터셋 공개 전에 보관하고, 뒤의 저장이 실패해도 오류 상태에서 이미 보관한 근거·프레임과 생성된 데이터셋 연결을 조회한다. 오류를 복구하려고 다시 인식하거나 공개된 데이터셋을 삭제하지 않는다. 중단된 작업은 자동 재개·재시도하지 않는다. 원본·모델·프레임·기록은 자동 삭제하지 않아 디스크 사용량이 늘어난다.
 
 ## 근거 기반 답변
 
