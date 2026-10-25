@@ -57,7 +57,7 @@ Add reproducible small relevance/load harness and opt-in bounded free-source int
 - Ruling: answer generation and support verification use separate exact-payload approvals — verification includes generated claims that do not exist during first preparation — users review one additional draft/payload before external verification.
 - Ruling: new long CLI jobs require a persistent running web server — an in-process ThreadPoolExecutor joins at exit, defeating a real timeout and recoverable job lookup — standalone legacy commands remain, new embedding/setup/media/answer execution needs the server running.
 - [x] Task1 performance/review complete.
-- [ ] Task2 embeddings/review complete.
+- [x] Task2 embeddings/review complete. Core3e6bad8 + tokenizer773721e; integrationd5273ad + persistent-owner fix4cf7031, all scoped reviews PASS. Core119tests, identity80tests, integration85tests, fix85tests; actual offline E5 smoke passed, final relevance/browser checks remain Task5.
 - [ ] Task3 media/review complete.
 - [ ] Task4 answers/review complete.
 - [ ] Task5 validation/final review/push complete.
