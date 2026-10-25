@@ -88,8 +88,7 @@ def _run(progress, answer_id, stage, prepared, approval):
         result = store().finish(answer_id, stage, output)
     except Exception:  # noqa: BLE001 -- raw provider/storage exceptions must not reach the generic job logger.
         try:
-            store().finish(answer_id, stage, {"status": "error", "complete": False,
-                                             "errors": [{"code": "execution_failed"}], "message": FAILURE})
+            store().fail(answer_id, stage, "execution_failed", FAILURE)
         except Exception:  # noqa: BLE001
             logger.warning("답변 실패 상태 저장 실패: %s", answer_id)
         raise ValueError(FAILURE) from None
@@ -107,8 +106,7 @@ def _start(answer_id, stage, req):
         store().job(answer_id, job["job_id"])
     except Exception:  # noqa: BLE001
         try:
-            store().finish(answer_id, stage, {"status": "error", "complete": False, "message": FAILURE,
-                                             "errors": [{"code": "enqueue_failed"}]})
+            store().fail(answer_id, stage, "enqueue_failed", FAILURE)
         except Exception:  # noqa: BLE001
             logger.warning("답변 작업 등록 실패: %s", answer_id)
         raise ValueError(FAILURE) from None

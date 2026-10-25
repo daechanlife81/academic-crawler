@@ -154,6 +154,19 @@ class AnswerStore:
             state["job_id"] = job_id
             write(self.directory(answer_id) / "state.json", state)
 
+    def fail(self, answer_id, stage, code, message):
+        """Terminate independently of output creation; already-saved provider usage stays immutable."""
+        with self.lock(answer_id):
+            path = self.directory(answer_id)
+            state = self._state(answer_id)
+            state.update(state="error", finished=now(), message=message, failure={"stage": stage, "code": code})
+            write(path / "state.json", state)
+            name = "draft" if stage == "generate" else "result"
+            artifact = owned(path / f"{name}.json")
+            if not artifact.exists():
+                write(artifact, {"status": "error", "complete": False, "errors": [{"code": code}],
+                                 "message": message})
+
     def finish(self, answer_id, stage, output):
         with self.lock(answer_id):
             path = self.directory(answer_id)

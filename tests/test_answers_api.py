@@ -412,3 +412,61 @@ const flush=()=>new Promise(r=>setImmediate(r));
 '''
     result = subprocess.run([node, "-e", script, str(path)], capture_output=True, text=True, timeout=20, check=False)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("stage,failed_artifact", [
+    ("generate", "verification.json"), ("generate", "state.json"), ("verify", "state.json"),
+])
+def test_partial_finalization_marks_terminal_error_without_replacing_output_or_retrying(
+    client, monkeypatch, caplog, stage, failed_artifact,
+):
+    from academic_crawler.web import answer_store
+
+    calls = []
+    fake_generation(monkeypatch, calls)
+    record, _ = prepared(client)
+    if stage == "verify":
+        record, _ = execute(client, record)
+        monkeypatch.setattr(core, "jev_ready", lambda: True)
+        def jev(payload):
+            calls.append(payload)
+            return SimpleNamespace(model="jev-fake", usage=SimpleNamespace(input_tokens=37), answers={
+                qid: SimpleNamespace(choice="supports", probabilities={"supports": 0.98, "contradicts": 0.01,
+                                                                      "unsupported": 0.01}, confidence=0.99)
+                for qid in payload["questions"]})
+        monkeypatch.setattr(core, "_jev", jev)
+    provider = core.generate if stage == "generate" else core.verify
+    returned = []
+    def capture(*args, **kwargs):
+        result = provider(*args, **kwargs)
+        returned.append(result)
+        return result
+    monkeypatch.setattr(core, stage, capture)
+    directory = web.OUT / "answers" / record["id"]
+    output_path = directory / ("draft.json" if stage == "generate" else "result.json")
+    original_write = answer_store.write
+    saved_bytes = []
+    def fail_once(path, value):
+        if path == directory / failed_artifact and output_path.exists() and not saved_bytes:
+            saved_bytes.append(output_path.read_bytes())
+            raise OSError("SECRET-ONE-TIME-FINALIZATION-FAILURE")
+        original_write(path, value)
+    monkeypatch.setattr(answer_store, "write", fail_once)
+    prior_calls = len(calls)
+    result, job = execute(client, record, stage)
+    assert job["state"] == "error" and result["state"] == "error"
+    assert len(calls) == prior_calls + 1 and len(returned) == 1
+    assert len(saved_bytes) == 1 and output_path.read_bytes() == saved_bytes[0]
+    artifact = "draft" if stage == "generate" else "result"
+    assert result[artifact] == returned[0]
+    assert result[artifact]["usage"] == returned[0]["usage"]
+    assert result[artifact]["usage"]["requests"] == 1
+    if stage == "verify":
+        assert result[artifact]["usage"]["tokens"] == 37 and result[artifact]["usage"]["usd"] > 0
+    assert read(directory / "state.json")["state"] == "error"
+    assert AnswerStore(web.OUT / "answers").get(record["id"])["state"] == "error"
+    exported = client.get(result["export"])
+    assert exported.json()[artifact] == returned[0]
+    assert client.post(f"/api/answers/{record['id']}/{stage}", json=approval(record, stage)).status_code == 400
+    assert len(calls) == prior_calls + 1
+    assert "SECRET-ONE-TIME-FINALIZATION-FAILURE" not in exported.text + json.dumps(job) + caplog.text
