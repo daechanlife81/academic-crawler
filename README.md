@@ -476,6 +476,28 @@ uv run acrawl media export MEDIA_ID RUN_ID media-result.json
 
 MCP는 `acrawl_media`로 목록·실행을 읽고, `acrawl_import_media`(stdio 로컬 파일만), `acrawl_download_media`, `acrawl_transcribe_media`, `acrawl_media_frames`로 작업을 만든다. 작업 ID는 `acrawl_jobs`로 확인한다. HTTP MCP는 서버 경로를 읽지 않으므로 웹에서 업로드한다. 전체 출처 URL은 해당 문서·실행 근거·내보내기에 보존하며 일반 미디어·데이터셋 목록에는 넣지 않는다. 중단된 작업은 자동 재개·재시도하지 않는다. 원본·모델·프레임·기록은 자동 삭제하지 않아 디스크 사용량이 늘어난다.
 
+## 근거 기반 답변
+
+웹 **근거 기반 답변**은 저장한 검색 결과에서 선택한 근거로 초안을 만든다. 검색 결과의 **이 검색으로 근거 기반 답변 준비** 링크는 검색만 미리 선택하며 외부 호출을 실행하지 않는다. 원문·검색 순위·모델·구간·설정은 답변 기록에 복사되어 원래 검색이나 데이터셋을 지워도 남는다.
+
+질문과 최대 10개 근거를 자동·추가 마스킹하고 실제 전송 내용·SHA-256·요청 상한을 먼저 보여준다. 각 근거는 최대 2,000자, 전체는 20,000자이며 표시한 범위만 사용한다. 마스킹은 전체 검색 문자열에 적용한 뒤 발췌해 경계 밖 개인정보 패턴도 반영한다. 추가 편집은 같은 길이의 `█` 치환만 허용한다. 원문은 로컬 기록에 보관되므로 내보내기에는 원문도 포함된다.
+
+실행은 두 번 나뉜다. 첫 승인으로 도구가 비활성화된 기존 Copilot→Codex 경로가 **검증 전 초안**을 만든다. 인용은 알려진 근거의 정확한 문자열인지 검사한다. 이후 생성된 주장·인용으로 만든 **별도 검증 payload와 새 해시**를 보여주고, 두 번째 승인에서 Jev 요청·USD 상한을 확인한다. Jev 실패 때만 남은 요청 안에서 CLI 대체 모델을 사용한다. 초안 생성은 최대 2회, 검증은 최대 3회 요청이며 상한을 1회로 지정해 폴백을 제한할 수 있다. USD 견적은 Jev만 포함하고 Copilot 구독·Codex 크레딧 사용은 별도다.
+
+각 주장·인용의 지원·모순·근거 부족, 신뢰도, 검토 필요, 누락·부분 실패와 실제 사용량을 저장한다. 모든 인용이 Jev의 지원 확률·신뢰도 0.8 이상일 때만 `supported`이며, 대체 모델 판정은 항상 검토 대상으로 남는다. 판정 완료는 사실 보장이 아니다. 실패·중단을 자동 재시도하지 않으며 다시 실행하려면 새 답변을 준비한다.
+
+```bash
+# 실행 중인 acrawl web 서버 사용; --server 기본값 http://127.0.0.1:3001
+uv run acrawl answers prepare SEARCH_ID --question "수집한 자료가 뒷받침하는 내용은?" --rank 1 --mask-term "비공개 단어"
+uv run acrawl answers show ANSWER_ID
+# 각 명령은 정확한 payload를 표시한 뒤 해당 단계의 실행을 확인한다.
+uv run acrawl answers generate ANSWER_ID --input-hash GENERATION_SHA256 --request-budget 1
+uv run acrawl answers verify ANSWER_ID --input-hash VERIFICATION_SHA256 --request-budget 1 --max-usd PREVIEW_USD
+uv run acrawl answers export ANSWER_ID answer.json
+```
+
+MCP는 `acrawl_prepare_answer(search_id, question, ranks?, mask_terms?, masked_overrides?)`로 외부 호출 없이 준비하고, `acrawl_answers(answer_id?)`로 보관 기록을 읽는다. 생성·검증 실행 MCP 도구는 제공하지 않으며 웹·CLI에서 각 전송 내용을 승인한다. 완료한 기록은 서버 재시작 뒤에도 조회·내보내기할 수 있고 자동 삭제하지 않는다.
+
 ## 학술 확장: OpenAlex·DOI·인용·공저자
 
 웹의 **데이터 수집 → 학술(KCI·OpenAlex)**에서 제공처를 고른다. 기본값은 기존 KCI이며 키·검색 방식은 유지한다. OpenAlex는 제목·초록·전문 색인·키워드를 검색하고, 제목·제공되는 초록·학술 메타데이터를 저장한다. 전문 PDF를 내려받지는 않는다. 초록이 없으면 빈 값으로 남는다.
