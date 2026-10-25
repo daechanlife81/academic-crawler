@@ -66,7 +66,13 @@ Ownership: new web/static/js/discovery.js; app.js route, index.html nav, dataset
 - Execution: core and UI have disjoint file ownership and frozen API shapes. Run these independent tasks in parallel under the developer's parallel-execution instruction; backend integration follows the core review gate.
 - Task1 complete (591d929..0b01f91): 106 covering tests in17.00s and offline Ruff pass; independent spec PASS, quality PASS WITH NIT, no blockers. Plain-text escaping requirement carried into Task2.
 - Task1 minor (deferred): direct zero-projected-query LSA branch lacks dedicated test; static review found handling sound. Task2 will additionally exercise rank-deficient repeated-cue LSA through API. Final whole-phase review must triage this coverage note.
+- Task3 UI5ea6eaf: changed JS syntax and synthetic lifecycle/escaping/default assertions pass; independent spec PASS, quality PASS WITH NIT. Minor (deferred): existing label selector overrides intended checkbox/name row layout (style.css1061); verify visually and triage in final review.
+- Task2 backendf3445b6: 154 combined covering tests in32.67s and offline Ruff pass. Independent review found P2 same-second history sorted by random IDs instead of creation order; assigned original worker fix round1. Minor (deferred): history reads full snapshot JSON archives; existing recomputation/disk-growth limitation must remain visible, no speculative index added.
+- Integrated pre-fix full regression: 503 passed in66.63s. Browser confirms raw/refined scope/exclusions, saved GET-only retrieval and complete JSON download, transcript repeated/overlapping/zero-time evidence, and unchanged ordinary-document duplicate default.
+- Task2 fix round1/5 (1 addressed,0 open; f3445b6..30e8165): UTC microsecond creation times replace discovery-only second precision, with 55 same-second searches and reversed IDs proving newest50 order. API/MCP48 pass in35.69s; offline Ruff/diff check pass. Scoped independent re-review: spec and quality PASS. Task2 complete.
+- Task3 complete at5ea6eaf with spec PASS/quality PASS WITH NIT; browser native controls/import/defaults verified. Remaining CSS nit goes to final triage.
+- Browser additional checks pass: effective TF-IDF fallback for one-document corpus, OOV query produces zero results, invalid subtitle end/start disables import, renamed source marks saved result stale while original evidence remains intact. Expected TEXTOM-disconnected409 and invalid-input400 only; no new JS exceptions. Only synthetic temporary datasets used.
 - [x] Task1 core implemented/reviewed.
-- [ ] Task2 backend integrated/reviewed.
-- [ ] Task3 UI/docs complete/reviewed.
+- [x] Task2 backend integrated/reviewed.
+- [x] Task3 UI/docs complete/reviewed.
 - [ ] Browser/full regression/final review complete.
