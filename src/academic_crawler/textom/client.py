@@ -1,7 +1,9 @@
 """TEXTOM 내부 API 클라이언트. 엔드포인트와 body 형식은 docs/textom-api.md 참고."""
 
+import itertools
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +19,9 @@ CHANNELS = {
 DOWNLOAD_METHODS = ("word_freq", "tfidf", "bigram", "trigram")
 MATRIX_TYPES = ("", "edge", "euclidean", "cosine", "jaccard", "peason")
 WORD_PAGE = 1000  # 웹 UI 는 100 씩 받지만 서버는 더 큰 값도 받는다 (실측: 5000 -> 0.2초)
+# set_version 은 계정 전체에 하나뿐인 '선택' 이라, 선택과 등록 사이에 다른 refine 이 끼어들면 남의 수집을 내 옵션으로 (유료로) 돌린다.
+# ponytail: 한 프로세스(웹·MCP) 안의 refine 만 직렬화한다. CLI 나 TEXTOM 웹사이트와 겹치는 것은 막지 못한다
+_REFINE_LOCK = threading.Lock()
 
 
 class TextomError(RuntimeError):
@@ -126,15 +131,25 @@ class TextomClient:
         return self._post("/collect_list/get_collect_data_table", {"data_no": idx, "collect_type": "list", "parent": "Y"})
 
     # 전처리
+    def _find_collect(self, collect_idx: int) -> dict:
+        """수집리스트를 넘기며 수집 idx 를 찾는다 (새 수집이 쌓이면 뒷 쪽으로 밀린다). 새 항목이 없는 쪽이 나오면 없는 것이다."""
+        seen: set[str] = set()
+        for page in itertools.count(1):
+            items = [i for i in self.collect_list(page=page) if str(i["idx"]) not in seen]
+            if not items:
+                raise TextomError(f"수집 {collect_idx} 를 수집리스트에서 찾을 수 없습니다.")
+            seen.update(str(i["idx"]) for i in items)
+            if item := next((i for i in items if str(i["idx"]) == str(collect_idx)), None):
+                return item
+
     def refine(self, collect_idx: int, history: dict) -> dict:
-        item = next((i for i in self.collect_list() if str(i["idx"]) == str(collect_idx)), None)
-        if item is None:
-            raise TextomError(f"수집 {collect_idx} 를 수집리스트 1페이지에서 찾을 수 없습니다.")
+        item = self._find_collect(collect_idx)
         if item["collect_state"] != "finish":
             raise TextomError(f"수집 {collect_idx} 가 아직 완료되지 않았습니다 (state={item['collect_state']}).")
-        self._post("/collect_list/set_version",
-                   {"head_collect_index": collect_idx, "user_id": self.user_id, "data_type": "list", "data_count": 1})
-        return self.submit_pretreat(history, collect_idx)
+        with _REFINE_LOCK:
+            self._post("/collect_list/set_version",
+                       {"head_collect_index": collect_idx, "user_id": self.user_id, "data_type": "list", "data_count": 1})
+            return self.submit_pretreat(history, collect_idx)
 
     def pending_pretreat(self, collect_idx: int | None = None) -> dict:
         """set_version 으로 선택된(대기 중인) 전처리 대상. merge_idx 는 수집 idx 와 다른 값이다."""

@@ -16,6 +16,8 @@ def apply_edits(token_docs: list[dict], changes: list[tuple[str, str]],
     """changes = [(정제 전, 정제 후)]. 정제 후가 비면 제거. 정제 전에 띄어쓰기가 있으면 이어진 단어들을 한 단어로 묶는다.
     drop = 이 단어를 포함한 문서를 데이터에서 제거한다 (번호를 지키려고 행은 비운다).
     대소문자 구분·정확한 일치. (새 docs, [{before, after, count, drop?}]) 를 돌려준다."""
+    changes = [(b, a) for b, a in changes if b.split()]  # 단어가 없는(공백뿐인) 정제 전은 모든 자리에 맞아 끝나지 않는다
+    drop = [w for w in drop if w.split()]  # 마찬가지로 모든 문서를 지운다
     single = {b: a for b, a in changes if " " not in b}
     seqs = sorted(((b.split(), a) for b, a in changes if " " in b), key=lambda x: -len(x[0]))
     counts, dropped = Counter(), Counter()
