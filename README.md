@@ -352,7 +352,11 @@ HTTP 로 연결하면 stdio 와 이렇게 다르다.
     <string>-c</string>
     <string>import os, sys; os.chdir("<저장소>"); sys.argv = ["acrawl", "web", "--port", "3001", "--no-open"]; from academic_crawler.cli import app; app()</string>
   </array>
-  <key>EnvironmentVariables</key><dict><key>PYTHONUNBUFFERED</key><string>1</string></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+    <key>PATH</key><string>/opt/homebrew/bin:<홈>/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
@@ -370,6 +374,7 @@ tail -f ~/Library/Logs/acrawl-web.log                                        # �
 ```
 
 - 외장 볼륨에서 처음 켤 때는 파일을 읽는 데 1~2분 걸린다 (그 뒤 다시 켜기는 20초 안팎).
+- launchd는 셸의 `PATH`를 읽지 않는다. 위 실행 경로에 Homebrew·사용자 CLI 경로를 넣어 FFmpeg·Tesseract·Copilot·Codex를 찾게 한다. 실제 설치 위치가 다르면 그 경로를 사용한다. plist를 바꾸면 `bootout`으로 내린 뒤 `bootstrap`으로 다시 등록한다. 이전 서비스 종료 직후 `bootstrap`이 코드 5로 실패하면 종료를 확인하고 다시 등록한다.
 - launchd 로 켜 둔 동안에는 같은 포트로 `acrawl web` 을 하나 더 켜지 않는다.
 - Mac 이 잠자기에 들어가면 그동안은 접속되지 않는다.
 
