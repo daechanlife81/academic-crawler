@@ -1,5 +1,5 @@
 // 콘솔 · 작업으로 도는 분석: 토픽(최적 토픽 성능 · LDA) · QAP(상관 · 회귀) · 감성(문서분류 · 감성어휘). 결과는 분석 상태에 저장해 다시 열면 보인다.
-import { $, $$, api, esc, ui } from "./util.js";
+import { $, $$, api, esc, ui, openWin } from "./util.js";
 import * as C from "./charts.js";
 import { ctx, saveState, runJob, panelTop, descBox, optRow, seg, APPLY_BTN, resultPanel, tableView, chartView, xlsx, fileName } from "./console_parts.js";
 
@@ -57,6 +57,7 @@ async function topicPage(left, right, saved, perf) {
   const tabs = perf ? [["table", "성능 계산 결과"], ["chart", "시각화 결과"]] : [["words", "토픽 단어"], ["docs", "토픽 문서"], ["ldavis", "LDAVis"]];
   const res = resultPanel(right, { title: perf ? "최적 토픽 결과" : "LDA 토픽모델링 결과", tabs, empty: perf ? "토픽 성능 분석 기준을 선택해주세요." : "토픽 분석 기준을 선택해주세요." });
   const ls = { marker: "emptyCircle", smooth: false, legend: "bottom", legendSize: 12, lines: {}, ...(saved.viz?.settings || {}) };
+  const evidenceAt = { ds: ctx.ds, v: ctx.v };
   const show = (job) => res.show((tab, body) => {
     const r = job.result;
     if (tab === "table") { const v = tableView(r.topic_perf, { name: "성능 계산 결과", cell: (x) => esc(x) }); body.innerHTML = v.html; return v.bind(body); }
@@ -79,8 +80,12 @@ async function topicPage(left, right, saved, perf) {
       };
       return;
     }
-    if (tab === "words") return longTable(body, r.topic_words, { name: "토픽 단어" });
-    if (tab === "docs") return longTable(body, r.topic_docs, { name: "토픽 문서" });
+    if (tab === "words" || tab === "docs") {
+      const t = tab === "words" ? r.topic_words : r.topic_docs, topicColumn = t.columns.indexOf("토픽 구분");
+      longTable(body, t, { name: tab === "words" ? "토픽 단어" : "토픽 문서", head: [...t.columns, "근거"], render: (row) => row.map((v) => `<td>${esc(v)}</td>`).join("") + `<td><button class="btn light_grey sm" data-topic-evidence="${esc(row[topicColumn])}">원문</button></td>` });
+      body.onclick = (e) => { const b = e.target.closest("[data-topic-evidence]"); if (b) openWin("research", { ...evidenceAt, run: r.research_run, topic: b.dataset.topicEvidence }, "research"); };
+      return;
+    }
     body.innerHTML = `<div class="ldavis_open"><a class="link_layer" id="ldv_open">LDAVis 확인</a>
       <button class="btn light_grey sm" id="ldv_dl"><i class="fas fa-download"></i> 다운로드</button></div>`;
     $("#ldv_open", body).onclick = () => window.open(`/api/jobs/${job.id}/ldavis`, "acrawl_ldavis", "width=1400,height=1200");

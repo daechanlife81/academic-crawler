@@ -29,6 +29,10 @@ export async function render(main) {
     </div>
     <div class="col">
       <section class="box info_card">
+        <div class="box_top"><h2>자동 모니터링</h2><span class="right"><a class="btn viewmr" href="#/monitors">바로가기 <i class="fas fa-angle-right"></i></a></span></div>
+        <div class="pd24"><i class="fas fa-bell"></i><dl><dt>저장 조건 · 새 발견 알림</dt><dd id="monitor_state">확인 중…</dd></dl></div>
+      </section>
+      <section class="box info_card">
         <div class="box_top"><h2>TEXTOM 계정</h2><span class="right"><a class="btn viewmr" href="#/textom">바로가기 <i class="fas fa-angle-right"></i></a></span></div>
         <div class="pd24"><i class="fas fa-exchange-alt"></i><dl><dt>연결 상태</dt><dd id="textom_state">확인 중…</dd></dl></div>
       </section>
@@ -73,6 +77,11 @@ export async function render(main) {
   $("#recent_clean", main).innerHTML = cleanRows.join("") || `<tr><td colspan="5" class="no_list">데이터가 존재하지 않습니다.</td></tr>`;
 
   $("#dict_state", main).textContent = groups.length ? `${groups.length}개 · 단어 ${groups.reduce((s, g) => s + g.count, 0).toLocaleString()}개` : "없음";
+  api("/api/monitors").then((data) => {
+    const active = data.monitors.filter((m) => m.enabled).length;
+    const unread = data.monitors.reduce((n, m) => n + (m.unread_alerts || 0), 0);
+    $("#monitor_state", main).textContent = `${data.monitors.length}개 저장 · ${active}개 활성 · 읽지 않은 알림 ${unread}개`;
+  }, () => { $("#monitor_state", main).textContent = "모니터링 상태를 확인하지 못했습니다."; });
   api("/api/textom/session").then((s) => ($("#textom_state", main).textContent = `${s.user_id} 연결됨`),
     () => ($("#textom_state", main).textContent = "미연결 (Chrome 에서 TEXTOM 에 로그인하면 연결됩니다)"));
 }

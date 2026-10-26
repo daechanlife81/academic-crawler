@@ -20,6 +20,7 @@ from pathlib import Path
 
 from ..fileio import locked, write_text_atomic
 from ..local.refine import clean_text
+from ..local.metadata import extra_fields, with_provenance as add_provenance
 
 
 def _now() -> str:
@@ -65,7 +66,8 @@ class Store:
                  "content": clean_text(doc.get("content", "")), "url": doc.get("url", ""), "date": doc.get("date", "") or "",
                  # 여러 단어로 모은 수집리스트의 수집 단어, 학술 논문의 다국어 초록
                  **({"keyword": doc["keyword"]} if doc.get("keyword") else {}),
-                 **({"abstract_en": clean_text(doc["abstract_en"])} if doc.get("abstract_en") else {})}
+                 **({"abstract_en": clean_text(doc["abstract_en"])} if doc.get("abstract_en") else {}),
+                 **extra_fields(doc)}
                 for i, doc in enumerate(docs, 1)]
         dates = sorted(r["date"] for r in rows if r["date"])
         meta = {"id": ds_id, "name": name, "origin": origin, "created": _now(), "count": len(rows),
@@ -94,8 +96,11 @@ class Store:
             roots[ver["v"]] = ver["root"]
         return meta
 
-    def docs(self, ds_id: str) -> list[dict]:
-        return _read_jsonl(self._dir(ds_id) / "raw.jsonl")
+    def docs(self, ds_id: str, *, with_provenance: bool = False) -> list[dict]:
+        rows = _read_jsonl(self._dir(ds_id) / "raw.jsonl")
+        if with_provenance:
+            return [add_provenance(doc, ds_id) for doc in rows]
+        return rows
 
     def channel_sizes(self, ds_id: str) -> list[dict]:
         """채널(source)별 문서 수와 용량(raw.jsonl 줄 바이트 합)."""

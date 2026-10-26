@@ -12,9 +12,25 @@ import * as edit from "./edit.js";
 import * as dict from "./dict.js";
 import * as custom from "./custom.js";
 import * as preview from "./preview.js";
+import * as research from "./research.js";
+import * as researchImport from "./research_import.js";
+import * as youtubeComments from "./youtube_comments.js";
+import * as academic from "./academic.js";
+import * as monitors from "./monitors.js";
+import * as discovery from "./discovery.js";
+import * as media from "./media.js";
+import * as answers from "./answers.js";
 
 // group: 왼쪽 메뉴 대분류, bare: 사이드바·헤더 없는 새 창 화면
 const ROUTES = {
+  answers: { title: "근거 기반 답변", page: answers, group: "collect" },
+  media: { title: "미디어 전사·프레임 OCR", page: media, group: "collect" },
+  discovery: { title: "문서·자막 탐색", page: discovery, group: "collect" },
+  monitors: { title: "자동 모니터링", page: monitors, group: "collect" },
+  academic: { title: "학술 관계·비교", page: academic, group: "collect" },
+  research: { title: "연구·근거", page: research },
+  "research-import": { title: "리뷰·커뮤니티 가져오기", page: researchImport, group: "collect" },
+  "youtube-comments": { title: "YouTube 댓글 수집", page: youtubeComments, group: "collect" },
   dashboard: { title: "대시보드", page: dashboard },
   collect: { title: "데이터 수집", page: collect, group: "collect" },
   collects: { title: "수집리스트", page: datasets, group: "collect" },

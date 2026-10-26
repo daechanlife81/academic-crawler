@@ -6,6 +6,7 @@ TEXTOM 처럼 단어마다 최대 1,000건까지 받는다.
 """
 
 import logging
+import math
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -51,6 +52,9 @@ def parse(xml: bytes) -> tuple[int, list[dict]]:
             "url": _text(art.find("url")),
             "date": f"{year}-{mon.zfill(2)}-01" if year.isdigit() and mon.isdigit() else (f"{year}-01-01" if year.isdigit() else ""),
             "journal": _text(journal.find("journal-name")) if journal is not None else "",
+            **({"doi": _text(art.find("doi"))} if _text(art.find("doi")) else {}),
+            **({"authors": list(dict.fromkeys(_text(a) for a in art.iter("author") if _text(a)))}
+               if any(_text(a) for a in art.iter("author")) else {}),
         })
     total = int(result.findtext("total", "0") or 0) if result is not None else len(docs)
     return total, docs
@@ -63,7 +67,7 @@ def collect(keywords: list[str], start_year: int, end_year: int, limit: int = li
         for kw in keywords:
             seen: dict[str, dict] = {}
             for field in FIELDS:
-                for page in range(1, limit // page_size + 1):
+                for page in range(1, math.ceil(limit / page_size) + 1):
                     # 활용가이드: title 은 필수 파라미터다. 키워드·초록 검색도 빈 title 을 함께 보낸다
                     # (title 만 비고 다른 조건이 없을 때가 '검색 조건이 없습니다' 오류)
                     r = http.get(URL, params={"apiCode": "articleSearch", "key": key, "title": "", field: kw, "page": page,

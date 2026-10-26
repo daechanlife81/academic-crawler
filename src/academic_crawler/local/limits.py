@@ -8,7 +8,9 @@ YOUTUBE = {"page": 50, "pages": 10, "day_searches": 100}  # 수집기가 쓰는 
 GOOGLE_NEWS = {"per_request": 100}
 SERPER = {"page": 10, "pages": 10, "free": 2_500}  # 수집기가 쓰는 값: page, pages (기간마다 100건 = 크레딧 10개)
 KCI = {"page": 100, "max": 1000}  # 수집기가 쓰는 값
+OPENALEX = {"page": 100, "max": 1000, "search_usd": 0.001, "basic_max": 10000, "checked": "2026-10-25"}
 
 
 def payload() -> dict:
-    return {"naver": NAVER, "daum": DAUM, "youtube": YOUTUBE, "google_news": GOOGLE_NEWS, "serper": SERPER, "kci": KCI}
+    return {"naver": NAVER, "daum": DAUM, "youtube": YOUTUBE, "google_news": GOOGLE_NEWS, "serper": SERPER, "kci": KCI,
+            "openalex": OPENALEX}

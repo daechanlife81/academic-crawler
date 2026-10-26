@@ -76,6 +76,7 @@ export async function render(main, params) {
   const noTitle = data.length && data.every((m) => m.origin === "upload") &&
     !(await Promise.all(data.map((m) => api(`/api/datasets/${m.id}/docs?size=20`)))).some((d) => d.rows.some((r) => r.title));
   const cols = academic ? ACADEMIC_COLS : noTitle ? { content: "본문" } : { title: "제목", content: "본문" };
+  const preserveDuplicates = data.some((m) => ["review", "community"].includes(m.info?.preset) || ["comment", "transcript", "visual_text"].includes(m.info?.kind));
   let H = emptyHistory();
 
   main.innerHTML = `<div class="with-aside">
@@ -110,7 +111,7 @@ export async function render(main, params) {
         <div data-when="copt_True">
           <section class="boxcont"><h5>중복제거 <span class="tooltip"><i class="fas fa-question-circle"></i><span><strong>선택한 항목을 기준으로 중복 데이터를 제거합니다.</strong>
             - 완전일치 : 선택한 컬럼을 기준으로 값이 완전히 일치하는 데이터를 제거합니다.<em>※ 제거한 데이터는 번호를 지키려고 빈 칸으로 남기고 분석에서 뺍니다.</em></span></span></h5>
-            <div class="boxcont_body">${seg("dup", [["True", "완전일치"], ["False", "선택안함"]], "True")}
+            <div class="boxcont_body">${seg("dup", [["True", "완전일치"], ["False", "선택안함"]], preserveDuplicates ? "False" : "True")}
               <div class="preprocess_wrap" data-when="dup_True"><h6>컬럼 선택</h6><ul class="chk_list" id="chk_dup_column">${colList("dup_col", cols)}</ul></div></div></section>
           <section class="boxcont"><h5>스팸 필터링 <span class="tooltip"><i class="fas fa-question-circle"></i><span><strong>선택한 컬럼을 기준으로 특정 단어를 포함한 데이터를 남기거나, 제거합니다.</strong>
             1. 키워드 포함 : 해당 단어를 포함한 데이터만 분석에 활용합니다.<br>2. 키워드 제외 : 해당 단어를 포함한 데이터를 분석에서 제외합니다.<br>

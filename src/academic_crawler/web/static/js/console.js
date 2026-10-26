@@ -14,7 +14,7 @@ export const MENUS = {
   matrix: { name: "매트릭스", subs: { mode1: "1-Mode", mode2: "2-Mode" } },
   network: { name: "네트워크 분석", subs: { attr: "전체 네트워크", centrality: "중심성", ego: "에고네트워크", shortest: "최단경로", concor: "CONCOR", cluster: "클러스터링" } },
   qap: { name: "QAP 가설검정", subs: { corr: "QAP 상관분석", reg: "QAP 회귀분석" } },
-  senti: { name: "감성분석", subs: { doc: "문서분류", word: "감성어휘" } },
+  senti: { name: "감성분석", subs: { doc: "문서분류", word: "감성어휘", aspect: "속성별 감성" } },
 };
 const PAGES = {
   word: word.pages, topic: jobs.topicPages, matrix: net.matrixPages, network: net.networkPages, qap: jobs.qapPages, senti: jobs.sentiPages,
@@ -67,6 +67,11 @@ export async function render(main, params) {
   $("[data-raw]", main).onclick = () => openWin("preview", { ds: meta.id }, "preview", 1300, 900);
   $("[data-tok]", main).onclick = () => openWin("preview", { ds: meta.id, v: ver.v }, "preview", 1300, 900);
   const left = $("#c_left", main), right = $("#c_right", main);
+  if (menu === "senti" && sub === "aspect") {
+    left.innerHTML = `<div class="pd20"><h3>속성별 감성 · 연구 근거</h3><p>속성을 정의하고 전송 문장·마스킹·사용량을 확인한 뒤 분석합니다.</p><a class="btn mint" href="#/research?ds=${meta.id}&v=${ver.v}">이 버전으로 연구·근거 열기</a></div>`;
+    right.innerHTML = `<div class="pd20"><p>문장 판정, 원문 근거, 검토 메모와 실행 스냅샷을 함께 보존합니다.</p></div>`;
+    return;
+  }
   const saved = await loadState();
   if (!main.isConnected) return;  // 화면 함수는 ctx 가 제 화면일 때만 시작한다 (불러오는 동안의 저장이 다른 화면에 가지 않게)
   try {

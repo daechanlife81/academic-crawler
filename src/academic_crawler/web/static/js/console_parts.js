@@ -1,5 +1,5 @@
 // 분석 콘솔 공용 부품: 단어표 · 시각화 결과(설정 포함) · 결과 탭 · 분석 상태 저장 · 분석 알고리즘 팝업
-import { $, $$, api, esc, ui, layer, initChart, disposeCharts, emptyHtml, waitJob } from "./util.js";
+import { $, $$, api, esc, ui, layer, initChart, disposeCharts, emptyHtml, waitJob, openWin } from "./util.js";
 import * as C from "./charts.js";
 
 export const ctx = { ds: null, v: null, meta: null, ver: null, sub: null, cache: {} };
@@ -83,25 +83,26 @@ document.addEventListener("click", (e) => {
 const HEAD = { word: "단어", freq: "빈도(건)", percent: "백분율(%)", cum_percent: "누적백분율(%)", tfidf: "TF-IDF", df: "DF", idf: "IDF" };
 const num = (v) => (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(3)) : esc(v));
 
-export function wordTable(el, t, { onChange, ngram = false, dl, name = "단어" } = {}) {
+export function wordTable(el, t, { onChange, ngram = false, dl, name = "단어", evidence = false } = {}) {
   const cols = ngram ? [...t.rows[0]?.[0]?.split(" ").map((_, i) => `단어${i + 1}`) ?? ["단어"], "빈도(건)"] : t.columns.map((c) => HEAD[c] || c);
   const cells = (r) => (ngram ? [...String(r[0]).split(" "), r[1]] : r);
+  const evidenceAt = { ds: ctx.ds, v: ctx.v };
   const picked = new Set();
   let shown = 0;
   el.innerHTML = `<div class="wt_top">상위 <select class="top_n" aria-label="상위 단어 수">${[20, 50, 75, 100].map((n) => `<option value="${n}">${n}개</option>`).join("")}</select> 단어
       <button class="btn violet sm" data-top>선택</button></div>
     <div class="wt_count"><span><b class="n_sel">0</b>개${ngram ? "" : " 선택"} / 총 <b>${t.total}</b> 개${ngram ? ' <em class="guide inline">※전체 다운로드는 최대 20만 건까지 가능합니다.</em>' : ""}</span>
       <span class="wt_dl"><button data-dl-sel><i class="fas fa-file-excel"></i> 선택 다운로드</button><button data-dl-all><i class="fas fa-file-excel"></i> 전체 다운로드</button></span></div>
-    <div class="wt_scroll"><table class="word_tbl ${ngram ? "ngram" : ""}"><thead><tr><th class="ck"><input type="checkbox" class="ck_all" aria-label="상위 100개 선택"></th>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+    <div class="wt_scroll"><table class="word_tbl ${ngram ? "ngram" : ""}"><thead><tr><th class="ck"><input type="checkbox" class="ck_all" aria-label="상위 100개 선택"></th>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}${evidence ? "<th>근거</th>" : ""}</tr></thead>
       <tbody></tbody></table><div class="wt_more"></div></div>`;
   const body = $("tbody", el);
   const more = () => {
     const next = t.rows.slice(shown, shown + 100);
     body.insertAdjacentHTML("beforeend", next.map((r, k) => { const i = shown + k; return `<tr><td class="ck"><input type="checkbox" data-i="${i}" ${picked.has(i) ? "checked" : ""} aria-label="${esc(r[0])} 선택"></td>
-      ${cells(r).map((v, j) => `<td class="${!ngram && j === 0 ? "w" : ""}">${num(v)}</td>`).join("")}</tr>`; }).join(""));
+      ${cells(r).map((v, j) => `<td class="${!ngram && j === 0 ? "w" : ""}">${num(v)}</td>`).join("")}${evidence ? `<td><button class="btn light_grey sm" data-word-evidence="${i}">원문</button></td>` : ""}</tr>`; }).join(""));
     shown += next.length;
   };
-  if (!t.rows.length) body.innerHTML = `<tr><td colspan="${cols.length + 1}" class="no_list">데이터가 없습니다.</td></tr>`;
+  if (!t.rows.length) body.innerHTML = `<tr><td colspan="${cols.length + 1 + Number(evidence)}" class="no_list">데이터가 없습니다.</td></tr>`;
   else more();
   new IntersectionObserver((es) => es[0].isIntersecting && shown < t.rows.length && more(), { root: $(".wt_scroll", el) }).observe($(".wt_more", el));
   const changed = () => {
@@ -109,6 +110,7 @@ export function wordTable(el, t, { onChange, ngram = false, dl, name = "단어" 
     $$("tbody input[data-i]", el).forEach((b) => (b.checked = picked.has(+b.dataset.i)));
     onChange?.(api_.selected());
   };
+  body.addEventListener("click", (e) => { const b = e.target.closest("[data-word-evidence]"); if (b) openWin("research", { ...evidenceAt, word: String(t.rows[+b.dataset.wordEvidence][0]) }, "research"); });
   body.addEventListener("change", (e) => { const i = +e.target.dataset.i; if (e.target.checked) picked.add(i); else picked.delete(i); changed(); });
   $(".ck_all", el).onchange = (e) => { picked.clear(); if (e.target.checked) for (let i = 0; i < Math.min(100, t.rows.length); i++) picked.add(i); changed(); };
   $("[data-top]", el).onclick = () => { picked.clear(); for (let i = 0; i < Math.min(+$(".top_n", el).value, t.rows.length); i++) picked.add(i); changed(); };

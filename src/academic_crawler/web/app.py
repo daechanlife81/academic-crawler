@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import pandas as pd
@@ -31,6 +31,13 @@ from ..local.pipeline import (ALL_KINDS, CUSTOM_TYPES, analyze_tables, columns_o
 from ..local.refine import clean_text, refine
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
+from .research import router as research_router
+from .scholarly import router as scholarly_router
+from .monitor import MonitorScheduler, router as monitor_router
+from .discovery import router as discovery_router
+from .media import router as media_router
+from .answers import router as answers_router
+from .models import router as models_router
 from .store import Store
 
 load_dotenv()
@@ -42,7 +49,7 @@ LONG_TABLES = {"documents"}  # 화면에는 앞 ROW_LIMIT 행만 (전체는 xlsx
 
 
 @asynccontextmanager
-async def _lifespan(_):
+async def _lifespan(application):
     from mcp.server.transport_security import TransportSecuritySettings
 
     from ..mcp_server import server
@@ -52,7 +59,13 @@ async def _lifespan(_):
     mcp = server.streamable_http_app(streamable_http_path="/", stateless_http=True,
                                      transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
     async with server.session_manager.run():
-        yield {"mcp": mcp}
+        scheduler = MonitorScheduler(store())
+        application.state.monitor_scheduler = scheduler
+        scheduler.start()
+        try:
+            yield {"mcp": mcp}
+        finally:
+            scheduler.stop()
 
 
 app = FastAPI(title="acrawl", lifespan=_lifespan)
@@ -174,7 +187,19 @@ def submit(title: str, fn, *args, kind: str = "", ds: str = "") -> dict:
 @app.get("/api/jobs")
 def jobs_list(kind: str = ""):
     # created 는 초 단위라 같은 초에 만든 작업은 나중에 만든 것이 앞에 오도록 최신 순으로 훑은 뒤 안정 정렬한다
-    rows = [{k: v for k, v in j.items() if k not in ("file", "result")} for j in reversed(JOBS.values()) if not kind or j["kind"] == kind]
+    rows = []
+    for job in reversed(JOBS.values()):
+        if kind and job["kind"] != kind:
+            continue
+        row = {k: v for k, v in job.items() if k not in ("file", "result")}
+        if job["kind"] == "academic" and isinstance(job.get("result"), dict):
+            result = job["result"]
+            row["result"] = {k: result[k] for k in ("dataset", "complete", "requests") if k in result}
+            if isinstance(result.get("keywords"), list):
+                row["result"]["keywords"] = [
+                    {k: item[k] for k in ("keyword", "total", "returned", "requests", "complete", "reason") if k in item}
+                    for item in result["keywords"][:5] if isinstance(item, dict)]
+        rows.append(row)
     return sorted(rows, key=lambda j: j["created"], reverse=True)[:50]
 
 
@@ -224,6 +249,7 @@ def sources():
     from ..local.collect import SERPER, SOURCES, UNAVAILABLE, has_key
     return ([{"id": s, "has_key": has_key(s), **({"serper": True} if s in SERPER else {})} for s in SOURCES]
             + [{"id": "kci:article", "has_key": has_key("kci:article"), "requested": os.environ.get("KCI_KEY_REQUESTED", "").strip()}]
+            + [{"id": "openalex:work", "has_key": bool(os.environ.get("OPENALEX_API_KEY", "").strip()), "anonymous": True}]
             + [{"id": s, "has_key": False, "unavailable": note} for s, note in UNAVAILABLE.items()])
 
 
@@ -326,12 +352,50 @@ class AcademicCollect(BaseModel):
     keywords: list[str] = Field(min_length=1)
     start_year: int = Field(ge=1900, le=2100)
     end_year: int = Field(ge=1900, le=2100)
+    provider: Literal["kci", "openalex"] = "kci"
+    limit: int = Field(1000, ge=1, le=1000)
+    use_api_key: bool = False
+    approved_usage: bool = False
+
+
+def _validate_academic(req: AcademicCollect):
+    keywords = _keywords(req.keywords)
+    if req.end_year < req.start_year:
+        raise ValueError("종료일자는 시작일자보다 커야합니다.")
+    if req.provider == "kci" and req.use_api_key:
+        raise ValueError("use_api_key는 OpenAlex 계정 사용 옵션입니다. KCI는 기존 인증키를 사용합니다.")
+    return keywords
+
+
+@app.post("/api/collect/academic/estimate")
+def academic_estimate(req: AcademicCollect):
+    keywords = _validate_academic(req)
+    if req.provider == "openalex":
+        from ..local.openalex import estimate
+        return {"provider": req.provider, "keywords": keywords,
+                **estimate(len(keywords), req.limit, use_api_key=req.use_api_key)}
+    return {"provider": "kci", "keywords": keywords, "limit": req.limit,
+            "requests": len(keywords) * 3 * ((req.limit + limits.KCI["page"] - 1) // limits.KCI["page"]),
+            "usd": 0, "auth": "kci", "prepaid_possible": False}
 
 
 def _academic_job(progress, req: AcademicCollect, keyword: str):
     from ..local import academic
+    if req.provider == "openalex":
+        from ..local import openalex
+        out = openalex.collect([keyword], req.start_year, req.end_year, req.limit,
+                               use_api_key=req.use_api_key, progress=progress)
+        result = {k: v for k, v in out.items() if k != "docs"}
+        if out["docs"]:
+            meta = store().create(keyword, "academic", out["docs"], {
+                "keywords": [keyword], "sources": ["openalex:work"], "provider": "openalex",
+                "start": str(req.start_year), "end": str(req.end_year), "collection": result,
+                "options": {"limit": req.limit, "use_api_key": req.use_api_key}})
+            result["dataset"] = meta["id"]
+        return result
     progress("KCI 논문 수집 중")
-    docs = academic.collect([keyword], req.start_year, req.end_year)
+    docs = (academic.collect([keyword], req.start_year, req.end_year) if req.limit == limits.KCI["max"]
+            else academic.collect([keyword], req.start_year, req.end_year, req.limit))
     if not docs:
         raise ValueError("수집된 논문이 없습니다.")
     meta = store().create(keyword, "academic", docs, {
@@ -341,9 +405,12 @@ def _academic_job(progress, req: AcademicCollect, keyword: str):
 
 @app.post("/api/collect/academic")
 def academic_collect(req: AcademicCollect):
-    keywords = _keywords(req.keywords)
-    if req.end_year < req.start_year:
-        raise ValueError("종료일자는 시작일자보다 커야합니다.")
+    keywords = _validate_academic(req)
+    if req.use_api_key:
+        if not req.approved_usage:
+            raise ValueError("계정 사용량 견적을 확인하고 approved_usage=true로 승인해 주세요. 선불 잔액이 차감될 수 있습니다.")
+        if not os.environ.get("OPENALEX_API_KEY", "").strip():
+            raise ValueError("OPENALEX_API_KEY가 없습니다. 익명 검색을 사용하거나 기존 키를 설정해 주세요.")
     return {"jobs": [submit(kw, _academic_job, req, kw, kind="academic")["job_id"] for kw in keywords]}
 
 
@@ -379,6 +446,8 @@ class UploadImport(BaseModel):
     name: str = Field(min_length=1)
     title_col: str | None = None
     content_col: str | None = None  # 없으면 TEXTOM 보유데이터 규칙(제목/본문 머리글, 아니면 A·B·C·D 위치)
+    preset: str | None = Field(None, pattern="^(review|community|general)$")
+    mapping: dict[str, str] | None = None
 
 
 def _import_docs(name: str, origin: str, docs: list[dict], info: dict) -> dict:
@@ -397,8 +466,12 @@ def upload_import(req: UploadImport):
     path = next((OUT / "uploads").glob(f"{req.upload_id}.*"), None)
     if path is None:
         raise HTTPException(404, "업로드한 파일을 찾을 수 없습니다.")
-    docs = read_table(path, req.title_col or None, req.content_col or None)
-    return _import_docs(req.name, "upload", docs, {"file": path.name, "title_col": req.title_col, "content_col": req.content_col})
+    if req.preset is not None or req.mapping is not None:
+        docs = read_table(path, req.title_col or None, req.content_col or None, preset=req.preset, mapping=req.mapping)
+    else:
+        docs = read_table(path, req.title_col or None, req.content_col or None)
+    return _import_docs(req.name, "upload", docs, {"file": path.name, "title_col": req.title_col, "content_col": req.content_col,
+                       **({"preset": req.preset, "mapping": req.mapping} if req.preset or req.mapping else {})})
 
 
 # ── 수집리스트 ──────────────────────────────────────────────────────────
@@ -523,7 +596,7 @@ def refine_datasets(req: RefineRequest):
     st = store()
     metas = [st.get(i) for i in dict.fromkeys(req.ids)]
     if len(metas) > 1 and req.merge:
-        docs = [d for m in metas for d in st.docs(m["id"])]
+        docs = [d for m in metas for d in st.docs(m["id"], with_provenance=True)]
         metas = [st.create(f"{metas[0]['name']} 외 {len(metas) - 1}개의 데이터", "merge", docs,
                            {"merged": [{"id": m["id"], "name": m["name"]} for m in metas]})]
     return {"jobs": [submit(f"전처리_{m['name']}", _refine_job, m["id"], req.options, kind="refine", ds=m["id"])["job_id"]
@@ -872,11 +945,24 @@ class TopicReq(BaseModel):
 
 def _topic_job(progress, ds_id: str, v: int, req: TopicReq):
     from ..local import topic
-    docs = store().tokens(ds_id, v)
-    if req.mode == "perf":
-        return topic.performance(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random, progress)
-    progress(f"LDA 토픽모델링 중 (토픽 {req.k}개, {len(docs)}건)")
-    return topic.lda(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random)
+    from .research_store import ResearchStore
+    rs = ResearchStore(store())
+    run = rs.create(ds_id, v, "topic_" + req.mode, {"taxonomy": [], "sentences": []}, params=req.model_dump())
+    docs = [d for d in run["snapshot"]["documents"] if d["tokens"]]
+    try:
+        if req.mode == "perf":
+            result = topic.performance(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random, progress)
+        else:
+            progress(f"LDA 토픽모델링 중 (토픽 {req.k}개, {len(docs)}건)")
+            result = topic.lda(docs, req.k, req.alpha, req.beta, req.iterations, req.n_words, req.random)
+        saved = {k: table_json(t, limit=len(t), precision=15) if isinstance(t, pd.DataFrame) else t for k, t in result.items()}
+        if req.mode == "lda":
+            saved["topic_assignments"] = [{"no": d["no"], "topic": int(t)} for d, t in zip(docs, result["topic_docs"]["토픽 구분"])]
+        rs.finish(ds_id, run["id"], saved)
+    except Exception:  # noqa: BLE001 -- Save a failed research snapshot before propagating the job error.
+        rs.finish(ds_id, run["id"], {"error": "토픽 분석을 완료하지 못했습니다."}, status="partial")
+        raise
+    return {**result, "research_run": run["id"]}
 
 
 @app.post("/api/datasets/{ds_id}/versions/{v}/topic")
@@ -1199,5 +1285,12 @@ def _mcp_no_slash():
     return RedirectResponse("/mcp/", status_code=308)
 
 
+app.include_router(research_router)
+app.include_router(scholarly_router)
+app.include_router(monitor_router)
+app.include_router(discovery_router)
+app.include_router(media_router)
+app.include_router(answers_router)
+app.include_router(models_router)
 app.mount("/mcp", _mcp)
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

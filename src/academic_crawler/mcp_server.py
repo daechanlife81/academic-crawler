@@ -8,6 +8,7 @@ TEXTOM 계정에 쓰는 일(수집·전처리·매트릭스 등록)과 Jev 감�
 import functools
 import json
 import os
+import re
 from email.message import Message
 from pathlib import Path
 from typing import Literal
@@ -116,15 +117,67 @@ def acrawl_collect(keywords: list[str], sources: list[str], start: str, end: str
 
 
 @_tool(WRITE_REMOTE)
-def acrawl_collect_academic(keywords: list[str], start_year: int, end_year: int) -> dict:
-    """KCI 학술 논문 수집 (논문명·키워드·초록 검색, 단어마다 데이터셋 하나) → 작업 id 들(jobs). 단어마다 최대 건수는
-    acrawl_status 의 limits.kci.max. .env 에 KCI_API_KEY 가 있어야 한다 (없으면 바로 오류)."""
-    kci = next(s for s in _api("GET", "/api/sources").json() if s["id"] == "kci:article")
-    if not kci["has_key"]:  # 웹 화면 학술(KCI) 탭과 같은 안내
-        raise ToolError("KCI Open API 인증키가 아직 발급되지 않아 학술 데이터를 수집할 수 없습니다." if kci["requested"]
-                        else "KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.")
-    body = {"keywords": keywords, "start_year": start_year, "end_year": end_year}
+def acrawl_collect_academic(keywords: list[str], start_year: int, end_year: int,
+                            provider: Literal["kci", "openalex"] = "kci", limit: int = 1000,
+                            use_api_key: bool = False, approved_usage: bool = False) -> dict:
+    """학술 수집 → jobs. 기본 KCI는 기존 인증키 필요. OpenAlex는 익명 기본, 제목·초록·전문색인·키워드 검색이나
+    저장은 제목·제공 초록·메타데이터만. 단어마다 최대 limit건; 중단/상한은 result.complete/reason으로 확인.
+    OpenAlex 계정 키를 쓰려면 먼저 acrawl_academic_estimate 결과를 사용자에게 알려 승인받은 뒤
+    use_api_key=true, approved_usage=true를 함께 준다. 무료 예산 소진 시 선불 잔액까지 차감될 수 있다."""
+    if provider == "kci":
+        kci = next(s for s in _api("GET", "/api/sources").json() if s["id"] == "kci:article")
+        if not kci["has_key"]:
+            raise ToolError("KCI Open API 인증키가 아직 발급되지 않아 학술 데이터를 수집할 수 없습니다." if kci["requested"]
+                            else "KCI Open API 키(KCI_API_KEY)가 없어 학술 데이터를 수집할 수 없습니다.")
+    body = {"keywords": keywords, "start_year": start_year, "end_year": end_year, "provider": provider,
+            "limit": limit, "use_api_key": use_api_key, "approved_usage": approved_usage}
     return _api("POST", "/api/collect/academic", json=body).json()
+
+
+@_tool(READ)
+def acrawl_academic_estimate(keywords: list[str], start_year: int, end_year: int,
+                             provider: Literal["kci", "openalex"] = "openalex", limit: int = 1000,
+                             use_api_key: bool = False) -> dict:
+    """학술 수집 요청·USD 상한. 외부 호출 없음. 계정 키 사용 시 선불 잔액 차감 가능성을 먼저 사용자에게 알린다."""
+    return _api("POST", "/api/collect/academic/estimate", json={"keywords": keywords, "start_year": start_year,
+                "end_year": end_year, "provider": provider, "limit": limit, "use_api_key": use_api_key}).json()
+
+
+@_tool(READ)
+def acrawl_academic_analysis(dataset_ids: list[str]) -> dict:
+    """저장 원문 1~5개에서 DOI 중복, 내부 인용·공저자·기관 관계와 출처별 비교를 읽는다. 외부 호출·원본 변경 없음.
+    OpenAlex는 해외 전용이 아니며, 메타데이터 미제공은 0이 아니다. 다운로드는 /api/academic/export 경로를 쓴다."""
+    return _api("POST", "/api/academic/analyze", json={"dataset_ids": dataset_ids}).json()
+
+
+@_tool(READ)
+def acrawl_monitors(monitor_id: str | None = None, run_id: str | None = None, page: int = 1, size: int = 50) -> dict:
+    """로컬 모니터링 조건·실행 이력·새 발견/변경 문서를 읽는다. 외부 수집 없음.
+    ID 없으면 목록, monitor_id만 주면 조건과 이력, run_id도 주면 해당 실행의 변화 원문(페이지별).
+    검색에 안 보인 문서는 삭제로 판단하지 않는다. 전체 스냅샷은 실행 export 경로로 내려받는다."""
+    if not monitor_id:
+        if run_id:
+            raise ToolError("run_id를 조회하려면 monitor_id도 필요합니다.")
+        return _api("GET", "/api/monitors").json()
+    if run_id:
+        return _api("GET", f"/api/monitors/{monitor_id}/runs/{run_id}", params={"page": page, "size": size}).json()
+    return {"monitor": _api("GET", f"/api/monitors/{monitor_id}").json(),
+            **_api("GET", f"/api/monitors/{monitor_id}/runs").json()}
+
+
+@_tool(READ)
+def acrawl_monitor_estimate(config: dict) -> dict:
+    """모니터링 조건의 현재 검색 기간과 1회 요청·USD·일일 실행 상한을 계산한다. 외부 호출 없음.
+    무료 채널·익명 OpenAlex만 지원한다. name,keyword 필수; kind,sources,provider,interval_hours 등 선택."""
+    return _api("POST", "/api/monitors/estimate", json=config).json()
+
+
+@_tool(WRITE)
+def acrawl_monitor_create(config: dict, baseline_dataset: str | None = None) -> dict:
+    """모니터링 조건을 일시정지 상태로 저장한다. 수집·활성화는 하지 않는다.
+    활성화·실행은 웹 화면 또는 CLI에서 사용자가 조건·사용량을 승인해야 한다. MCP에 실행 도구는 없다."""
+    body = {**config, **({"baseline_dataset": baseline_dataset} if baseline_dataset else {})}
+    return _api("POST", "/api/monitors", json=body).json()
 
 
 @_tool(WRITE)
@@ -141,6 +194,147 @@ def acrawl_import_file(ctx: Context, path: str, name: str | None = None) -> dict
         raise ToolError(f"파일을 찾을 수 없습니다: {file}")
     up = _api("POST", "/api/upload", files={"file": (file.name, file.read_bytes())}).json()
     return _api("POST", "/api/upload/import", json={"upload_id": up["upload_id"], "name": name or file.stem}).json()
+
+
+@_tool(WRITE)
+def acrawl_search(selections: list[dict], query: str, mode: Literal["lsa", "tfidf"] = "lsa", limit: int = 20) -> dict:
+    """로컬 데이터셋 1~5개의 상대 유사도를 검색하고 원문·설정·결과를 불변 JSON으로 보존한다. 외부 호출 없음.
+    selections: [{dataset: 12자리 ID, version: 정제 버전 또는 null}]. 중복 데이터셋 불가. query 1~500자, limit 1~100.
+    LSA는 선택 자료 내부의 연관성이고 사전학습 언어모델이 아니다. 점수는 신뢰도가 아니다.
+    응답은 평면 검색 결과·검색 ID·coverage·notice·results[].document. 전체 원문은 검색 export API에 있다."""
+    return _api("POST", "/api/discovery/search", json={
+        "selections": selections, "query": query, "mode": mode, "limit": limit}).json()
+
+
+@_tool(READ)
+def acrawl_models() -> list[dict]:
+    """고정 E5·Whisper·OCR 모델의 파일·실행 환경 준비 상태와 대략적인 다운로드 크기를 읽는다. 외부 호출 없음.
+    파일이 없으면 acrawl_setup_model로 알려진 무료 모델을 한 번 다운로드하며 추론은 로컬에서 실행한다."""
+    return _api("GET", "/api/models").json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_setup_model(key: Literal["e5", "whisper", "ocr"]) -> dict:
+    """명시적 요청으로 알려진 무료 모델의 고정 파일을 한 번 다운로드한다. 임의 저장소·경로는 받지 않는다.
+    acrawl_models의 대략적인 크기·설치 안내를 먼저 알린다. job_id를 acrawl_jobs로 조회한다. 이후 추론은 로컬이다."""
+    return _api("POST", f"/api/models/{key}/setup").json()
+
+
+@_tool(WRITE)
+def acrawl_embedding_search(selections: list[dict], query: str, limit: int = 20) -> dict:
+    """준비된 다국어 E5로 로컬 구간을 검색하고 제출 당시 원문·설정·최선 구간을 고정 보존한다. 다운로드 없음.
+    selections: [{dataset: 12자리 ID, version: 정제 버전 또는 null}], 자료 1~5개. query 1~500자, limit 1~100.
+    최대 5,000문서·5,000,000자·20,000구간. 상대 코사인 점수는 신뢰도가 아니다. 모델은 acrawl_models로 확인한다.
+    job_id를 acrawl_jobs로 조회하면 완료 result에 저장된 검색이 있다. 전체 고정 근거는 검색 export API에 있다."""
+    return _api("POST", "/api/discovery/embedding-search", json={
+        "selections": selections, "query": query, "limit": limit}).json()
+
+
+@_tool(READ)
+def acrawl_searches(search_id: str | None = None) -> dict | list[dict]:
+    """저장된 검색 이력 최신 50개 또는 검색 하나의 고정 결과를 읽는다. 원본 변경·삭제 시 stale=true.
+    원본을 바꿔도 저장 당시의 순위·원문은 그대로다. 외부 호출이나 재검색은 하지 않는다."""
+    if search_id is not None and not re.fullmatch(r"[0-9a-f]{12}", search_id):
+        raise ToolError("검색 ID는 12자리 소문자 16진수여야 합니다.")
+    path = f"/api/discovery/searches/{search_id}" if search_id else "/api/discovery/searches"
+    return _api("GET", path).json()
+
+
+@_tool(WRITE)
+def acrawl_import_subtitles(ctx: Context, path: str, name: str | None = None, media_url: str | None = None,
+                            preview_only: bool = False) -> dict:
+    """내 컴퓨터의 UTF-8 .srt/.vtt(최대 2MiB·5,000cue)를 시간 정보가 있는 별도 데이터셋으로 가져온다.
+    preview_only=true면 첫 20cue 미리보기만 반환한다. media_url은 HTTP(S) 참고 주소이며 가져오지 않는다.
+    HTTP MCP에서는 서버의 로컬 파일을 읽을 수 없어 차단한다. 웹 문서·자막 탐색에서 올린다."""
+    if base := _http_base(ctx):
+        raise ToolError("HTTP 로 연결한 MCP 에서는 경로가 서버 컴퓨터의 파일을 가리켜 가져올 수 없습니다. "
+                        f"웹 문서·자막 탐색에서 자막을 올리세요: {base}/#/discovery")
+    file = Path(path).expanduser()
+    if file.suffix.lower() not in (".srt", ".vtt"):
+        raise ToolError("SRT 또는 WebVTT(.srt/.vtt) 파일만 지원합니다.")
+    if not file.is_file():
+        raise ToolError(f"파일을 찾을 수 없습니다: {file}")
+    with file.open("rb") as source:
+        data = source.read(2 * 1024 * 1024 + 1)
+    preview = _api("POST", "/api/discovery/subtitles/preview", files={"file": (file.name, data)}).json()
+    if preview_only:
+        return preview
+    return _api("POST", "/api/discovery/subtitles/import", json={
+        "upload_id": preview["upload_id"], "name": name or "", "media_url": media_url or ""}).json()
+
+
+def _media_id(value):
+    if not re.fullmatch(r"[0-9a-f]{12}", value):
+        raise ToolError("미디어·실행 ID는 12자리 소문자 16진수여야 합니다.")
+    return value
+
+
+@_tool(READ)
+def acrawl_answers(answer_id: str | None = None) -> dict | list[dict]:
+    """최근 50개 답변 또는 고정 원문·전송 payload·단계·사용량을 읽는다. 외부 호출·재계산 없음.
+    초안은 검증 전이며 판정 완료도 사실 보장이 아니다. 생성·유료 검증은 웹/CLI에서 각각 정확한 해시와 예산을 승인한다."""
+    path = f"/{_media_id(answer_id)}" if answer_id else ""
+    return _api("GET", "/api/answers" + path).json()
+
+
+@_tool(WRITE)
+def acrawl_prepare_answer(search_id: str, question: str, ranks: list[int] | None = None,
+                          mask_terms: list[str] | None = None, masked_overrides: dict[str, str] | None = None) -> dict:
+    """저장된 검색 원문을 고정하고 추가 마스킹 가능한 정확한 전송 미리보기·해시·예상량만 로컬 준비한다.
+    원본 변경·삭제 후에도 근거는 보존된다. 모델 호출 없음. 실제 생성/유료 Jev 검증은 MCP에 없으며 웹/CLI의 별도 승인만 사용한다."""
+    return _api("POST", "/api/answers/prepare", json={"search_id": _media_id(search_id), "question": question,
+                "ranks": ranks, "mask_terms": mask_terms or [], "masked_overrides": masked_overrides}).json()
+
+
+@_tool(READ)
+def acrawl_media(media_id: str | None = None, run_id: str | None = None) -> dict | list[dict]:
+    """최신 50개 미디어 또는 보관 원본·실행 이력·불변 결과를 읽는다. 재계산·다운로드 없음.
+    run_id는 media_id와 함께 준다. 완료 실행의 export 링크로 전체 전사·OCR 원문을 읽는다."""
+    if run_id and not media_id:
+        raise ToolError("run_id 조회에는 media_id가 필요합니다.")
+    path = f"/{_media_id(media_id)}" if media_id else ""
+    if run_id:
+        path += f"/runs/{_media_id(run_id)}"
+    return _api("GET", "/api/media" + path).json()
+
+
+@_tool(WRITE)
+def acrawl_import_media(ctx: Context, path: str, name: str | None = None) -> dict:
+    """stdio에서 로컬 미디어 파일(250MiB·30분 이하)을 스트리밍 업로드한다. HTTP MCP 경로 접근은 차단한다.
+    지원 형식은 MP4/MOV/MKV/WebM/WAV/FLAC/MP3/OGG/AAC 계열. job_id를 acrawl_jobs로 조회한다.
+    FFmpeg 검증만 실행하며 모델 다운로드·전사·OCR은 명시적 별도 요청이다. 서버 원본은 자동 삭제되지 않는다."""
+    if base := _http_base(ctx):
+        raise ToolError("HTTP MCP에서는 서버 파일 경로를 읽을 수 없습니다. 웹 미디어 화면에서 올리세요: " + base + "/#/media")
+    from .local.media import MAX_BYTES
+    file = Path(path).expanduser()
+    if not file.is_file() or not 0 < file.stat().st_size <= MAX_BYTES:
+        raise ToolError("비어 있지 않은 250MiB 이하 로컬 파일이 필요합니다.")
+    with file.open("rb") as source:
+        return _api("POST", "/api/media/upload", files={"file": (file.name, source)}, data={"name": name or ""}).json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_download_media(url: str, name: str | None = None) -> dict:
+    """공개 HTTP(S) 직접 미디어 파일을 최대 250MiB·120초 전송 한도로 내려받고 최대 30분 길이를 검증한다.
+    사설 IP·로그인·쿠키·사이트 추출은 지원하지 않는다. 전사·OCR·모델 준비는 별도 명시 요청이다.
+    원본은 자동 삭제되지 않으며 job_id를 acrawl_jobs로 조회한다."""
+    return _api("POST", "/api/media/download", json={"url": url, "name": name or ""}).json()
+
+
+@_tool(WRITE)
+def acrawl_transcribe_media(media_id: str, language: Literal["auto", "ko", "en"] = "auto", name: str | None = None) -> dict:
+    """보관·검증한 미디어의 최대 30분 음성을 로컬 Whisper로 전사한다. 자동 모델 다운로드 없음.
+    acrawl_models로 Whisper와 FFmpeg 준비를 확인하고 필요하면 acrawl_setup_model을 명시 요청한다.
+    인식 오류·무음이 가능하고 화자를 판별하지 않는다. job_id를 acrawl_jobs로 조회한다. 빈 전사는 데이터셋을 만들지 않는다."""
+    return _api("POST", f"/api/media/{_media_id(media_id)}/transcribe", json={"language": language, "name": name or ""}).json()
+
+
+@_tool(WRITE)
+def acrawl_media_frames(media_id: str, max_frames: int = 10, name: str | None = None) -> dict:
+    """보관 영상의 균등 프레임 1~30개를 로컬 Tesseract 한국어·영어 OCR로 읽는다. 자동 준비 없음.
+    acrawl_models의 OCR 모델·Tesseract·FFmpeg가 필요하다. 샘플 사이 장면은 포함되지 않으며 객체·사람을 판별하지 않는다.
+    점수는 OCR 엔진 점수이고 확률이 아니다. 빈 OCR도 프레임은 보존한다. job_id를 acrawl_jobs로 조회한다."""
+    return _api("POST", f"/api/media/{_media_id(media_id)}/frames", json={"max_frames": max_frames, "name": name or ""}).json()
 
 
 @_tool(READ)
@@ -266,3 +460,45 @@ def acrawl_textom_import(sv_no: int, name: str) -> dict:
     """TEXTOM 정제 데이터(sv_no)를 내려받아 로컬 수집리스트에 넣는다 (정제 버전 1 포함). TEXTOM 에서 받기만 하고 용량은
     쓰지 않는다. 만든 데이터셋 정보를 돌려준다."""
     return _api("POST", f"/api/textom/import/{sv_no}", json={"name": name}).json()
+
+
+@_tool(READ)
+def acrawl_comment_estimate(ds_id: str, video_ids: list[str] | None = None, per_video: int = 100,
+                            include_replies: bool = False, request_budget: int = 100) -> dict:
+    """수집된 YouTube 영상의 댓글 수집 상한·API 쿼터 견적. 외부 호출 없음. 실행 전에 사용자에게 알린다."""
+    return _api("POST", f"/api/datasets/{ds_id}/youtube-comments/estimate", json={
+        "video_ids": video_ids, "per_video": per_video, "include_replies": include_replies,
+        "request_budget": request_budget}).json()
+
+
+@_tool(WRITE_REMOTE)
+def acrawl_collect_comments(ds_id: str, video_ids: list[str] | None = None, per_video: int = 100,
+                            include_replies: bool = False, request_budget: int = 100) -> dict:
+    """기존 YouTube 영상에서 댓글을 별도 데이터셋으로 수집한다. 먼저 acrawl_comment_estimate 결과를 알린다.
+    작업 id 반환; acrawl_jobs로 확인. 권한·할당량·댓글 비활성화는 부분 결과와 영상별 상태에 기록한다."""
+    return _api("POST", f"/api/datasets/{ds_id}/youtube-comments", json={
+        "video_ids": video_ids, "per_video": per_video, "include_replies": include_replies,
+        "request_budget": request_budget}).json()
+
+
+@_tool(READ)
+def acrawl_research(ds_id: str, run_id: str | None = None) -> dict:
+    """연구 실행 목록 또는 저장된 실행·원문 스냅샷·속성 기준·수정 이력. 외부 모델 호출 없음."""
+    return _api("GET", f"/api/datasets/{ds_id}/research" + (f"/{run_id}" if run_id else "")).json()
+
+
+@_tool(READ)
+def acrawl_evidence(ds_id: str, run_id: str, word: str = "", topic: int | None = None, aspect: str = "",
+                     source: str = "", page: int = 1, size: int = 50) -> dict:
+    """저장된 연구 실행의 원문 근거. 단어·토픽·속성·채널 필터, 페이지 단위. 재분석·유료 호출 없음."""
+    return _api("GET", f"/api/datasets/{ds_id}/research/{run_id}/evidence",
+                params={"word": word, **({"topic": topic} if topic is not None else {}), "aspect": aspect,
+                        "source": source, "page": page, "size": size}).json()
+
+
+@_tool(READ)
+def acrawl_research_export(ctx: Context, ds_id: str, run_id: str, fmt: Literal["json", "xlsx", "zip"] = "zip") -> dict:
+    """연구 패키지 다운로드 URL (서버가 실행 중이어야 한다). 파일 쓰기·모델 호출 없음.
+    원문·정제설정·기준·결과·수정기록·해시를 포함한다. CLI research export로 로컬 저장도 가능하다."""
+    _api("GET", f"/api/datasets/{ds_id}/research/{run_id}")
+    return {"url": f"{_http_base(ctx) or WEB_UI}/api/datasets/{ds_id}/research/{run_id}/export?fmt={fmt}"}

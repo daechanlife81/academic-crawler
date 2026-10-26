@@ -1,12 +1,15 @@
 """CLI 와 웹이 같이 쓰는 로컬 분석 단계: 표 파일 읽기, 분석 표 만들기."""
 
 import json
+import math
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from . import analyze
+from .metadata import FIELDS, extra_fields
 
 KINDS = ("freq", "tfidf", "ngram", "matrix")  # 기본 분석
 EXTRA_KINDS = ("edgelist", "similarity", "similarity2", "matrix2", "series")  # 단어를 고르거나 날짜가 있어야 하는 분석
@@ -36,11 +39,17 @@ def _dates(col: pd.Series) -> pd.Series:
     return iso(text.where(ymd), format="%Y%m%d").fillna(iso(col.where(~ymd))).fillna("")
 
 
-def read_table(path: Path, title_col: str | None = None, content_col: str | None = None) -> list[dict]:
+def read_table(path: Path, title_col: str | None = None, content_col: str | None = None, *,
+               preset: str | None = None, mapping: dict | None = None) -> list[dict]:
     """txt/xlsx/csv → docs. 컬럼을 안 주면 빅카인즈 뉴스 엑셀, TEXTOM 형식(제목/본문), title/content 순으로 찾고,
     없으면 TEXTOM 보유데이터 규칙대로 위치로 읽는다 (A 제목, B 본문, C 채널, D 날짜 · 컬럼이 하나면 A 가 본문).
     txt 는 한 줄이 문서 하나다."""
     path = Path(path)
+    if preset is not None or mapping is not None:
+        _, docs, errors = _mapped_table(path, preset, mapping)
+        if errors:
+            raise ValueError("; ".join(f"{e['row']}행: {e['message']}" for e in errors))
+        return docs
     if path.suffix.lower() == ".txt":
         raw = path.read_bytes()
         try:
@@ -99,6 +108,100 @@ def columns_of(path: Path) -> list[str]:
     return [] if path.suffix.lower() == ".txt" else [str(c) for c in _read_df(path, nrows=0).columns]
 
 
+MAPPING_FIELDS = ("title", "content", "source", "date", "url", "platform_id", "parent_id", "parent_url",
+                  "rating", "rating_scale", "published_at")
+
+
+def _mapped_frame(path: Path) -> pd.DataFrame:
+    if path.suffix.lower() not in (".csv", ".xlsx", ".xls"):
+        raise ValueError("컬럼 매핑은 csv/xlsx 표 파일에만 사용할 수 있습니다.")
+    if path.suffix.lower() != ".csv":
+        return pd.read_excel(path, dtype=str, keep_default_na=False)
+    try:
+        return pd.read_csv(path, dtype=str, keep_default_na=False, skip_blank_lines=False, encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return pd.read_csv(path, dtype=str, keep_default_na=False, skip_blank_lines=False, encoding="cp949")
+
+
+def _strict_date(value: str) -> str:
+    value = value.strip()
+    if len(value) == 8 and value.isdigit():
+        return datetime.strptime(value, "%Y%m%d").date().isoformat()
+    if len(value) == 10:
+        return date.fromisoformat(value).isoformat()
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return (parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed).date().isoformat()
+
+
+def _mapped_table(path: Path, preset: str | None, mapping: dict | None) -> tuple[pd.DataFrame, list[dict], list[dict]]:
+    df = _mapped_frame(path)
+    errors, docs, seen = [], [], set()
+    preset = preset or "general"
+    if preset not in ("general", "review", "community"):
+        return df, [], [{"row": 0, "message": "알 수 없는 preset 입니다."}]
+    if not isinstance(mapping, dict) or not mapping.get("content"):
+        return df, [], [{"row": 0, "message": "본문(content) 컬럼 매핑이 필요합니다."}]
+    for field, column in mapping.items():
+        if field not in MAPPING_FIELDS:
+            errors.append({"row": 0, "message": f"지원하지 않는 매핑: {field}"})
+        elif column and (not isinstance(column, str) or column not in df.columns):
+            errors.append({"row": 0, "message": f"컬럼 '{column}' 이 없습니다."})
+    if errors:
+        return df, [], errors
+    for number, row in enumerate(df.to_dict("records"), 2):
+        doc = {field: str(row[column]) for field, column in mapping.items() if column}
+        doc = {"source": "upload" if preset == "general" else f"upload:{preset}", "title": "", "url": "", "date": "", **doc,
+               "kind": {"general": "document", "review": "review", "community": "comment"}[preset]}
+        doc["source"] = doc["source"].strip() or ("upload" if preset == "general" else f"upload:{preset}")
+        if not doc["content"].strip():
+            errors.append({"row": number, "message": "본문이 비어 있습니다."})
+        identity = doc.get("platform_id", "").strip()
+        if identity and identity in seen:
+            errors.append({"row": number, "message": f"중복 platform_id: {identity}"})
+        if identity:
+            seen.add(identity)
+        for field in ("date", "published_at"):
+            value = doc.get(field, "")
+            if value.strip():
+                try:
+                    parsed = _strict_date(value)
+                    if field == "date":
+                        doc[field] = parsed
+                    elif not doc["date"]:
+                        doc["date"] = parsed
+                except (ValueError, OverflowError):
+                    errors.append({"row": number, "message": f"{field}: 올바른 날짜가 필요합니다."})
+        for field in ("rating", "rating_scale"):
+            value = doc.get(field, "")
+            if not value.strip():
+                doc.pop(field, None)
+                continue
+            try:
+                doc[field] = float(value)
+                if not math.isfinite(doc[field]):
+                    raise ValueError
+            except ValueError:
+                errors.append({"row": number, "message": f"{field}: 유한한 숫자가 필요합니다."})
+                doc.pop(field, None)
+        try:
+            extra_fields(doc)
+        except ValueError as exc:
+            errors.append({"row": number, "message": str(exc)})
+        docs.append(doc)
+    return df, docs, errors
+
+
+def preview_table(path: Path, preset: str | None = None, mapping: dict | None = None) -> dict:
+    """원본 첫 20행과 전체 행의 매핑 오류. 오류가 있는 행도 미리보기에서 숨기지 않는다."""
+    path = Path(path)
+    if preset is not None or mapping is not None:
+        df, _, errors = _mapped_table(path, preset, mapping)
+    else:
+        df, errors = _mapped_frame(path), []
+    return {"columns": [str(c) for c in df.columns], "rows": df.head(20).to_dict("records"),
+            "total": len(df), "errors": errors}
+
+
 def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 2, words: list[str] | None = None,
                    rows: list[str] | None = None, cols: list[str] | None = None, coef: str = "cosine",
                    unit: str = "M", trend: bool = False) -> dict[str, pd.DataFrame]:
@@ -118,7 +221,8 @@ def analyze_tables(token_docs: list[dict], kinds=KINDS, top: int = 50, n: int = 
 
 
 def documents_table(token_docs: list[dict]) -> pd.DataFrame:
-    return pd.DataFrame(token_docs).assign(tokens=lambda d: d["tokens"].str.join(" ")).drop(columns="text")
+    return (pd.DataFrame(token_docs).assign(tokens=lambda d: d["tokens"].str.join(" "))
+            .drop(columns=["text", *FIELDS], errors="ignore"))
 
 
 NETWORK_KINDS = ("attr", "centrality", "ego", "shortest", "concor", "cluster")
