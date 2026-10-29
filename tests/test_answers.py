@@ -230,6 +230,18 @@ def test_invalid_generated_citations_and_consistency_before_jev(monkeypatch, gen
         a.generate(a.prepare(search(), "q"), request_budget=1)
 
 
+def test_quote_differing_only_in_spacing_cites_the_exact_source_span(monkeypatch):
+    # KCI abstracts keep PDF line-break spaces ("도움 을"); models quote them with normal spacing.
+    source = "기능이 사용자의 의지에 도움 을 주는 것으로 분석되었다. 끝."
+    generated = value("도움이 된다.", [{"source_id": "S1", "quote": "의지에 도움을 주는 것으로"}])
+    install_generation(monkeypatch, generated)
+    out = a.generate(a.prepare(search(source), "q"), request_budget=1)
+    citation = out["claims"][0]["citations"][0]
+    assert citation["quote"] == "의지에 도움 을 주는 것으로"
+    assert source[citation["start"]:citation["end"]] == citation["quote"]
+    assert out["verification_prepared"]["kind"] == "answer_verification"
+
+
 def test_generation_insufficient_has_no_verification(monkeypatch):
     install_generation(monkeypatch, {"claims": [], "insufficient_evidence": True})
     out = a.generate(a.prepare(search(), "q"), request_budget=1)
