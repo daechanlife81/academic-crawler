@@ -69,10 +69,28 @@ def _environment(root):
     return env
 
 
+def _copilot_token():
+    # The isolated HOME hides Copilot's own login, so borrow the gh login as an env token.
+    if any(os.environ.get(k) for k in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")):
+        return None
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    try:
+        completed = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=10,
+                                   shell=False, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode:
+        return None
+    return (completed.stdout or "").strip() or None
+
+
 def _failure(completed):
     diagnostic = (completed.stderr or "") + ("\n" + (completed.stdout or "") if completed.returncode else "")
     lowered = diagnostic.lower()
-    if any(s in lowered for s in ("not logged in", "not authenticated", "authentication failed", "unauthorized")):
+    if any(s in lowered for s in ("not logged in", "no authentication information", "not authenticated",
+                                  "authentication failed", "unauthorized")):
         return "authentication"
     if any(s in lowered for s in ("rate limit", "quota exceeded", "429")):
         return "quota"
@@ -138,8 +156,12 @@ def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, vali
                 errors.append({"backend": backend, "code": "unavailable"})
                 log.warning("Research backend %s: unavailable", backend)
                 continue
+            run_env = env
             if backend == "copilot":
-                argv = [executable, "-p", "Process the task supplied on standard input.", "--silent",
+                # Without -p the piped stdin is the prompt; -p would replace it.
+                token = _copilot_token()
+                run_env = {**env, "GH_TOKEN": token} if token else env
+                argv = [executable, "--silent",
                         "--model", model, "--available-tools=", "--deny-tool", "shell", "write", "url",
                         "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user",
                         "--no-auto-update", "--disable-client-telemetry", "--log-level", "none",
@@ -164,7 +186,7 @@ def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, vali
             attempts += 1
             code = None
             try:
-                completed = subprocess.run(argv, cwd=root, env=env, input=wrapped, capture_output=True,
+                completed = subprocess.run(argv, cwd=root, env=run_env, input=wrapped, capture_output=True,
                                            text=True, timeout=120, shell=False, check=False)
                 code = _failure(completed)
                 if not code:

@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -10,6 +11,8 @@ import pytest
 from academic_crawler.local import llm_backend as backend
 from academic_crawler.local import research_analysis as analysis
 from academic_crawler.local import senti
+
+REAL_COPILOT_TOKEN = backend._copilot_token
 
 TAXONOMY = [{"name": "가격", "description": "상품의 가격과 비용 부담"},
             {"name": "배송", "description": "배송 속도와 포장 상태"}]
@@ -308,6 +311,7 @@ def test_cli_prompt_cannot_change_argv_or_permissions(monkeypatch, tmp_path):
         assert "COPILOT_ALLOW_ALL" not in kwargs["env"]
         assert "COPILOT_PROVIDER_API_KEY_COMMAND" not in kwargs["env"]
         assert "--available-tools=" in argv and "--deny-tool" in argv
+        assert "-p" not in argv and "--prompt" not in argv
         assert not {"--allow-all-tools", "--yolo", "--allow-all", "--allow-tool"} & set(argv)
         return subprocess.CompletedProcess(argv, 0, '{"value":"ok"}', "")
 
@@ -315,6 +319,52 @@ def test_cli_prompt_cannot_change_argv_or_permissions(monkeypatch, tmp_path):
     result = backend.generate_json(malicious, SIMPLE_SCHEMA)
     assert result["backend"] == "copilot" and result["attempts"] == 1
     assert len(calls) == 1
+
+
+def test_copilot_missing_login_is_an_authentication_error():
+    missing = subprocess.CompletedProcess([], 1, "", "Error: No authentication information found.")
+    assert backend._failure(missing) == "authentication"
+
+
+def test_copilot_borrows_gh_token_only_for_its_own_run(monkeypatch):
+    monkeypatch.setattr(backend.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(backend, "_copilot_token", lambda: "TOKEN")
+    envs = {}
+
+    def run(argv, **kwargs):
+        if "debug" in argv:
+            return subprocess.CompletedProcess(argv, 0, '[{"type":"additional_tools","tools":[]}]', "")
+        envs["copilot" if "copilot" in argv[0] else "codex"] = kwargs["env"]
+        if "copilot" in argv[0]:
+            return subprocess.CompletedProcess(argv, 1, "", "boom")
+        Path(argv[argv.index("--output-last-message") + 1]).write_text('{"value":"ok"}')
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(backend.subprocess, "run", run)
+    backend.generate_json("harmless", SIMPLE_SCHEMA)
+    assert envs["copilot"]["GH_TOKEN"] == "TOKEN"
+    assert envs["copilot"]["HOME"] != os.environ.get("HOME")
+    assert "GH_TOKEN" not in envs["codex"]
+
+
+def test_copilot_token_comes_from_gh_unless_already_set(monkeypatch):
+    monkeypatch.setattr(backend, "_copilot_token", REAL_COPILOT_TOKEN)
+    monkeypatch.setattr(backend.shutil, "which", lambda name: f"/bin/{name}")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs["shell"] is False and kwargs.get("input") is None
+        return subprocess.CompletedProcess(argv, 0, "gho_TOKEN\n", "")
+
+    monkeypatch.setattr(backend.subprocess, "run", run)
+    assert backend._copilot_token() == "gho_TOKEN"
+    assert calls == [["/bin/gh", "auth", "token"]]
+    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, "", "x"))
+    assert backend._copilot_token() is None
+    monkeypatch.setenv("GH_TOKEN", "set")
+    monkeypatch.setattr(backend.subprocess, "run", lambda *a, **k: pytest.fail("gh must not run"))
+    assert backend._copilot_token() is None
 
 
 @pytest.mark.parametrize("first", [
