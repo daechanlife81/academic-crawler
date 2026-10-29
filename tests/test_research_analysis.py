@@ -415,6 +415,23 @@ def test_codex_with_any_tools_is_never_invoked(monkeypatch):
     assert len(calls) == 2
 
 
+def test_codex_tool_check_runs_in_the_same_existing_home_as_exec(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(backend.shutil, "which", lambda name: None if name == "copilot" else f"/bin/{name}")
+    homes = {}
+
+    def run(argv, **kwargs):
+        homes["check" if "debug" in argv else "exec"] = kwargs["env"]["CODEX_HOME"]
+        if "debug" in argv:
+            return subprocess.CompletedProcess(argv, 0, '[{"type":"additional_tools","tools":[]}]', "")
+        Path(argv[argv.index("--output-last-message") + 1]).write_text('{"value":"ok"}')
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(backend.subprocess, "run", run)
+    backend.generate_json("harmless", SIMPLE_SCHEMA)
+    assert homes["check"] == homes["exec"] == str(tmp_path)
+
+
 @pytest.mark.parametrize("inventory", [
     '[]',
     '[{"type":"message"}]',
