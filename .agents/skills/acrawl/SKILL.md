@@ -29,7 +29,7 @@ acrawl 은 TEXTOM(빅데이터 텍스트 분석 플랫폼)을 개인 용도로 �
 
 표 결과는 앞 `top` 행만 오고, `total` 이 전체 행 수다. 문서는 `page`·`size` 로 나눠 받는다.
 
-TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 읽고 `acrawl_textom_import` 로 로컬 수집리스트에 가져온다. 셋 다 브라우저의 TEXTOM 로그인 세션이 있어야 하고, TEXTOM 용량을 쓰지 않는다.
+TEXTOM 계정 도구는 `ACRAWL_TEXTOM=1` 일 때만 등록된다(기본 숨김). 켜져 있으면 TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 읽고 `acrawl_textom_import` 로 로컬 수집리스트에 가져온다. 셋 다 브라우저의 TEXTOM 로그인 세션이 있어야 하고, TEXTOM 용량을 쓰지 않는다.
 
 ## 비용과 한도
 
@@ -44,7 +44,7 @@ TEXTOM 계정의 데이터는 `acrawl_textom_list`, `acrawl_textom_results` 로 
 
 ## MCP 에 없는 일
 
-- TEXTOM 계정에 쓰는 일(`acrawl textom collect`, `acrawl textom refine`, `acrawl textom analyze --kind matrix`)은 계정의 유료 수집 용량과 분석을 쓴다. 사용자가 명시적으로 승인한 뒤에만 실행하고, `-y` 로 확인을 건너뛰지 않는다.
+- TEXTOM 계정 연동은 기본으로 꺼져 있다. 켜져 있을 때 TEXTOM 계정에 쓰는 일(`acrawl textom collect`, `acrawl textom refine`, `acrawl textom analyze --kind matrix`)은 계정의 유료 수집 용량과 분석을 쓴다. 사용자가 명시적으로 승인한 뒤에만 실행하고, `-y` 로 확인을 건너뛰지 않는다.
 - Jev 감성분석은 유료 API 다. 웹 화면 분석 메뉴의 감성분석, 또는 `acrawl local senti doc out/web/datasets/<id>/versions/<v>.jsonl --method jev` 를 쓴다. CLI 는 실행 전에 예상 비용을 보여 준다. 사용자가 승인한 뒤에만 진행한다.
 - 사용자사전은 `acrawl dict add`, `rm`, `use`, `import`, `list`, `show` 로 고친다 (웹 화면 사용자사전과 같은 파일). 정제할 때 `acrawl_refine` 의 `options.dictionary` 에 그룹 이름을 넣는다.
 - 데이터셋·정제 버전 삭제, 이름 바꾸기, 키워드 정제(바로편집)는 웹 화면에서 한다.

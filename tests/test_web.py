@@ -70,7 +70,18 @@ def test_upload_rejects_other_types(client):
     assert r.status_code == 400 and "txt" in r.json()["detail"]
 
 
-def test_textom_session_error_is_409(client):
+def test_textom_routes_are_hidden_unless_switched_on(client, monkeypatch):
+    web.app.dependency_overrides[web.get_client] = FakeTextom
+    r = client.get("/api/textom/session")
+    assert r.status_code == 404 and "ACRAWL_TEXTOM" in r.json()["detail"]
+    assert client.get("/api/textom/cleans").status_code == 404
+    monkeypatch.setenv("ACRAWL_TEXTOM", "1")
+    assert client.get("/api/textom/cleans").status_code == 200
+
+
+def test_textom_session_error_is_409(client, monkeypatch):
+    monkeypatch.setenv("ACRAWL_TEXTOM", "1")
+
     def broken():
         raise TextomError("TEXTOM 세션이 만료되었습니다. 브라우저에서 다시 로그인하세요.")
     web.app.dependency_overrides[web.get_client] = broken
@@ -96,7 +107,8 @@ class FakeTextom:
         return textom_xlsx(out_dir / f"content_{sv_no}.xlsx")
 
 
-def test_textom_routes_use_client(client):
+def test_textom_routes_use_client(client, monkeypatch):
+    monkeypatch.setenv("ACRAWL_TEXTOM", "1")
     fake = FakeTextom()
     web.app.dependency_overrides[web.get_client] = lambda: fake
     assert client.get("/api/textom/cleans").json()[0]["no"] == "1"

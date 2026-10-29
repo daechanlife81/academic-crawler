@@ -23,8 +23,8 @@ from academic_crawler.web import app as web
 
 REPO = Path(__file__).resolve().parents[1]
 V1_TOOLS = {"acrawl_status", "acrawl_estimate", "acrawl_collect", "acrawl_collect_academic", "acrawl_import_file", "acrawl_jobs",
-            "acrawl_datasets", "acrawl_docs", "acrawl_refine", "acrawl_tables", "acrawl_network", "acrawl_topic", "acrawl_export",
-            "acrawl_textom_list", "acrawl_textom_results", "acrawl_textom_import"}
+            "acrawl_datasets", "acrawl_docs", "acrawl_refine", "acrawl_tables", "acrawl_network", "acrawl_topic", "acrawl_export"}
+TEXTOM_TOOLS = {"acrawl_textom_list", "acrawl_textom_results", "acrawl_textom_import"}
 RESEARCH_TOOLS = {"acrawl_comment_estimate", "acrawl_collect_comments", "acrawl_research", "acrawl_evidence", "acrawl_research_export"}
 ACADEMIC_TOOLS = {"acrawl_academic_estimate", "acrawl_academic_analysis"}
 MONITOR_TOOLS = {"acrawl_monitors", "acrawl_monitor_estimate", "acrawl_monitor_create"}
@@ -90,7 +90,7 @@ async def test_tool_list_is_the_v1_table_with_annotations(acrawl):
     assert set(tools) == V1_TOOLS | RESEARCH_TOOLS | ACADEMIC_TOOLS | MONITOR_TOOLS | DISCOVERY_TOOLS | MEDIA_TOOLS | ANSWER_TOOLS
     assert {n for n, a in tools.items() if a.read_only_hint} == {
         "acrawl_status", "acrawl_estimate", "acrawl_jobs", "acrawl_datasets", "acrawl_docs", "acrawl_tables", "acrawl_network",
-        "acrawl_textom_list", "acrawl_textom_results", "acrawl_comment_estimate", "acrawl_research", "acrawl_evidence", "acrawl_research_export",
+        "acrawl_comment_estimate", "acrawl_research", "acrawl_evidence", "acrawl_research_export",
         "acrawl_academic_estimate", "acrawl_academic_analysis", "acrawl_monitors", "acrawl_monitor_estimate", "acrawl_searches",
         "acrawl_models", "acrawl_media", "acrawl_answers"}
     assert tools["acrawl_collect"].open_world_hint and tools["acrawl_collect_academic"].open_world_hint
@@ -212,8 +212,24 @@ async def test_refine_analyze_topic_and_export(acrawl, tmp_path, monkeypatch):
     assert default["path"] == str((tmp_path / "out" / "exports" / "사과_v1_freq_tfidf.xlsx").resolve())
 
 
+@pytest.fixture
+def textom_on(monkeypatch):
+    monkeypatch.setenv("ACRAWL_TEXTOM", "1")
+    mcp_server.register_textom()
+    yield
+    for name in TEXTOM_TOOLS:
+        mcp_server.server.remove_tool(name)
+
+
 @pytest.mark.anyio
-async def test_textom_tools_use_the_logged_in_session(acrawl, tmp_path):
+async def test_textom_tools_appear_only_when_switched_on(textom_on, acrawl):
+    tools = {t.name: t.annotations for t in (await acrawl.list_tools()).tools}
+    assert TEXTOM_TOOLS <= set(tools)
+    assert tools["acrawl_textom_list"].read_only_hint and not tools["acrawl_textom_import"].read_only_hint
+
+
+@pytest.mark.anyio
+async def test_textom_tools_use_the_logged_in_session(textom_on, acrawl, tmp_path):
     def broken():
         raise TextomError("TEXTOM 세션이 만료되었습니다. 브라우저에서 다시 로그인하세요.")
     web.app.dependency_overrides[web.get_client] = broken

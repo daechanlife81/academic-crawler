@@ -32,7 +32,7 @@ export async function render(main) {
         <div class="box_top"><h2>자동 모니터링</h2><span class="right"><a class="btn viewmr" href="#/monitors">바로가기 <i class="fas fa-angle-right"></i></a></span></div>
         <div class="pd24"><i class="fas fa-bell"></i><dl><dt>저장 조건 · 새 발견 알림</dt><dd id="monitor_state">확인 중…</dd></dl></div>
       </section>
-      <section class="box info_card">
+      <section class="box info_card" id="textom_card" hidden>
         <div class="box_top"><h2>TEXTOM 계정</h2><span class="right"><a class="btn viewmr" href="#/textom">바로가기 <i class="fas fa-angle-right"></i></a></span></div>
         <div class="pd24"><i class="fas fa-exchange-alt"></i><dl><dt>연결 상태</dt><dd id="textom_state">확인 중…</dd></dl></div>
       </section>
@@ -82,6 +82,10 @@ export async function render(main) {
     const unread = data.monitors.reduce((n, m) => n + (m.unread_alerts || 0), 0);
     $("#monitor_state", main).textContent = `${data.monitors.length}개 저장 · ${active}개 활성 · 읽지 않은 알림 ${unread}개`;
   }, () => { $("#monitor_state", main).textContent = "모니터링 상태를 확인하지 못했습니다."; });
-  api("/api/textom/session").then((s) => ($("#textom_state", main).textContent = `${s.user_id} 연결됨`),
-    () => ($("#textom_state", main).textContent = "미연결 (Chrome 에서 TEXTOM 에 로그인하면 연결됩니다)"));
+  fetch("/api/textom/session").then(async (res) => {
+    if (res.status === 404) return; // ACRAWL_TEXTOM 이 꺼져 있으면 카드를 숨긴 채로 둔다
+    $("#textom_card", main).hidden = false;
+    $("#textom_state", main).textContent = res.ok ? `${(await res.json()).user_id} 연결됨`
+      : "미연결 (Chrome 에서 TEXTOM 에 로그인하면 연결됩니다)";
+  }, () => {});
 }
