@@ -443,7 +443,7 @@ MCP에는 `acrawl_comment_estimate`, `acrawl_collect_comments`, `acrawl_research
 
 로컬 LSA·TF-IDF·E5 임베딩 탐색과 자막 파일 가져오기는 아래 **문서·자막 탐색**에서 제공한다. OpenAlex·학술 관계와 자동 모니터링도 아래 기능으로 추가했다.
 
-생성 백엔드는 Copilot → Codex 순서다. 외부 전송용 subprocess에는 저장소·도구 사용 권한을 주지 않으며, 인증 파일을 복사하지 않는다. Copilot은 환경변수 또는 OS 인증 저장소의 인증을 이용한다. Codex CLI가 빈 도구 목록을 증명하지 못하면 폴백을 실행하지 않고 `tools_not_disabled`로 표시한다. 이 경우 속성 기준은 직접 입력할 수 있다.
+생성 백엔드는 Copilot → Codex 순서다. 외부 전송용 subprocess에는 저장소·도구 사용 권한을 주지 않으며, 인증 파일을 복사하지 않는다. Copilot은 빈 임시 HOME에서 실행되어 자기 로그인 파일을 보지 못한다. 그래서 `COPILOT_GITHUB_TOKEN`·`GH_TOKEN`·`GITHUB_TOKEN`이 없으면 `gh auth token`으로 GitHub CLI 로그인 토큰을 받아 Copilot 실행에만 `GH_TOKEN`으로 넘긴다. 토큰은 파일로 남기지 않고 Codex에는 넘기지 않는다. 작업은 stdin으로 전달한다. 서버를 돌리는 계정에서 `gh auth login`이 되어 있어야 하며, 로그인이 없으면 `authentication` 오류로 기록된다. Codex CLI가 빈 도구 목록을 증명하지 못하면 폴백을 실행하지 않고 `tools_not_disabled`로 표시한다. 이 경우 속성 기준은 직접 입력할 수 있다.
 
 ## 문서·자막 탐색: 로컬 유사도와 시간 구간
 
