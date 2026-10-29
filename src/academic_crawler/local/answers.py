@@ -162,6 +162,18 @@ def prepare(search: dict, question: str, *, ranks: list[int] | None = None,
                                "usd": 0.0, "note": NOTE}})
 
 
+def _span(text, quote):
+    """The exact source span for a quote that may differ only in whitespace, or None."""
+    letters = re.sub(r"\s+", "", quote)
+    if not letters:
+        return None
+    if quote in text:
+        return quote
+    # Extracted abstracts keep stray line-break spaces ("도움 을"); models quote them with normal spacing.
+    match = re.search(r"\s*".join(map(re.escape, letters)), text)
+    return match.group() if match else None
+
+
 def _validate_claims(value, sources):
     llm_backend.validate_json(value, _generation("", sources)["schema"])
     if value["insufficient_evidence"] != (not value["claims"]):
@@ -172,8 +184,9 @@ def _validate_claims(value, sources):
             raise ValueError("empty_claim")
         pairs = set()
         for cite in claim["citations"]:
-            pair = (cite["source_id"], cite["quote"])
-            if not cite["quote"].strip() or cite["quote"] not in texts[cite["source_id"]] or pair in pairs:
+            span = _span(texts[cite["source_id"]], cite["quote"])
+            pair = (cite["source_id"], span)
+            if span is None or pair in pairs:
                 raise ValueError("invalid_citation")
             pairs.add(pair)
 
@@ -205,6 +218,7 @@ def generate(prepared, *, request_budget: int, progress=None) -> dict:
         citations = []
         for citation in claim["citations"]:
             source = by_id[citation["source_id"]]
+            citation = {**citation, "quote": _span(source["masked_text"], citation["quote"])}
             start = source["masked_text"].index(citation["quote"])
             original_start = source["coverage"]["ranges"][0]["start"] + start
             citations.append({**citation, "start": start, "end": start + len(citation["quote"]),
