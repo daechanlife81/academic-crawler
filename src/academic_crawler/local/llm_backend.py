@@ -167,6 +167,9 @@ def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, vali
                         "--no-auto-update", "--disable-client-telemetry", "--log-level", "none",
                         "--disallow-temp-dir", "--no-bash-env"]
             else:
+                # Only the CLI reads its existing auth; user settings and rules remain disabled.
+                # The tool check must see the same home as the run, and the isolated one does not exist.
+                env["CODEX_HOME"] = os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
                 try:
                     safe = _codex_tool_free(executable, root, env)
                 except (OSError, subprocess.TimeoutExpired):
@@ -179,8 +182,6 @@ def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, vali
                         "--skip-git-repo-check", "--sandbox", "read-only", "--model", model,
                         *_codex_options(), "--output-schema", str(schema_path),
                         "--output-last-message", str(output_path), "-"]
-                # Only the CLI reads its existing auth; user settings and rules remain disabled.
-                env["CODEX_HOME"] = os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
             if before_attempt:
                 before_attempt(backend)
             attempts += 1
