@@ -10,5 +10,5 @@ acrawl 은 TEXTOM 을 재현한 한국어 텍스트마이닝 도구다 (Python, 
 지켜야 할 규칙:
 
 - `.env` 를 읽거나 키 값을 출력·기록·커밋하지 않는다. 키가 있는지는 `acrawl_status` 의 `has_key` 로 본다.
-- TEXTOM 계정에 쓰는 일(`acrawl textom collect`, `acrawl textom refine`, `acrawl textom analyze --kind matrix`)은 계정의 유료 용량을 쓴다. 사용자가 명시적으로 승인한 뒤에만 실행한다.
+- TEXTOM 계정 연동은 기본으로 숨겨져 있다(`ACRAWL_TEXTOM=1` 일 때만 보임). 켜져 있어도 TEXTOM 계정에 쓰는 일(`acrawl textom collect`, `acrawl textom refine`, `acrawl textom analyze --kind matrix`)은 계정의 유료 용량을 쓴다. 사용자가 명시적으로 승인한 뒤에만 실행한다.
 - Serper 채널(google:web, google:facebook)과 Jev 감성분석은 유료다. 실행 전에 예상 사용량을 사용자에게 알린다.

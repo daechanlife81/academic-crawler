@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -29,6 +29,7 @@ from ..local.edit import apply_edits, suggest
 from ..local.pipeline import (ALL_KINDS, CUSTOM_TYPES, analyze_tables, columns_of, custom_example, network_tables,
                               read_rows, read_table)
 from ..local.refine import clean_text, refine
+from .. import textom
 from ..textom.client import DOWNLOAD_METHODS, TextomClient, TextomError, parse_channels, preprocess_history
 from ..textom.session import SessionError, from_cdp
 from .research import router as research_router
@@ -1181,23 +1182,31 @@ def make_xlsx(req: XlsxReq):
 
 # ── TEXTOM ──────────────────────────────────────────────────────────────
 
-@app.get("/api/textom/session")
+def _textom_on():
+    if not textom.enabled():
+        raise HTTPException(404, "TEXTOM 계정 기능이 꺼져 있습니다. .env 에 ACRAWL_TEXTOM=1 을 넣고 서버를 다시 켜세요.")
+
+
+textom_router = APIRouter(prefix="/api/textom", dependencies=[Depends(_textom_on)])
+
+
+@textom_router.get("/session")
 def textom_session():
     return {"user_id": from_cdp().user_id}
 
 
-@app.get("/api/textom/collects")
+@textom_router.get("/collects")
 def textom_collects(keyword: str = "", page: int = 1, c: TextomClient = Depends(get_client)):
     return c.collect_list(keyword, page)
 
 
-@app.get("/api/textom/collects/{idx}")
+@textom_router.get("/collects/{idx}")
 def textom_collect_detail(idx: int, c: TextomClient = Depends(get_client)):
     d = c.collect_table(idx)
     return {"overview": d.get("overview"), "channels": d.get("data_list2")}
 
 
-@app.get("/api/textom/cleans")
+@textom_router.get("/cleans")
 def textom_cleans(keyword: str = "", page: int = 1, c: TextomClient = Depends(get_client)):
     return c.clean_list(keyword, page)
 
@@ -1209,7 +1218,7 @@ class TextomCollect(BaseModel):
     channels: list[str] = Field(min_length=1)
 
 
-@app.post("/api/textom/collect")
+@textom_router.post("/collect")
 def textom_collect(req: TextomCollect, c: TextomClient = Depends(get_client)):
     if req.start > req.end:
         raise ValueError("시작일이 종료일보다 늦습니다.")
@@ -1225,13 +1234,13 @@ class TextomRefine(BaseModel):
     dedup: bool = True
 
 
-@app.post("/api/textom/refine")
+@textom_router.post("/refine")
 def textom_refine(req: TextomRefine, c: TextomClient = Depends(get_client)):
     c.refine(req.idx, preprocess_history(pos=tuple(req.pos), language=req.language, dedup=req.dedup))
     return {"ok": True}
 
 
-@app.get("/api/textom/results/{sv_no}")
+@textom_router.get("/results/{sv_no}")
 def textom_results(sv_no: int, kinds: str = "freq,tfidf,ngram", c: TextomClient = Depends(get_client)):
     fns = {"freq": "freq", "tfidf": "tfidf", "ngram": "bigram"}
     if bad := set(kinds.split(",")) - set(fns):
@@ -1249,12 +1258,12 @@ def _textom_matrix_job(progress, c: TextomClient, req: TextomMatrix):
     return {"matrix": pd.DataFrame(c.matrix(req.sv_no, req.top)).set_index("word")}
 
 
-@app.post("/api/textom/matrix")
+@textom_router.post("/matrix")
 def textom_matrix(req: TextomMatrix, c: TextomClient = Depends(get_client)):
     return submit(f"TEXTOM매트릭스_{req.sv_no}", _textom_matrix_job, c, req)
 
 
-@app.get("/api/textom/download/{sv_no}/{what}")
+@textom_router.get("/download/{sv_no}/{what}")
 def textom_download(sv_no: int, what: str, c: TextomClient = Depends(get_client)):
     if what != "content" and what not in DOWNLOAD_METHODS:
         raise ValueError(f"what 은 content 또는 {', '.join(DOWNLOAD_METHODS)}")
@@ -1267,7 +1276,7 @@ class TextomImport(BaseModel):
     name: str = Field(min_length=1)
 
 
-@app.post("/api/textom/import/{sv_no}")
+@textom_router.post("/import/{sv_no}")
 def textom_import(sv_no: int, req: TextomImport, c: TextomClient = Depends(get_client)):
     """TEXTOM 정제 데이터 xlsx 를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다."""
     path = c.download_content(sv_no, OUT / "textom")
@@ -1285,6 +1294,7 @@ def _mcp_no_slash():
     return RedirectResponse("/mcp/", status_code=308)
 
 
+app.include_router(textom_router)
 app.include_router(research_router)
 app.include_router(scholarly_router)
 app.include_router(monitor_router)

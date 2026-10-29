@@ -4,8 +4,10 @@ TEXTOM(빅데이터 텍스트 분석 플랫폼)을 개인 용도로 재현하는
 
 | 트랙 | 하는 일 | 필요한 것 |
 |---|---|---|
-| `acrawl textom` | 내 TEXTOM 계정으로 수집 등록 → 전처리 → 분석 결과 조회·xlsx 다운로드 | Chrome 에서 TEXTOM 로그인 + DevTools 포트 |
+| `acrawl textom` (기본 숨김) | 내 TEXTOM 계정으로 수집 등록 → 전처리 → 분석 결과 조회·xlsx 다운로드 | Chrome 에서 TEXTOM 로그인 + DevTools 포트 |
 | `acrawl local` | TEXTOM 없이 공식 검색 API로 수집 → kiwipiepy 형태소 분석 → 빈도·TF-IDF·N-gram·동시출현 매트릭스 → xlsx/csv | 네이버·카카오·YouTube·Serper API 키 (있는 것만) |
+
+TEXTOM 계정 연동(textom 트랙, 웹의 TEXTOM 계정 화면, MCP 의 TEXTOM 도구)은 기본으로 숨겨 둔다. `.env` 에 `ACRAWL_TEXTOM=1` 을 넣고 서버를 다시 켜면 모두 다시 보인다. 숨긴 이유와 남는 차이는 아래 [TEXTOM 계정 연동 숨김](#textom-계정-연동-숨김)에 있다.
 
 TEXTOM 내부 API 정리는 [docs/textom-api.md](docs/textom-api.md) 참고 (REA로 분석).
 
@@ -19,7 +21,7 @@ uv run acrawl web --allow 192.168.1.0/24   # 같은 대역의 다른 컴퓨터�
 TEXTOM과 같은 흐름·메뉴·화면 구성으로 만들었다(결제·멤버십·로그인 같은 상용 요소는 뺐다).
 - 왼쪽 메뉴: 대시보드 · 수집(데이터 수집, 수집리스트) · 정제(데이터 전처리, 정제리스트) · 분석 · 커스터마이징.
 - 왼쪽 위 ≡ 버튼으로 메뉴를 아이콘만 보이게 접는다. 오른쪽 패널은 › 버튼으로 접는다. 두 상태 모두 기억된다.
-- 오른쪽 위 "acrawl ▾" 메뉴(TEXTOM 계정 메뉴 자리)에서 사용자사전과 TEXTOM 계정으로 간다.
+- 오른쪽 위 "acrawl ▾" 메뉴(TEXTOM 계정 메뉴 자리)에서 사용자사전으로 간다. `ACRAWL_TEXTOM=1` 이면 TEXTOM 계정도 나온다.
 - 대시보드에는 최근 1개월 수집·정제 현황과 최근 수집리스트·정제리스트 5개가 나온다.
 
 왼쪽 메뉴 순서대로 쓴다.
@@ -119,13 +121,27 @@ TEXTOM과 같은 흐름·메뉴·화면 구성으로 만들었다(결제·멤버
    - 에고네트워크 · 매트릭스 · 네트워크의 노드 배치와 군집은 서버가 계산한다 (Fruchterman-Reingold · 루베인).
    - 파이차트는 TEXTOM처럼 amCharts 4(2D · 2D 변형 · 3D · 3D 변형)로 그린다. 무료 라이선스라 amCharts 로고가 보인다.
    - [다운로드]는 지금 그림을 PNG(customized_날짜.png, 투명 배경)로 받는다.
-8. **TEXTOM 계정**: TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
+8. **TEXTOM 계정** (기본 숨김, `ACRAWL_TEXTOM=1` 일 때만): TEXTOM 서버에 수집 등록·전처리를 하고, 수집리스트와 정제리스트를 본다. [로컬로 가져오기]는 정제 데이터 xlsx를 받아(GET) 로컬 수집리스트에 넣는다. TEXTOM 용량은 쓰지 않는다.
 
 서버는 기본으로 `127.0.0.1` 에만 열린다. `.env` 에 `ACRAWL_WEB_ALLOW=192.168.1.0/24` 처럼 대역을 적으면(또는 `--allow`)
 그 대역의 컴퓨터도 `http://<이 컴퓨터 주소>:<포트>` 로 접속하고, 다른 주소는 403 으로 막는다. 웹 화면에는 로그인이 없다.
 허용한 컴퓨터는 이 컴퓨터의 TEXTOM 로그인 세션, API 키(수집·Serper 크레딧·Jev 과금), 데이터 삭제를 모두 쓸 수 있으니 믿을 수 있는 네트워크만 적는다.
 macOS 는 처음 열 때 들어오는 연결을 허용할지 묻는다.
 TEXTOM 수집 등록·전처리는 확인창을 거친다. 데이터는 `out/web/datasets/` 에 원문과 정제 버전별 파일로 남는다.
+
+## TEXTOM 계정 연동 숨김
+
+2026-10-30 에 TEXTOM 계정 연동을 기본으로 숨겼다. 코드는 지우지 않았고, 테스트도 그대로 돈다.
+- 다시 켜기: `.env` 에 `ACRAWL_TEXTOM=1` 을 넣고 `launchctl kickstart -k gui/$(id -u)/com.acrawl.web` 으로 서버를 다시 켠다. stdio MCP 는 클라이언트를 다시 연결한다.
+- 꺼져 있을 때: `/api/textom/*` 는 404, `acrawl textom` 은 안내 후 종료, MCP 에는 TEXTOM 도구 3개가 없다. 헤더 메뉴와 대시보드의 TEXTOM 계정 카드도 숨는다.
+- 그대로 남는 것: TEXTOM 에서 받은 정제데이터 xlsx 업로드, 이미 가져온 TEXTOM 데이터셋의 표시.
+
+전처리, 분석 18종, 커스터마이징, 내보내기는 acrawl 만으로 된다. 수집에는 TEXTOM 계정이 있어야 메워지는 차이가 남는다.
+- 네이버·다음 API 는 채널·단어마다 최신 1,000건까지만 준다. 인기 단어를 긴 기간으로 모으면 앞부분이 빠진다.
+- 다음 뉴스는 API 가 없다.
+- 단어 검색량은 실제 검색량이 아니라 채널별 검색 결과 수다.
+- 감성어휘는 Jev(유료) 키가 있어야 한다.
+이 차이가 필요한 연구면 연동을 다시 켠다.
 
 ## 설치
 
@@ -139,6 +155,8 @@ uv sync --extra electra   # (선택) 감성분석 KoELECTRA 를 쓸 때만. torc
 감성분석의 Jev 는 `TYPESAFE_API_KEY` 를 쓴다. 환경변수에 없으면 `~/.config/jev/typesafe.env` 에서 읽는다. 키는 서버에서만 쓰고 화면이나 로그에 내보내지 않는다.
 
 ## textom 트랙
+
+기본으로 숨겨 둔다. `.env` 에 `ACRAWL_TEXTOM=1` 을 넣어야 `acrawl textom` 명령이 동작한다.
 
 비밀번호를 다루지 않는다. 브라우저에서 로그인된 세션(쿠키)을 Chrome DevTools 로 빌려 쓴다.
 
@@ -296,8 +314,8 @@ acrawl local edit data/tokens.jsonl --change "스크린 타임=스크린타임" 
 | `acrawl_media`, `acrawl_import_media`, `acrawl_download_media` | 미디어 조회·로컬 업로드·공개 직접 파일 다운로드 |
 | `acrawl_transcribe_media`, `acrawl_media_frames` | 로컬 Whisper 전사·프레임 OCR 작업 |
 | `acrawl_answers`, `acrawl_prepare_answer` | 고정 답변 조회·외부 호출 없는 준비; 생성·검증은 웹·CLI 별도 승인 |
-| `acrawl_textom_list`, `acrawl_textom_results` | TEXTOM 계정의 수집·정제리스트와 분석 결과 읽기 |
-| `acrawl_textom_import` | TEXTOM 정제 데이터를 로컬 수집리스트로 가져오기 (TEXTOM 용량을 쓰지 않음) |
+| `acrawl_textom_list`, `acrawl_textom_results` | (`ACRAWL_TEXTOM=1` 일 때만) TEXTOM 계정의 수집·정제리스트와 분석 결과 읽기 |
+| `acrawl_textom_import` | (`ACRAWL_TEXTOM=1` 일 때만) TEXTOM 정제 데이터를 로컬 수집리스트로 가져오기 (TEXTOM 용량을 쓰지 않음) |
 
 결과는 짧게 돌려준다. 표는 앞 `top` 행과 전체 행 수(`total`)만, 문서는 쪽 단위로 온다.
 수집·정제·토픽은 오래 걸리므로 작업 id 를 바로 돌려주고, 에이전트는 `acrawl_jobs` 로 결과를 기다린다.

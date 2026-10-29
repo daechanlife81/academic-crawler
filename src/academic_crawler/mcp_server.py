@@ -18,6 +18,8 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from . import textom
+
 REPO = Path(__file__).resolve().parents[2]
 WEB_UI = "http://127.0.0.1:3001"
 
@@ -441,25 +443,33 @@ def acrawl_export(ctx: Context, ds_id: str, version: int, kinds: str = "freq,tfi
     return {"path": str(out.resolve())}
 
 
-@_tool(READ_REMOTE)
 def acrawl_textom_list(what: Literal["collects", "cleans"] = "collects", keyword: str = "", page: int = 1) -> dict:
     """내 TEXTOM 계정의 수집리스트(collects) 또는 정제리스트(cleans) 한 쪽. Chrome 에 TEXTOM 이 로그인돼 있어야 한다
     (DevTools 포트, .env 의 TEXTOM_CDP). 읽기만 하고 TEXTOM 용량은 쓰지 않는다. 정제리스트의 no 가 sv_no 다."""
     return {"rows": _api("GET", f"/api/textom/{what}", params={"keyword": keyword, "page": page}).json()}
 
 
-@_tool(READ_REMOTE)
 def acrawl_textom_results(sv_no: int, kinds: str = "freq,tfidf,ngram", top: int = 50) -> dict:
     """TEXTOM 정제 버전(sv_no: acrawl_textom_list cleans 의 no)의 분석 결과 표. kinds: freq·tfidf·ngram (쉼표).
     표마다 앞 top 행 (total = 전체 행). 읽기만 한다."""
     return _top(_api("GET", f"/api/textom/results/{sv_no}", params={"kinds": kinds}).json(), top)
 
 
-@_tool(WRITE_REMOTE)
 def acrawl_textom_import(sv_no: int, name: str) -> dict:
     """TEXTOM 정제 데이터(sv_no)를 내려받아 로컬 수집리스트에 넣는다 (정제 버전 1 포함). TEXTOM 에서 받기만 하고 용량은
     쓰지 않는다. 만든 데이터셋 정보를 돌려준다."""
     return _api("POST", f"/api/textom/import/{sv_no}", json={"name": name}).json()
+
+
+def register_textom():
+    """TEXTOM 계정 도구 3개를 등록한다. 기본으로 숨기고 ACRAWL_TEXTOM=1 일 때만 import 때 부른다."""
+    for fn, annotations in ((acrawl_textom_list, READ_REMOTE), (acrawl_textom_results, READ_REMOTE),
+                            (acrawl_textom_import, WRITE_REMOTE)):
+        _tool(annotations)(fn)
+
+
+if textom.enabled():
+    register_textom()
 
 
 @_tool(READ)

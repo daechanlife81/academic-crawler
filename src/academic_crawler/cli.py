@@ -1,6 +1,5 @@
 """acrawl: TEXTOM 재현 CLI.
 
-  acrawl textom ...  로그인된 TEXTOM 계정으로 수집·정제·분석·다운로드
   acrawl local  ...  TEXTOM 없이 공식 검색 API로 수집 → 형태소 분석 → 분석 → 내보내기
   acrawl dict   ...  사용자사전 (변경할단어 → 수정단어 그룹)
 """
@@ -17,6 +16,7 @@ from dotenv import load_dotenv
 
 from .export import write_tables
 from .local import limits
+from . import textom as textom_switch
 from .research_cli import app as research_app
 from .monitor_cli import app as monitor_app
 from .discovery_cli import app as discovery_app
@@ -26,7 +26,7 @@ from .answers_cli import app as answers_app
 app = typer.Typer(no_args_is_help=True, help=__doc__)
 textom = typer.Typer(no_args_is_help=True, help="TEXTOM 계정 자동화 (브라우저 로그인 세션 사용)")
 local = typer.Typer(no_args_is_help=True, help="독립 수집·분석기 (공식 API)")
-app.add_typer(textom, name="textom")
+app.add_typer(textom, name="textom", hidden=not textom_switch.enabled())  # 기본으로 숨긴다 (ACRAWL_TEXTOM=1)
 dict_app = typer.Typer(no_args_is_help=True, help="사용자사전: 그룹별 '변경할단어 → 수정단어' (수정단어를 비우면 제거)")
 app.add_typer(local, name="local")
 app.add_typer(dict_app, name="dict")
@@ -57,6 +57,13 @@ def _print(df: pd.DataFrame, n: int = 20):
 
 
 # ── textom ──────────────────────────────────────────────────────────────
+
+@textom.callback()
+def _textom_gate():
+    if not textom_switch.enabled():
+        typer.secho("TEXTOM 계정 기능이 꺼져 있습니다. .env 에 ACRAWL_TEXTOM=1 을 넣으면 다시 켜집니다.", fg="red", err=True)
+        raise typer.Exit(1)
+
 
 def _client():
     from .textom.client import TextomClient, TextomError

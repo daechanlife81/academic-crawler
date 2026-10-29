@@ -108,8 +108,11 @@ $("#util_btn").onclick = (e) => {
 document.addEventListener("click", (e) => { if (!menu.hidden && !e.target.closest(".util")) menu.hidden = true; });
 
 window.addEventListener("hashchange", render);
-api("/api/textom/session").then(
-  (s) => { const el = $("#session_state"); el.textContent = `${s.user_id} 연결됨`; el.className = "ok"; },
-  () => { $("#session_state").textContent = "미연결"; },
-);
+// TEXTOM 계정 기능은 서버에서 ACRAWL_TEXTOM=1 일 때만 켜진다 (꺼져 있으면 404)
+fetch("/api/textom/session").then(async (res) => {
+  if (res.status === 404) { delete ROUTES.textom; if (location.hash.startsWith("#/textom")) go("dashboard"); return; }
+  $("#textom_menu").hidden = false;
+  const el = $("#session_state");
+  if (res.ok) { el.textContent = `${(await res.json()).user_id} 연결됨`; el.className = "ok"; } else el.textContent = "미연결";
+}, () => {});
 render();
