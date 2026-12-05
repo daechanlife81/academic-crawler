@@ -11,6 +11,8 @@ TEXTOM 계정 연동(textom 트랙, 웹의 TEXTOM 계정 화면, MCP 의 TEXTOM 
 
 TEXTOM 내부 API 정리는 [docs/textom-api.md](docs/textom-api.md) 참고 (REA로 분석).
 
+처음 받아 설치한다면 [docs/SETUP.md](docs/SETUP.md) 의 순서를 따른다 (준비물 → clone → `uv sync` → `.env` → `uv run acrawl web`).
+
 ## 웹 화면
 
 ```bash
@@ -144,6 +146,8 @@ TEXTOM 수집 등록·전처리는 확인창을 거친다. 데이터는 `out/web
 이 차이가 필요한 연구면 연동을 다시 켠다.
 
 ## 설치
+
+처음 설치하는 사람용 단계별 안내와 문제 해결은 [docs/SETUP.md](docs/SETUP.md) 에 있다.
 
 ```bash
 uv sync
