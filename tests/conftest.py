@@ -6,7 +6,7 @@ import pytest
 
 # web/app.py 의 load_dotenv() 가 상위 폴더의 .env 까지 찾아 진짜 키를 읽어 온다 → 테스트마다 지운다
 PAID_KEYS = ("SERPER_API_KEY", "NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET", "KAKAO_REST_KEY", "YOUTUBE_API_KEY", "KCI_API_KEY",
-             "TYPESAFE_API_KEY", "OPENALEX_API_KEY")
+             "TYPESAFE_API_KEY", "OPENALEX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 # TEXTOM 계정 기능은 기본으로 숨긴다. mcp_server 가 import 때 도구를 고르므로 테스트 모듈보다 먼저 정한다
 os.environ["ACRAWL_TEXTOM"] = "0"
 LOOPBACK = {"127.0.0.1", "::1", "localhost", b"127.0.0.1", b"::1", b"localhost", None}

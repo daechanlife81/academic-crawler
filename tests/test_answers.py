@@ -431,26 +431,38 @@ def test_masked_quote_matches_but_masked_fact_is_explicit(monkeypatch):
     assert "Masked facts cannot establish support" in out["verification_prepared"]["payload"]["questions"]["C1_Q1"]["instructions"]
 
 
-def test_real_adapter_invalid_quote_is_an_error_after_one_codex_request(monkeypatch):
+def test_real_adapter_invalid_quote_falls_back_to_claude_only_within_cap(monkeypatch):
     from pathlib import Path
 
     monkeypatch.setattr(backend.shutil, "which", lambda name: f"/fake/{name}")
     calls = []
+    init = {"type": "system", "subtype": "init", "tools": ["StructuredOutput"], "mcp_servers": [],
+            "skills": [], "slash_commands": [], "plugins": []}
     def run(argv, **kwargs):
         if "debug" in argv:
             return SimpleNamespace(returncode=0, stdout='[{"type":"additional_tools","tools":[]}]', stderr="")
+        if argv[1:3] == ["auth", "status"]:
+            return SimpleNamespace(returncode=0, stdout='{"loggedIn": true}', stderr="")
+        if "claude" in argv[0] and kwargs["input"] == "x":
+            return SimpleNamespace(returncode=1, stdout=json.dumps(init) + "\n", stderr="")
         calls.append((argv, kwargs["input"]))
-        raw = value(citations=[{"source_id": "S1", "quote": "made up"}])
-        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(raw))
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if "codex" in argv[0]:
+            raw = value(citations=[{"source_id": "S1", "quote": "made up"}])
+            Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(raw))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        result = {"type": "result", "is_error": False, "structured_output": value()}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(init) + "\n" + json.dumps(result) + "\n", stderr="")
     monkeypatch.setattr(backend.subprocess, "run", run)
     p = a.prepare(search(), "q")
-    for budget in (1, 2):
-        calls.clear()
-        out = a.generate(p, request_budget=budget)
-        assert out["status"] == "error" and out["usage"]["requests"] == 1
-        assert len(calls) == 1 and calls[0][1] == p["generation"]["instruction"]
-        assert out["errors"] == [{"backend": "codex", "code": "invalid_output"}]
+    out = a.generate(p, request_budget=1)
+    assert out["status"] == "error" and out["usage"]["requests"] == 1
+    assert len(calls) == 1 and calls[0][1] == p["generation"]["instruction"]
+    calls.clear()
+    out = a.generate(p, request_budget=2)
+    assert out["status"] == "draft" and out["generation"]["backend"] == "claude"
+    assert out["generation"]["attempts"] == 2 and len(calls) == 2
+    assert all(raw == p["generation"]["instruction"] for _, raw in calls)
+    assert out["generation"]["errors"] == [{"backend": "codex", "code": "invalid_output"}]
 
 
 @pytest.mark.parametrize("change", [
