@@ -138,7 +138,7 @@ def _claude_tools_disabled(events):
     init = inits[0]
     tools, plugins = init.get("tools"), init.get("plugins")
     # Every field must be present: a missing one is unproven, not empty.
-    return (isinstance(tools, list) and set(tools) <= {"StructuredOutput"}
+    return (isinstance(tools, list) and all(t == "StructuredOutput" for t in tools)
             and init.get("mcp_servers") == [] and init.get("skills") == []
             and init.get("slash_commands") == [] and isinstance(plugins, list)
             and all(isinstance(x, dict) and x.get("path") == "builtin" for x in plugins))

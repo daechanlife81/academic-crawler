@@ -461,6 +461,7 @@ def test_claude_falls_back_after_codex_with_tools_off_and_only_its_own_auth(monk
 @pytest.mark.parametrize("probe", [
     claude_stream(tools=["StructuredOutput", "Bash"]),
     claude_stream(tools="StructuredOutput"),
+    claude_stream(tools=[{"name": "Bash"}]),
     claude_stream(mcp_servers=[{"name": "github", "status": "connected"}]),
     claude_stream(skills=["deploy"]),
     claude_stream(slash_commands=["review"]),
@@ -502,6 +503,7 @@ def test_claude_without_login_is_skipped_before_sending(monkeypatch):
     (0, claude_answer({"value": 1}), "", "invalid_output"),
     (0, claude_answer({"bad": "shape"}), "", "invalid_output"),
     (0, claude_stream({"type": "result", "is_error": False, "structured_output": {"value": "ok"}}, tools=["Bash"]), "", "invalid_output"),
+    (0, claude_stream({"type": "result", "is_error": False, "structured_output": {"value": "ok"}}, tools=[{"name": "Bash"}]), "", "invalid_output"),
     (0, "not json", "", "invalid_output"),
 ])
 def test_claude_failures_use_the_same_triggers_and_validation(monkeypatch, returncode, stdout, stderr, code):
