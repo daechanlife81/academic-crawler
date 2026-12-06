@@ -68,7 +68,7 @@ def fake_generation(monkeypatch, calls):
         value = {"claims": [{"text": "사과가 언급된다", "citations": [{"source_id": "S1", "quote": "사과"}]}],
                  "insufficient_evidence": False}
         kwargs["validator"](value)
-        return {"value": value, "backend": "copilot", "model": "fake", "attempts": 1, "errors": []}
+        return {"value": value, "backend": "codex", "model": "fake", "attempts": 1, "errors": []}
     monkeypatch.setattr(llm_backend, "generate_json", generate)
 
 
@@ -247,7 +247,7 @@ def test_cli_persistent_server_approval_required_and_timeout_retains_job(client,
     monkeypatch.setattr(answers_cli, "_wait_job", lambda job_id, server: None)
     result = runner.invoke(answers_cli.app, base, input="y\n")
     assert result.exit_code == 0, result.exception
-    assert '"instruction"' in result.stdout and "Copilot" in result.stdout
+    assert '"instruction"' in result.stdout and "Codex" in result.stdout
     assert requests[-2][3]["json"]["approved"] is True
     monkeypatch.setattr(discovery_cli, "MAX_WAIT_SECONDS", 0)
     with pytest.raises(Exception) as error:

@@ -175,7 +175,7 @@ def test_suggestion_backend_failure_is_explained_without_raw_diagnostics(api, mo
 
     def fail(*args, **kwargs):
         raise BackendError("generation_failed", attempts=1, errors=[
-            {"backend": "copilot", "code": "authentication", "stderr": "private diagnostic"},
+            {"backend": "codex", "code": "authentication", "stderr": "private diagnostic"},
             {"backend": "codex", "code": "tools_not_disabled"}])
 
     monkeypatch.setattr(analysis, "suggest", fail)
@@ -186,5 +186,5 @@ def test_suggestion_backend_failure_is_explained_without_raw_diagnostics(api, mo
     assert wait(api, job["job_id"])["state"] == "done"
     result = api.get(base).json()
     assert result["status"] == "partial" and "도구를 완전히 차단" in result["result"]["error"]
-    assert result["result"]["errors"][0] == {"backend": "copilot", "code": "authentication"}
+    assert result["result"]["errors"][0] == {"backend": "codex", "code": "authentication"}
     assert "private diagnostic" not in str(result)
