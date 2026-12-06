@@ -12,7 +12,6 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 VERSION = "research-cli-v1"
 CODEX_MODEL = "gpt-6.1-sol"
-COPILOT_MODEL = "auto"
 DISABLED_FEATURES = ("shell_tool", "apps", "computer_use", "browser_use", "browser_use_external",
                      "in_app_browser", "image_generation", "multi_agent", "multi_agent_v2", "sleep_tool",
                      "view_image", "goals", "skill_search", "tool_search", "tool_suggest", "artifact",
@@ -60,30 +59,11 @@ def validate_json(value, schema):
 
 def _environment(root):
     # Preserve only auth environment variables, never provider/agent/tool configuration.
-    allowed = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "COPILOT_GITHUB_TOKEN", "GH_TOKEN",
-               "GITHUB_TOKEN", "OPENAI_API_KEY")
+    allowed = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "OPENAI_API_KEY")
     env = {k: os.environ[k] for k in allowed if k in os.environ}
     env.update({"HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"),
-                "COPILOT_HOME": str(root / "copilot"), "CODEX_HOME": str(root / "codex"),
-                "COPILOT_TELEMETRY_DISABLED": "true", "DO_NOT_TRACK": "1"})
+                "CODEX_HOME": str(root / "codex"), "DO_NOT_TRACK": "1"})
     return env
-
-
-def _copilot_token():
-    # The isolated HOME hides Copilot's own login, so borrow the gh login as an env token.
-    if any(os.environ.get(k) for k in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")):
-        return None
-    gh = shutil.which("gh")
-    if not gh:
-        return None
-    try:
-        completed = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=10,
-                                   shell=False, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if completed.returncode:
-        return None
-    return (completed.stdout or "").strip() or None
 
 
 def _failure(completed):
@@ -134,7 +114,7 @@ def instruction(prompt, schema):
 
 
 def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, validator=None):
-    """Copilot first, Codex only after failure. Prompt bytes are supplied only on stdin.
+    """Codex only. Prompt bytes are supplied only on stdin.
 
     Auth uses inherited tokens or the operating-system credential store. Auth files are never copied.
     Codex is unavailable when its offline inventory cannot prove that all tools are disabled.
@@ -148,7 +128,7 @@ def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, vali
         schema_path, output_path = root / "schema.json", root / "answer.json"
         schema_path.write_text(json.dumps(schema, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         wrapped = instruction(prompt, schema)
-        for backend, model in (("copilot", COPILOT_MODEL), ("codex", CODEX_MODEL)):
+        for backend, model in (("codex", CODEX_MODEL),):
             if attempts >= request_budget:
                 break
             executable = shutil.which(backend)
@@ -156,48 +136,36 @@ def generate_json(prompt, schema, *, request_budget=2, before_attempt=None, vali
                 errors.append({"backend": backend, "code": "unavailable"})
                 log.warning("Research backend %s: unavailable", backend)
                 continue
-            run_env = env
-            if backend == "copilot":
-                # Without -p the piped stdin is the prompt; -p would replace it.
-                token = _copilot_token()
-                run_env = {**env, "GH_TOKEN": token} if token else env
-                argv = [executable, "--silent",
-                        "--model", model, "--available-tools=", "--deny-tool", "shell", "write", "url",
-                        "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user",
-                        "--no-auto-update", "--disable-client-telemetry", "--log-level", "none",
-                        "--disallow-temp-dir", "--no-bash-env"]
-            else:
-                # Only the CLI reads its existing auth; user settings and rules remain disabled.
-                # The tool check must see the same home as the run, and the isolated one does not exist.
-                env["CODEX_HOME"] = os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
-                try:
-                    safe = _codex_tool_free(executable, root, env)
-                except (OSError, subprocess.TimeoutExpired):
-                    safe = False
-                if not safe:
-                    errors.append({"backend": backend, "code": "tools_not_disabled"})
-                    log.warning("Research backend %s: tools_not_disabled", backend)
-                    continue
-                argv = [executable, "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
-                        "--skip-git-repo-check", "--sandbox", "read-only", "--model", model,
-                        *_codex_options(), "--output-schema", str(schema_path),
-                        "--output-last-message", str(output_path), "-"]
+            # Only the CLI reads its existing auth; user settings and rules remain disabled.
+            # The tool check must see the same home as the run, and the isolated one does not exist.
+            env["CODEX_HOME"] = os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
+            try:
+                safe = _codex_tool_free(executable, root, env)
+            except (OSError, subprocess.TimeoutExpired):
+                safe = False
+            if not safe:
+                errors.append({"backend": backend, "code": "tools_not_disabled"})
+                log.warning("Research backend %s: tools_not_disabled", backend)
+                continue
+            argv = [executable, "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+                    "--skip-git-repo-check", "--sandbox", "read-only", "--model", model,
+                    *_codex_options(), "--output-schema", str(schema_path),
+                    "--output-last-message", str(output_path), "-"]
             if before_attempt:
                 before_attempt(backend)
             attempts += 1
             code = None
             try:
-                completed = subprocess.run(argv, cwd=root, env=run_env, input=wrapped, capture_output=True,
+                completed = subprocess.run(argv, cwd=root, env=env, input=wrapped, capture_output=True,
                                            text=True, timeout=120, shell=False, check=False)
                 code = _failure(completed)
                 if not code:
-                    raw = output_path.read_text(encoding="utf-8") if backend == "codex" else completed.stdout
-                    value = json.loads(raw)
+                    value = json.loads(output_path.read_text(encoding="utf-8"))
                     validate_json(value, schema)
                     if validator:
                         validator(value)
                     return {"value": value, "backend": backend, "model": model, "requested_model": model,
-                            "resolved_model": None if backend == "copilot" else model, "attempts": attempts,
+                            "resolved_model": model, "attempts": attempts,
                             "errors": errors, "version": VERSION}
             except subprocess.TimeoutExpired:
                 code = "timeout"

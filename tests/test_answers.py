@@ -35,12 +35,12 @@ def install_generation(monkeypatch, generated=None, sent=None):
         if sent is not None:
             sent.append({"prompt": prompt, "schema": deepcopy(schema), "request_budget": request_budget})
         if before_attempt:
-            before_attempt("copilot")
+            before_attempt("codex")
         out = deepcopy(generated if generated is not None else value())
         backend.validate_json(out, schema)
         if validator:
             validator(out)
-        return {"value": out, "backend": "copilot", "model": "auto", "requested_model": "auto",
+        return {"value": out, "backend": "codex", "model": "auto", "requested_model": "auto",
                 "resolved_model": None, "attempts": 1, "errors": [], "version": backend.VERSION}
     monkeypatch.setattr(backend, "generate_json", fake)
 
@@ -363,10 +363,10 @@ def test_failed_jev_reserves_cost_and_remaining_cli_attempts_capped(monkeypatch,
     sent = []
     def fallback(prompt, schema, *, request_budget, before_attempt, validator):
         sent.append((prompt, schema, request_budget))
-        for b in ("copilot", "codex")[:request_budget]:
-            before_attempt(b)
+        for _ in range(request_budget):
+            before_attempt("codex")
         raise backend.BackendError("generation_failed", attempts=request_budget,
-                                   errors=[{"backend": "copilot", "code": "authentication"}])
+                                   errors=[{"backend": "codex", "code": "authentication"}])
     monkeypatch.setattr(backend, "generate_json", fallback)
     for budget in (1, 2, 3):
         out = a.verify(p, request_budget=budget, max_usd=p["estimate"]["usd"])
@@ -387,7 +387,7 @@ def test_unavailable_jev_single_cli_budget_exact_preview_always_review(monkeypat
     install_generation(monkeypatch, generated, sent)
     out = a.verify(p, request_budget=1, max_usd=p["estimate"]["usd"])
     assert out["complete"] and out["usage"]["requests"] == 1 and out["usage"]["usd"] == 0
-    assert out["claims"][0]["needs_review"] and out["backend"] == "copilot"
+    assert out["claims"][0]["needs_review"] and out["backend"] == "codex"
     assert out["claims"][0]["citations"][0]["confidence_source"] == "untrusted_self_score"
     assert sent == [{"prompt": p["fallback"]["prompt"], "schema": p["fallback"]["schema"], "request_budget": 1}]
     assert out["errors"] == [{"backend": "jev", "code": "jev_unavailable"}]
@@ -431,7 +431,7 @@ def test_masked_quote_matches_but_masked_fact_is_explicit(monkeypatch):
     assert "Masked facts cannot establish support" in out["verification_prepared"]["payload"]["questions"]["C1_Q1"]["instructions"]
 
 
-def test_real_adapter_invalid_quote_falls_back_only_within_cap(monkeypatch):
+def test_real_adapter_invalid_quote_is_an_error_after_one_codex_request(monkeypatch):
     from pathlib import Path
 
     monkeypatch.setattr(backend.shutil, "which", lambda name: f"/fake/{name}")
@@ -440,22 +440,17 @@ def test_real_adapter_invalid_quote_falls_back_only_within_cap(monkeypatch):
         if "debug" in argv:
             return SimpleNamespace(returncode=0, stdout='[{"type":"additional_tools","tools":[]}]', stderr="")
         calls.append((argv, kwargs["input"]))
-        if "copilot" in argv[0]:
-            raw = value(citations=[{"source_id": "S1", "quote": "made up"}])
-            return SimpleNamespace(returncode=0, stdout=json.dumps(raw), stderr="")
-        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(value()))
+        raw = value(citations=[{"source_id": "S1", "quote": "made up"}])
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(raw))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
     monkeypatch.setattr(backend.subprocess, "run", run)
     p = a.prepare(search(), "q")
-    out = a.generate(p, request_budget=1)
-    assert out["status"] == "error" and out["usage"]["requests"] == 1
-    assert len(calls) == 1 and calls[0][1] == p["generation"]["instruction"]
-    calls.clear()
-    out = a.generate(p, request_budget=2)
-    assert out["status"] == "draft" and out["generation"]["backend"] == "codex"
-    assert out["generation"]["attempts"] == 2 and len(calls) == 2
-    assert all(raw == p["generation"]["instruction"] for _, raw in calls)
-    assert out["generation"]["errors"] == [{"backend": "copilot", "code": "invalid_output"}]
+    for budget in (1, 2):
+        calls.clear()
+        out = a.generate(p, request_budget=budget)
+        assert out["status"] == "error" and out["usage"]["requests"] == 1
+        assert len(calls) == 1 and calls[0][1] == p["generation"]["instruction"]
+        assert out["errors"] == [{"backend": "codex", "code": "invalid_output"}]
 
 
 @pytest.mark.parametrize("change", [
@@ -491,12 +486,17 @@ def test_model_capture_and_fixed_model_mismatch(monkeypatch):
 
 
 def test_legacy_formatter_is_used_on_stdin_by_adapter(monkeypatch):
+    from pathlib import Path
+
     p = a.prepare(search(), "q")
     sent = []
-    monkeypatch.setattr(backend.shutil, "which", lambda name: "/fake/copilot" if name == "copilot" else None)
+    monkeypatch.setattr(backend.shutil, "which", lambda name: f"/fake/{name}")
     def run(argv, **kwargs):
+        if "debug" in argv:
+            return SimpleNamespace(returncode=0, stdout='[{"type":"additional_tools","tools":[]}]', stderr="")
         sent.append(kwargs["input"])
-        return SimpleNamespace(returncode=0, stdout=json.dumps(value()), stderr="")
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(value()))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
     monkeypatch.setattr(backend.subprocess, "run", run)
     a.generate(p, request_budget=1)
     assert sent == [p["generation"]["instruction"]]
@@ -504,7 +504,7 @@ def test_legacy_formatter_is_used_on_stdin_by_adapter(monkeypatch):
 
 def test_generation_backend_failure_sanitizes_unknown_codes(monkeypatch):
     def fail(*args, **kwargs):
-        raise backend.BackendError("PRIVATE", attempts=1, errors=[{"backend": "copilot", "code": "PRIVATE"}])
+        raise backend.BackendError("PRIVATE", attempts=1, errors=[{"backend": "codex", "code": "PRIVATE"}])
     monkeypatch.setattr(backend, "generate_json", fail)
     out = a.generate(a.prepare(search(), "q"), request_budget=1)
     assert out["status"] == "error" and "PRIVATE" not in json.dumps(out)

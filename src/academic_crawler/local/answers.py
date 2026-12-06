@@ -24,11 +24,11 @@ CRITERIA = {
 CODES = {"unavailable", "authentication", "quota", "exit_status", "timeout", "invalid_output",
          "tools_not_disabled", "generation_failed", "jev_unavailable", "jev_failed", "invalid_response",
          "request_budget", "cost_budget", "actual_cost_exceeded"}
-NOTE = "USD covers Jev only. Copilot subscription usage or Codex credits may be charged separately."
+NOTE = "USD covers Jev only. Codex credits may be charged separately."
 
 
 def _models():
-    return {"copilot": llm_backend.COPILOT_MODEL, "codex": llm_backend.CODEX_MODEL}
+    return {"codex": llm_backend.CODEX_MODEL}
 
 
 def _limits():
@@ -60,7 +60,7 @@ def _budget(value, maximum):
 
 
 def _errors(rows):
-    return [{"backend": r.get("backend") if r.get("backend") in ("jev", "copilot", "codex") else None,
+    return [{"backend": r.get("backend") if r.get("backend") in ("jev", "codex") else None,
              "code": r.get("code") if r.get("code") in CODES else "invalid_output"}
             for r in rows if isinstance(r, dict)]
 

@@ -122,8 +122,8 @@ def prepare(docs, taxonomy, *, mask_terms=(), kind="aspect"):
                 "external_taxonomy": [{k: mask_text(v, mask_terms) for k, v in a.items()} for a in taxonomy],
                 "version": VERSION, "question_version": QUESTION_VERSION, "model": MODEL,
                 "criteria": dict(CRITERIA), "fallback_version": llm_backend.VERSION,
-                "fallback_models": {"copilot": llm_backend.COPILOT_MODEL, "codex": llm_backend.CODEX_MODEL},
-                "backends": ["jev", "copilot", "codex"] if kind == "aspect" else ["copilot", "codex"],
+                "fallback_models": {"codex": llm_backend.CODEX_MODEL},
+                "backends": ["jev", "codex"] if kind == "aspect" else ["codex"],
                 "document_count": len(docs), "sample": kind == "suggest", "sampled_documents": len(selected),
                 "sample_limit": 50 if kind == "suggest" else None,
                 "sample_chars_per_document": 500 if kind == "suggest" else None, "truncated": truncated,
@@ -196,8 +196,8 @@ def estimate(prepared, cache_dir=None):
         return {"requests": 2 if prepared["sentences"] else 0, "questions": 0,
                 "tokens": sum(len(s["masked_text"].encode()) for s in prepared["sentences"]),
                 "usd": 0.0, "cached": 0, "sampled_documents": prepared["sampled_documents"],
-                "fallback": {"backends": ["copilot", "codex"], "subscription": True,
-                             "note": "Copilot 구독 또는 Codex 크레딧 사용량이 별도로 차감될 수 있습니다. USD 견적은 Jev만 포함합니다."}}
+                "fallback": {"backends": ["codex"], "subscription": True,
+                             "note": "Codex 크레딧 사용량이 별도로 차감될 수 있습니다. USD 견적은 Jev만 포함합니다."}}
     if prepared["kind"] == "snapshot":
         return {"requests": 0, "questions": 0, "tokens": 0, "usd": 0.0, "cached": 0, "fallback": None}
     todo, cached, seen = [], 0, set()
@@ -212,9 +212,9 @@ def estimate(prepared, cache_dir=None):
     return {"requests": len(todo) * 3, "expected_requests": len(todo),
             "questions": len(todo) * len(prepared["taxonomy"]), "tokens": tokens,
             "usd": tokens * PRICE, "cached": cached,
-            "fallback": {"backends": ["copilot", "codex"], "subscription": True,
+            "fallback": {"backends": ["codex"], "subscription": True,
                          "max_extra_requests": len(todo) * 2,
-                         "note": "Copilot 구독 또는 Codex 크레딧 사용량이 별도로 차감될 수 있습니다. USD 견적은 Jev만 포함합니다. "
+                         "note": "Codex 크레딧 사용량이 별도로 차감될 수 있습니다. USD 견적은 Jev만 포함합니다. "
                                  "각 폴백 시도도 승인한 요청 상한에 포함됩니다."}}
 
 

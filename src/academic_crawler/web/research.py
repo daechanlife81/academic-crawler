@@ -150,7 +150,7 @@ def _research_job(progress, ds, run_id, req):
         if isinstance(e, BackendError):
             allowed = {"unavailable", "tools_not_disabled", "authentication", "quota", "timeout", "exit_status", "invalid_output"}
             errors = [{"backend": row["backend"], "code": row["code"]} for row in e.errors
-                      if isinstance(row, dict) and row.get("backend") in ("copilot", "codex")
+                      if isinstance(row, dict) and row.get("backend") == "codex"
                       and isinstance(row.get("code"), str) and row["code"] in allowed]
         message = "분석을 완료하지 못했습니다. 상태와 설정을 확인하고 새 실행으로 재시도하세요."
         if any(row["code"] == "tools_not_disabled" for row in errors):

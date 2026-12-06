@@ -62,7 +62,7 @@ def _execute(answer_id, stage, input_hash, request_budget, server, max_usd=None)
     if not prepared or prepared["input_hash"] != input_hash:
         raise typer.BadParameter("준비된 해당 단계의 정확한 해시가 필요합니다.")
     _json(prepared)
-    typer.echo("USD는 Jev만 포함합니다. Copilot 구독/Codex 크레딧은 별도 사용됩니다. 초안은 검증 전이며 판정 완료도 사실 보장은 아닙니다.")
+    typer.echo("USD는 Jev만 포함합니다. Codex 크레딧은 별도 사용됩니다. 초안은 검증 전이며 판정 완료도 사실 보장은 아닙니다.")
     typer.echo(f"승인 요청 상한: {request_budget} · Jev USD 상한: {max_usd if max_usd is not None else 0}")
     if not typer.confirm("표시된 정확한 마스킹 payload와 사용량으로 이 단계를 한 번 실행할까요?"):
         raise typer.Exit(1)
