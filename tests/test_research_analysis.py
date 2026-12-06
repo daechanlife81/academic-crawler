@@ -465,6 +465,8 @@ def test_claude_falls_back_after_codex_with_tools_off_and_only_its_own_auth(monk
     claude_stream(skills=["deploy"]),
     claude_stream(slash_commands=["review"]),
     claude_stream(plugins=[{"name": "mine", "path": "/Users/me/.claude/plugins/mine"}]),
+    *[json.dumps({k: v for k, v in json.loads(claude_stream().splitlines()[0]).items() if k != field}) + "\n"
+      for field in ("tools", "mcp_servers", "skills", "slash_commands", "plugins")],
     json.dumps({"type": "result", "is_error": True}) + "\n",
     claude_stream() + claude_stream(),
     "not json",
